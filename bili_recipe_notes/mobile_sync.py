@@ -635,10 +635,18 @@ class MobileSyncStore:
             if has_manually_approved_cover(payload)
             else ""
         )
+        from .cover_policy import automatic_cover
+        automatic = automatic_cover(folder, self.out_dir) if not has_manually_approved_cover(payload) else None
+        if automatic:
+            cover_raw = automatic['image_path']
+            generated = automatic.get('source_type') == 'generated'
+            payload['cover_source_kind'] = 'ai_generated' if generated else 'video_frame'
+            payload['cover_source_label'] = 'AI 生成示意图（非实拍）' if generated else 'AI 选取的成品图'
+            payload['cover_image_time'] = automatic.get('timestamp')
         if cover_raw and "://" not in cover_raw:
             cover_path = (folder / cover_raw).resolve()
             try:
-                cover_path.relative_to(root)
+                cover_path.relative_to(self.out_dir / ".frame-selection" if automatic else root)
             except ValueError:
                 cover_path = Path()
             if cover_path.is_file():
@@ -704,6 +712,8 @@ class MobileSyncStore:
             "transcript.json", "note.md", SYNC_META_FILE_NAME, DISH_INFO_FILE_NAME,
         )]
         dependencies.append(source_output_folder(folder) / DISH_PLAN_FILE_NAME)
+        from .cover_policy import automatic_cover_dependencies
+        dependencies.extend(automatic_cover_dependencies(folder, self.out_dir))
         images = [step.get("screenshot_path") for step in recipe["steps"] if isinstance(step, dict)]
         if has_manually_approved_cover(recipe):
             images.append(recipe.get("cover_image_path"))

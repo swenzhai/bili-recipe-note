@@ -82,6 +82,11 @@ def _image_path(folder: Path, raw: str | None) -> Path | None:
 
 
 def _cover_path(folder: Path, recipe: dict) -> Path | None:
+    from .cover_policy import has_manually_approved_cover, automatic_cover
+    if not has_manually_approved_cover(recipe):
+        candidate = automatic_cover(folder)
+        if candidate:
+            return Path(candidate['image_path'])
     if recipe.get("cover_image_status") in {"no_suitable", "unavailable"}:
         return None
     selected = _image_path(folder, recipe.get("cover_image_path"))
@@ -337,6 +342,12 @@ def create_router(ctx: AdminContext) -> APIRouter:
                     if path is None:
                         raise HTTPException(404, "封面不存在")
                     content, timestamp = path.read_bytes(), recipe.get("cover_image_time")
+                    from .cover_policy import has_manually_approved_cover, automatic_cover
+                    chosen = automatic_cover(folder, ctx.root) if not has_manually_approved_cover(recipe) else None
+                    if chosen and chosen.get("source_type") == "generated":
+                        source_kind, label, timestamp = "ai_generated", "AI 生成示意图（非实拍），经人工裁剪确认", None
+                    elif recipe.get("cover_source_kind") == "ai_generated":
+                        source_kind, label = "ai_generated", "AI 生成示意图（非实拍），经人工裁剪确认"
                 else:
                     raise HTTPException(422, "封面来源无效")
                 with Image.open(io.BytesIO(content)) as image:

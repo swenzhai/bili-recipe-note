@@ -72,9 +72,11 @@ def generate(folder, *, out_dir, options, progress=None):
         payload = {'prompts':[prompt], 'width':1024, 'height':1024, 'seed':options['generation_seed']}
         if options['generation_reference']:
             # Current cover only, confined to this recipe; never send an arbitrary local file.
-            from .admin_library import _cover_path
+            from .admin_library import _image_path
             raw = service._read_object(folder / 'recipe.json')
-            path = _cover_path(folder, raw)
+            path = _image_path(folder, raw.get('cover_image_path'))
+            if path is None:
+                path = next((_image_path(folder, step.get('screenshot_path')) for step in reversed(raw.get('steps', [])) if _image_path(folder, step.get('screenshot_path'))), None)
             if path is None and not options['generation_auto_reference']:
                 raise ValueError('参考图模式需要已有封面；无图菜谱请选择文生图')
             if path is not None:

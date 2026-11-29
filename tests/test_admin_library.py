@@ -358,3 +358,49 @@ def test_generated_candidate_confirmation_keeps_synthetic_provenance(library):
     assert '非实拍' in value['cover_source_label']
     assert value['cover_source_url'] is None
     assert value['cover_image_time'] is None
+
+
+def test_automatic_generated_cover_and_manual_priority(library):
+    from bili_recipe_notes.cover_policy import automatic_cover
+    from bili_recipe_notes.admin_library import _cover_path
+    app, client, folder, recipe_id = library
+    path, image = synthetic_uncertain_frame(app, folder)
+    manifest=json.loads(path.read_text())
+    manifest.update(source_type='generated',synthetic=True,timestamp=None,time_ranges=None)
+    path.write_text(json.dumps(manifest))
+    recipe=json.loads((folder/'recipe.json').read_text())
+    assert automatic_cover(folder)['source_type']=='generated'
+    assert _cover_path(folder,recipe)==image
+    recipe.update(cover_image_status='uploaded',cover_image_path='images/step.jpg')
+    assert _cover_path(folder,recipe)==folder/'images/step.jpg'
+    payload=json.loads((folder/'recipe.json').read_text())
+    assets=app.state.store._assets_for_recipe(folder,payload,recipe_id)
+    assert assets[0]['kind']=='recipe_cover'
+    assert payload['cover_source_kind']=='ai_generated'
+    manifest['fingerprint']='expired';path.write_text(json.dumps(manifest))
+    assert automatic_cover(folder) is None
+
+
+def test_cover_cache_invalidates_on_candidate_add_remove_and_source_priority(library):
+    app, _, folder, _ = library
+    store=app.state.store
+    before,_=store._candidate_for_folder(folder)
+    path,image=synthetic_uncertain_frame(app,folder)
+    manifest=json.loads(path.read_text())
+    manifest.update(source_type='generated',timestamp=None,time_ranges=None)
+    path.write_text(json.dumps(manifest))
+    generated,_=store._candidate_for_folder(folder)
+    assert generated.payload['cover_source_kind']=='ai_generated'
+    assert generated.content_hash != before.content_hash
+    # A good source frame wins even if a newer generated candidate exists.
+    from bili_recipe_notes.cover_policy import automatic_cover
+    # Use the actual folder-key directory watched by the policy.
+    historical=path.parent.parent/'runs'/path.stem/'source'/'candidate.json'
+    historical.parent.mkdir(parents=True)
+    historical.write_text(json.dumps({**manifest,'source_type':'video','status':'ok','timestamp':2.0}))
+    assert automatic_cover(folder)['source_type']=='video'
+    historical.unlink()
+    image.unlink()
+    recovered,_=store._candidate_for_folder(folder)
+    assert not recovered.payload.get('cover_image_sha256')
+    assert recovered.content_hash != generated.content_hash
