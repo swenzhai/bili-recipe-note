@@ -2,6 +2,19 @@
 
 cd "$(dirname "$0")" || exit 1
 
+# Finder may omit Homebrew; app-bundled Node can reject native addons on macOS.
+export PATH="${PATH:-/usr/bin:/bin}:/opt/homebrew/bin:/usr/local/bin:/usr/sbin:/sbin"
+case "$(command -v node 2>/dev/null)" in
+    ""|*.app/*)
+        for NODE_BIN in /opt/homebrew/opt/node@24/bin /usr/local/opt/node@24/bin; do
+            if [ -x "$NODE_BIN/node" ]; then
+                export PATH="$NODE_BIN:$PATH"
+                break
+            fi
+        done
+        ;;
+esac
+
 pause_before_exit() {
     echo
     read -r -p "Press Enter to close this window..."
@@ -27,10 +40,32 @@ echo "Project: $(pwd)"
 echo
 
 if [ ! -f "web/dist/index.html" ]; then
-    echo "Web client build is missing: web/dist/index.html"
-    echo "Run: cd web && corepack pnpm install && corepack pnpm build"
-    pause_before_exit
-    exit 1
+    echo "Web client build is missing; preparing it now..."
+    if ! command -v node >/dev/null 2>&1 || \
+       ! node -e 'process.exit(Number(process.versions.node.split(".")[0]) >= 24 ? 0 : 1)' >/dev/null 2>&1; then
+        echo "Node.js 24+ is required for the first web build. Install it and retry."
+        pause_before_exit
+        exit 1
+    fi
+    if command -v corepack >/dev/null 2>&1; then
+        PNPM=(corepack pnpm@12.6.0)
+    elif command -v pnpm >/dev/null 2>&1; then
+        PNPM=(pnpm)
+    else
+        echo "pnpm was not found. Install pnpm 12.6.0 or Corepack and retry."
+        pause_before_exit
+        exit 1
+    fi
+    if ! (cd web && "${PNPM[@]}" install --frozen-lockfile && "${PNPM[@]}" build); then
+        echo "Web client build failed. Check the errors above and retry."
+        pause_before_exit
+        exit 1
+    fi
+    if [ ! -f "web/dist/index.html" ]; then
+        echo "Web client build did not produce web/dist/index.html."
+        pause_before_exit
+        exit 1
+    fi
 fi
 
 if ! "$BOOTSTRAP_PYTHON" -c 'import sys; raise SystemExit(0 if sys.version_info >= (3, 10) else 1)' >/dev/null 2>&1; then
