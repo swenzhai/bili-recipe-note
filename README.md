@@ -458,7 +458,18 @@ Windows PowerShell 将最后一行替换为 `.\.venv\Scripts\python.exe -m bili_
 - macOS：`start-ui-mac.command`
 - Linux：`start-ui-linux.sh`
 
-脚本会检查网页构建产物，创建 `.venv` 并安装需要的 Python 依赖，然后监听 `0.0.0.0:8765`。首次使用前先完成上述网页构建。Linux/macOS 若缺少执行权限，可对对应脚本运行 `chmod +x`。Linux/macOS 的服务输出追加到 `data/logs/admin-web.log`；后台任务仍使用各自持久状态。
+脚本会检查网页构建产物，创建 `.venv` 并安装需要的 Python 依赖，然后监听 `0.0.0.0:8765`。macOS 在缺少网页构建产物时会自动执行锁定依赖安装与构建（需 Node.js 24+ 和 Corepack 或 pnpm）；其他平台首次使用前先完成上述网页构建。Linux/macOS 若缺少执行权限，可对对应脚本运行 `chmod +x`。Linux/macOS 的服务输出追加到 `data/logs/admin-web.log`；后台任务仍使用各自持久状态。
+
+macOS 若构建时报 Rolldown `different Team IDs` 签名错误，通常是使用了某个应用内置的 Node。安装独立运行环境后重试：
+
+```bash
+brew install node@24
+export PATH="/opt/homebrew/opt/node@24/bin:$PATH" # Intel Mac 使用 /usr/local/opt/node@24/bin
+npm install --global pnpm@12.6.0
+./start-ui-mac.command
+```
+
+启动脚本在找不到 Node 或检测到应用内置 Node 时，会尝试 Homebrew 的 Node 24。已有网页构建产物时无需重新构建；不需要重签 Rolldown 或关闭 macOS 签名验证。
 
 Linux 一键关闭网页后台（包含本工程的新版服务和旧版 Streamlit 管理页）：
 

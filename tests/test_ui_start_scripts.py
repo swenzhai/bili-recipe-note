@@ -107,3 +107,72 @@ def test_invalid_existing_venv_stops_before_installation(workspace, name):
     assert result.returncode == 1 and ".venv" in result.stdout
     calls = (root / "calls.log").read_text()
     assert "-m pip" not in calls and "ui_launcher" not in calls
+
+
+@pytest.mark.parametrize("failure", ["", "install", "build", "missing_output", "old_node"])
+def test_mac_builds_missing_web_before_starting_server(workspace, failure):
+    root, env = workspace
+    (root / "web/dist/index.html").unlink()
+    env["TEST_WEB_FAILURE"] = failure
+    for name, body in {
+        "node": 'test "$TEST_WEB_FAILURE" != old_node\n',
+        "corepack": """printf '%s|%s\\n' "$PWD" "$*" >> "$TEST_INTERPRETER_LOG"
+case "$*" in
+  *install*) test "$TEST_WEB_FAILURE" != install ;;
+  *build*)
+    test "$TEST_WEB_FAILURE" != build || exit 1
+    if [ "$TEST_WEB_FAILURE" != missing_output ]; then
+      mkdir -p dist
+      echo synthetic > dist/index.html
+    fi ;;
+esac
+""",
+    }.items():
+        path = root / "fake-bin" / name
+        path.write_text("#!/bin/sh\n" + body)
+        path.chmod(0o755)
+    result = run_script(workspace, "start-ui-mac.command")
+    calls = (root / "calls.log").read_text()
+    if failure:
+        assert result.returncode == 1, result.stdout + result.stderr
+        assert "ui_launcher" not in calls
+        if failure in {"install", "old_node"}:
+            assert "pnpm@12.6.0 build" not in calls
+    else:
+        assert result.returncode == 0, result.stdout + result.stderr
+        assert str(root / "web") + "|pnpm@12.6.0 install --frozen-lockfile" in calls
+        assert str(root / "web") + "|pnpm@12.6.0 build" in calls
+        assert "ui_launcher" in calls
+
+
+def test_mac_avoids_app_bundled_node_for_native_addons(workspace):
+    root, env = workspace
+    (root / "web/dist/index.html").unlink()
+    app_bin = root / "Example.app/Contents/bin"
+    app_bin.mkdir(parents=True)
+    (app_bin / "node").write_text("#!/bin/sh\nexit 99\n")
+    (app_bin / "node").chmod(0o755)
+    standalone = root / "homebrew/opt/node@24/bin"
+    standalone.mkdir(parents=True)
+    (standalone / "node").write_text(
+        '#!/bin/sh\nprintf "standalone-node\\n" >> "$TEST_INTERPRETER_LOG"\n'
+    )
+    (standalone / "node").chmod(0o755)
+    corepack = root / "fake-bin/corepack"
+    corepack.write_text("""#!/bin/sh
+node -e 'process.exit(0)' || exit 99
+case "$*" in
+  *build*) mkdir -p dist; echo synthetic > dist/index.html ;;
+esac
+""")
+    corepack.chmod(0o755)
+    script = root / "start-ui-mac.command"
+    script.write_text(script.read_text().replace(
+        "/opt/homebrew/opt/node@24/bin", '"' + str(standalone) + '"'
+    ))
+    env["PATH"] = str(app_bin) + ":" + env["PATH"]
+    result = run_script(workspace, script.name)
+    assert result.returncode == 0, result.stdout + result.stderr
+    calls = (root / "calls.log").read_text()
+    assert calls.count("standalone-node") == 3
+    assert "ui_launcher" in calls
