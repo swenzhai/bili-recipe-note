@@ -25,8 +25,9 @@ obsidian-vault/
 /.bili-recipe-notes/mobile-media/
 /.bili-recipe-notes/cookies/
 
-# Track only the canonical video list for each creator.
+# Track only the canonical video list and manifest for each creator.
 /data/**
 !/data/creators/
 !/data/creators/[0-9]*-*/
 !/data/creators/[0-9]*-*/video_links.txt
+!/data/creators/[0-9]*-*/creator.json

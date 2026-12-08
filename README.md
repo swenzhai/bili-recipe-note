@@ -179,7 +179,7 @@ Windows PowerShell：
 $env:BILI_RECIPE_DATA_DIR = "D:\bili-recipe-data"
 ```
 
-CLI 也可通过 `--data-dir /srv/bili-recipe-data` 为本次运行指定数据根目录。所有进程使用相同设置即可访问同一份数据。`--out` 仍可指定其他菜谱输出目录；配置、数据库与 UP 主清单统一归属于数据根目录。默认数据目录中，Git 长期保留每位 UP 主的 `data/creators/<UID>-<UP名称>/video_links.txt`，用于恢复批量采集的来源。新增 UP 主沿用相同目录结构即可，更新后可用 `git diff` 核对链接增删。若链接大量减少，先查看同目录 `creator.json` 中的 `complete` 和 `warnings`，确认抓取完整后再提交。自定义数据根目录建议放在仓库外，其中的清单需另行备份。
+CLI 也可通过 `--data-dir /srv/bili-recipe-data` 为本次运行指定数据根目录。所有进程使用相同设置即可访问同一份数据。`--out` 仍可指定其他菜谱输出目录；配置、数据库与 UP 主清单统一归属于数据根目录。默认数据目录中，Git 长期保留每位 UP 主目录 `data/creators/<UID>-<UP名称>/` 下的 `video_links.txt` 和 `creator.json`。提交新清单时请同时提交这两个文件，管理页会读取其中的视频链接和抓取信息。新增 UP 主沿用相同目录结构即可，更新后可用 `git diff` 核对链接增删。若链接大量减少，先查看同目录 `creator.json` 中的 `complete` 和 `warnings`，确认抓取完整后再提交。自定义数据根目录建议放在仓库外，其中的清单需另行备份。
 
 已有 `outputs*`、`cunlv`、`creators`、`.bili-recipe-notes`、`deployments` 和 `obsidian-vault` 可使用一次性迁移命令整理：
 
