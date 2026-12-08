@@ -25,5 +25,8 @@ obsidian-vault/
 /.bili-recipe-notes/mobile-media/
 /.bili-recipe-notes/cookies/
 
-# Personal data is portable and kept outside source control.
-/data/
+# Track only the canonical video list for each creator.
+/data/**
+!/data/creators/
+!/data/creators/[0-9]*-*/
+!/data/creators/[0-9]*-*/video_links.txt
