@@ -6,6 +6,7 @@ import FrameEstimate from './FrameEstimate';
 
 const kinds: Record<string, string> = { 'full-refresh': '完整数据库更新', generation: '采集与生成', review: 'AI 审核', frames: 'AI 选图', 'dish-info': '菜品介绍', creators: 'UP 主更新', settings: '数据与知识库' };
 const statuses: Record<string, string> = { pending: '待开始', queued: '排队中', running: '进行中', pausing: '完成当前条后暂停', paused: '已暂停', interrupted: '运行中断', completed: '已完成', completed_with_errors: '部分失败', failed: '失败', skipped: '已跳过', not_found: '无匹配画面', needs_review: '候选待确认', done: '已完成', raw_ready: '原始资料就绪' };
+Object.assign(statuses, { non_recipe: '其他内容（已归出）', technique: '烹饪技巧', uncertain: '菜品归属待确认' });
 const activeStates = new Set(['running', 'queued', 'pausing']);
 const aiKinds = new Set(['frames', 'review', 'dish-info']);
 type Task = TaskSummary & { target_stage?: string; can_generate_recipe?: boolean; result?: { url?: string; name?: string } };

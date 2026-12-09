@@ -83,7 +83,10 @@ def _new_video_urls(project_root: Path, out_dir: str | Path, store) -> list[str]
     existing = {}
     from .history import is_complete_output, scan_history
     from .mobile_sync import normalize_source_url
+    from .review_policy import reviewed_source_outcome
     for item in scan_history(out_dir):
+        if reviewed_source_outcome(item.output_folder) in {"non_recipe", "technique"}:
+            existing[normalize_source_url(item.source_url)] = True
         if item.source_output_folder == item.output_folder and item.status == "done" and is_complete_output(item.output_folder):
             existing[normalize_source_url(item.source_url)] = True
     return [

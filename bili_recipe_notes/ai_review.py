@@ -188,7 +188,7 @@ def review_recipe(
         return previous
     inputs = read_review_inputs(folder)
     fingerprint = fingerprint_review_inputs(inputs)
-    source_hash = review_recipe_hash(folder)
+    source_hash = review_recipe_hash(folder) if (folder / "recipe.json").exists() else None
     recipe, transcript, source = inputs["recipe"], inputs["transcript"], inputs["source"]
     response = complete_markdown_prompt(build_ai_review_prompt(recipe, transcript, source), provider=provider, **llm_options)
     if not response:

@@ -129,7 +129,7 @@ def summarize(kind: str, state: dict, *, detail: bool = False, log: str = "") ->
     not_found = sum(item.get("status") == "not_found" for item in items)
     needs_review = sum(item.get("status") == "needs_review" for item in items)
     failed = sum(item.get("status") == "failed" for item in items)
-    skipped = sum(item.get("status") == "skipped" for item in items)
+    skipped = sum(item.get("status") in {"skipped", "non_recipe", "technique", "uncertain"} for item in items)
     total, processed = len(items), completed + not_found + needs_review + failed + skipped
     pending = sum(item.get("status") == "pending" for item in items)
     run_limit = state.get("run_limit", 0)
@@ -205,8 +205,16 @@ def _generation_state(ctx, state, *, detail=False) -> dict:
     items = []
     for item in state.items:
         value = asdict(item)
-        if item.status in {"skipped", "non_recipe", "technique"}:
-            value["status"] = "skipped"
+        outcome = None
+        if item.output_folder and item.status == "failed" and (item.error or "").startswith("identify_dishes:"):
+            from .review_policy import reviewed_source_outcome
+            folder = resolve_stored_path(item.output_folder, ctx.store.project_root)
+            if folder.is_relative_to(ctx.root):
+                outcome = reviewed_source_outcome(folder)
+        if outcome:
+            value.update(status=outcome, error=None)
+        elif item.status in {"skipped", "non_recipe", "technique", "uncertain"}:
+            value["status"] = item.status
         elif item.stages[stage].status == "done" or item.status == "done":
             value["status"] = "completed"
         elif item.status == "failed" or item.stages[stage].status == "failed":
@@ -228,6 +236,8 @@ def _generation_state(ctx, state, *, detail=False) -> dict:
         items.append(value)
     status = runtime.status if runtime else "pending"
     status = {"done": "completed", "done_with_errors": "completed_with_errors"}.get(status, status)
+    if status == "completed_with_errors" and not any(i["status"] == "failed" for i in items):
+        status = "completed"
     if not runtime and items and all(i["status"] in {"completed", "failed", "skipped"} for i in items):
         status = "completed_with_errors" if any(i["status"] == "failed" for i in items) else "completed"
     data = {**(asdict(runtime) if runtime else {}), **asdict(state), "options": options, "status": status,

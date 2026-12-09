@@ -86,7 +86,13 @@ def dish_source_ranges(transcript: list[TranscriptSegment], dish: dict) -> list[
     ]
 
 
+class _ContentUnresolved(ValueError):
+    pass
+
+
 def _validate_candidates(data: dict, transcript: list[TranscriptSegment], allowed: set[int]) -> list[dict]:
+    if data.get("status") == "needs_review":
+        raise _ContentUnresolved(str(data.get("reason") or "菜品归属待确认")[:500])
     if data.get("status") != "identified":
         raise ValueError(str(data.get("reason") or "字幕中的独立菜品或归属尚不明确")[:500])
     raw_dishes = data.get("dishes")
@@ -350,13 +356,15 @@ def identify_dishes(
                 return _result("unavailable", "文本模型未返回菜品识别结果")
             candidates.extend(_validate_candidates(_parse_llm_json(raw), transcript, {index for index, _ in rows}))
         if not candidates:
-            return _result("needs_review", "字幕中尚未确认有独立制作的菜品")
+            raise _ContentUnresolved("字幕中尚未确认有独立制作的菜品")
         dishes = _merge_candidates(candidates, complete) if len(chunks) > 1 else candidates
         _validate_dish_times_and_evidence(dishes, transcript)
         for dish in dishes:
             dish["dish_id"] = _dish_identity(dish, transcript, metadata)
         dishes.sort(key=lambda dish: dish["segment_ranges"][0]["start_index"])
         return _result("identified", f"已确认 {len(dishes)} 道独立制作的菜品", dishes)
+    except _ContentUnresolved as exc:
+        return {**_result("needs_review", str(exc)), "review_source": True}
     except (ValueError, TypeError, KeyError, IndexError) as exc:
         return _result("needs_review", str(exc)[:500])
     except Exception as exc:

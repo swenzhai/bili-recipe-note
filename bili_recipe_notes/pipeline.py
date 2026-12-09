@@ -802,6 +802,12 @@ def generate_recipe_from_raw(
                              "status": "pending", "error": None})
             atomic_write_json(plan_path, plan)
         if plan.get("status") != "identified" or not plan.get("dishes"):
+            if plan.get("review_source") and not (folder / "recipe.json").exists():
+                from .ai_review import review_recipe
+                review_recipe(folder, provider=options.llm_provider, openai_model=options.openai_model,
+                              codex_model=options.codex_model, codex_profile=options.codex_profile,
+                              local_llm_command=options.local_llm_command,
+                              cli_extra_instructions=options.llm_cli_extra_instructions)
             raise PipelineStageError("identify_dishes", str(plan.get("reason") or "菜品数量或边界待确认"))
         try:
             validate_dish_plan(plan, transcript, metadata)
@@ -1065,6 +1071,12 @@ def _process_batch_url(
         if folder is None:
             recovered = find_history_record_by_url(options.out, url)
             folder = recovered.output_folder if recovered else None
+        if isinstance(exc, PipelineStageError) and exc.stage == "identify_dishes" and folder:
+            from .review_policy import reviewed_source_outcome
+            outcome = reviewed_source_outcome(Path(folder))
+            if outcome:
+                notify("recipe", "skipped", folder)
+                return BatchJobItemResult(url=url, status=outcome, output_folder=folder)
         failed_stage = "recipe" if folder and is_raw_output(folder) and options.target_stage == "recipe" else "raw"
         notify(failed_stage, "failed", folder, str(exc))
         _emit(log, f"Failed: {exc}")

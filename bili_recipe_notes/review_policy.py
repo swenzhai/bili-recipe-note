@@ -52,7 +52,7 @@ def _semantic(value: Any) -> Any:
 def read_review_inputs(output_folder: str | Path) -> dict[str, Any]:
     """Read exactly the semantic inputs supplied to the model; notes are renderings."""
     folder = Path(output_folder)
-    recipe = read_json_cached(folder / "recipe.json")
+    recipe = _review_recipe_input(folder)
     if not isinstance(recipe, dict):
         raise ValueError("recipe.json 必须是对象")
     for section in _SECTIONS:
@@ -69,6 +69,14 @@ def read_review_inputs(output_folder: str | Path) -> dict[str, Any]:
         "transcript": [_semantic({key: item[key] for key in ("text", "start", "end", "start_time", "end_time") if key in item}) for item in transcript],
         "source": _semantic({key: source[key] for key in _SOURCE_FIELDS if key in source}),
     }
+
+
+def _review_recipe_input(folder: Path) -> dict:
+    if not (folder / "recipe.json").exists():
+        plan = read_json_cached(folder / "dish-plan.json")
+        if isinstance(plan, dict) and plan.get("status") == "needs_review" and (folder / "transcript.json").is_file():
+            return {}
+    return read_json_cached(folder / "recipe.json")
 
 
 def fingerprint_review_inputs(inputs: dict[str, Any]) -> str:
@@ -173,7 +181,7 @@ def _validated_review(folder: Path, review: dict | None, fingerprint: str | None
             if key in seen or item.get("verdict") not in {"supported", "needs_review"} or not isinstance(item.get("reason"), str):
                 return None
             seen.add(key)
-        recipe = read_json_cached(folder / "recipe.json")
+        recipe = _review_recipe_input(folder)
         if not isinstance(recipe, dict) or any(not isinstance(recipe.get(section, []), list) for section in _SECTIONS):
             return None
         expected = {f"{section}:{index}" for section in _SECTIONS for index, _ in enumerate(recipe.get(section, []))}
@@ -294,6 +302,15 @@ def resolve_recipe_visibility(output_folder: str | Path, *, source_classificatio
 
 def is_recipe_hidden(output_folder: str | Path) -> bool:
     return resolve_recipe_visibility(output_folder)["hidden"]
+
+
+def reviewed_source_outcome(folder: Path) -> str | None:
+    if (folder / "recipe.json").exists() or not (folder / AI_REVIEW_FILE_NAME).is_file():
+        return None
+    state = get_review_state(folder)
+    if state["hidden"] and state["classification"] in {"technique", "non_recipe"}:
+        return state["classification"]
+    return "uncertain" if state["ai_valid"] else None
 
 
 def archive_review(output_folder: str | Path, record: dict | None, *, event: str) -> None:
