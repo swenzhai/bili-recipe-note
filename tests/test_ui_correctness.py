@@ -93,6 +93,20 @@ def test_batch_import_discovers_saved_creator_links(tmp_path: Path) -> None:
     ]
 
 
+def test_saved_creator_link_label_uses_directory_display_name_when_manifest_has_uid(tmp_path: Path) -> None:
+    creator_dir = tmp_path / "creators" / "216156027-小高姐"
+    creator_dir.mkdir(parents=True)
+    links_path = creator_dir / "video_links.txt"
+    links_path.write_text("BV1demo\n", encoding="utf-8")
+    (creator_dir / "creator.json").write_text(
+        json.dumps({"uid": "216156027", "uploader": "216156027", "video_count": 1}),
+        encoding="utf-8",
+    )
+
+    assert "小高姐 | 1 条" in ui._creator_link_document_label(links_path)
+    assert ui._creator_name_from_document(links_path) == "小高姐"
+
+
 def test_empty_recipe_tables_have_fixed_distinct_schemas() -> None:
     assert ui._editor_table([], ui.INGREDIENT_COLUMNS) == {
         "name": [],

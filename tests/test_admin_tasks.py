@@ -522,10 +522,11 @@ def test_creator_interrupted_worker_is_retryable(setup):
 def test_creator_saved_lists_are_readable_and_ignore_symlinks(setup):
     folder = setup.project / "data/creators/123-王刚"
     folder.mkdir(parents=True)
-    atomic_write_json(folder / "creator.json", {"uid": "123", "uploader": "王刚", "complete": False, "warnings": ["partial"], "source_url": "https://space.bilibili.com/123"})
+    atomic_write_json(folder / "creator.json", {"uid": "123", "uploader": "123", "complete": False, "warnings": ["partial"], "source_url": "https://space.bilibili.com/123"})
     (folder / "video_links.txt").write_text("BV13p411d7oQ\nBV13p411d7oQ\n")
     value = setup.client.get("/api/admin/v1/creators").json()["items"]
     assert len(value) == 1 and value[0]["count"] == 1 and not value[0]["complete"]
+    assert value[0]["name"] == "王刚"
     (folder.parent / "linked").symlink_to(folder, target_is_directory=True)
     assert len(setup.client.get("/api/admin/v1/creators").json()["items"]) == 1
 

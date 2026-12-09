@@ -541,7 +541,13 @@ def _creator_link_document_label(path_value: str | Path | None) -> str:
     except (OSError, UnicodeError, json.JSONDecodeError):
         manifest = {}
     if isinstance(manifest, dict):
-        uploader = str(manifest.get("uploader") or uploader)
+        archived_uploader = str(manifest.get("uploader") or "").strip()
+        directory_name = path.parent.name
+        uid_prefix, separator, display_name = directory_name.partition("-")
+        if separator and uid_prefix.isdigit() and (not archived_uploader or archived_uploader == uid_prefix or archived_uploader.isdigit()):
+            uploader = display_name
+        else:
+            uploader = archived_uploader or uploader
         count = int(manifest.get("video_count") or 0)
     if count <= 0:
         try:
@@ -559,7 +565,13 @@ def _creator_name_from_document(path_value: str | Path | None) -> str:
         manifest = json.loads((path.parent / "creator.json").read_text(encoding="utf-8"))
     except (OSError, UnicodeError, json.JSONDecodeError):
         return ""
-    return str(manifest.get("uploader") or "").strip() if isinstance(manifest, dict) else ""
+    if not isinstance(manifest, dict):
+        return ""
+    archived_uploader = str(manifest.get("uploader") or "").strip()
+    uid_prefix, separator, display_name = path.parent.name.partition("-")
+    if separator and uid_prefix.isdigit() and (not archived_uploader or archived_uploader == uid_prefix or archived_uploader.isdigit()):
+        return display_name
+    return archived_uploader
 
 
 def _load_batch_urls(

@@ -781,14 +781,11 @@ class MobileSyncStore:
                 )
             }
             previously_indexed = connection.execute("SELECT COUNT(*) FROM recipes WHERE deleted_at IS NULL").fetchone()[0]
-        try:
-            if not self.out_dir.is_dir():
-                raise FileNotFoundError(self.out_dir)
-            folders = list(iter_output_folders(self.out_dir))
-        except FileNotFoundError:
+        if not self.out_dir.is_dir():
             if previously_indexed:
                 raise OSError("菜谱输出目录暂不可用，保留现有菜单")
-            folders = []
+            self.out_dir.mkdir(parents=True, exist_ok=True)
+        folders = list(iter_output_folders(self.out_dir))
         observed: set[Path] = set()
         for folder in folders:
             if source_output_folder(folder) != folder:

@@ -587,8 +587,12 @@ def create_router(ctx) -> APIRouter:
             try:
                 manifest = read_json(path.parent / "creator.json", expected_type=dict)
                 urls = canonical_video_urls(path.read_text(encoding="utf-8-sig").splitlines())
+                uploader = str(manifest.get("uploader") or "").strip()
+                uid_prefix, separator, display_name = path.parent.name.partition("-")
+                if separator and uid_prefix.isdigit() and (not uploader or uploader == uid_prefix or uploader.isdigit()):
+                    uploader = display_name
                 result.append({"id": str(manifest.get("uid") or path.parent.name),
-                               "name": manifest.get("uploader") or path.parent.name,
+                               "name": uploader or path.parent.name,
                                "count": len(urls), "updated_at": manifest.get("crawled_at"), "urls": urls,
                                "complete": manifest.get("complete", True), "warnings": manifest.get("warnings", []),
                                "source_url": manifest.get("source_url")})

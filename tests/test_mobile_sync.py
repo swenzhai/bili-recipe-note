@@ -465,6 +465,17 @@ def test_legacy_classification_changes_apply_even_when_candidate_is_cached(tmp_p
     assert restored["indexed"] == 1
 
 
+def test_missing_empty_library_root_is_created_for_first_service_start(tmp_path: Path) -> None:
+    store = MobileSyncStore(tmp_path)
+    library_root = tmp_path / "data" / "recipes"
+    assert not library_root.exists()
+
+    result = store.index_recipes()
+
+    assert library_root.is_dir()
+    assert result["indexed"] == 0
+    assert store.list_recipes() == []
+
 def test_missing_library_root_does_not_delete_existing_library(tmp_path: Path) -> None:
     _recipe(tmp_path, "离线目录")
     store = MobileSyncStore(tmp_path)
