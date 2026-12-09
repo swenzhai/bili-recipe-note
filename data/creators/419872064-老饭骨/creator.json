@@ -1,12 +1,307 @@
 {
   "uid": "419872064",
   "uploader": "419872064",
-  "source_url": "https://space.bilibili.com/419872064",
-  "crawled_at": "2026-07-16T15:12:19.987588+00:00",
+  "source_url": "https://space.bilibili.com/419872064/video",
+  "crawled_at": "2026-12-09T08:07:38.156873+00:00",
   "complete": true,
   "warnings": [],
-  "video_count": 1206,
+  "video_count": 1265,
   "videos": [
+    {
+      "bvid": "BV1VakfzyEFk",
+      "title": "BV1VakfzyEFk",
+      "url": "https://www.bilibili.com/video/BV1VakfzyEFk"
+    },
+    {
+      "bvid": "BV1XjkDzQEjE",
+      "title": "BV1XjkDzQEjE",
+      "url": "https://www.bilibili.com/video/BV1XjkDzQEjE"
+    },
+    {
+      "bvid": "BV11okhzXEP2",
+      "title": "BV11okhzXEP2",
+      "url": "https://www.bilibili.com/video/BV11okhzXEP2"
+    },
+    {
+      "bvid": "BV1qakkzzEmC",
+      "title": "BV1qakkzzEmC",
+      "url": "https://www.bilibili.com/video/BV1qakkzzEmC"
+    },
+    {
+      "bvid": "BV1H91azxETj",
+      "title": "BV1H91azxETj",
+      "url": "https://www.bilibili.com/video/BV1H91azxETj"
+    },
+    {
+      "bvid": "BV18G1MzKET3",
+      "title": "BV18G1MzKET3",
+      "url": "https://www.bilibili.com/video/BV18G1MzKET3"
+    },
+    {
+      "bvid": "BV1Aa1WzBEfN",
+      "title": "BV1Aa1WzBEfN",
+      "url": "https://www.bilibili.com/video/BV1Aa1WzBEfN"
+    },
+    {
+      "bvid": "BV1hqyUzEEFs",
+      "title": "BV1hqyUzEEFs",
+      "url": "https://www.bilibili.com/video/BV1hqyUzEEFs"
+    },
+    {
+      "bvid": "BV1HV1FzYEFm",
+      "title": "BV1HV1FzYEFm",
+      "url": "https://www.bilibili.com/video/BV1HV1FzYEFm"
+    },
+    {
+      "bvid": "BV13yyazBEJx",
+      "title": "BV13yyazBEJx",
+      "url": "https://www.bilibili.com/video/BV13yyazBEJx"
+    },
+    {
+      "bvid": "BV1uTsb6tEbz",
+      "title": "BV1uTsb6tEbz",
+      "url": "https://www.bilibili.com/video/BV1uTsb6tEbz"
+    },
+    {
+      "bvid": "BV1i1s26sEm9",
+      "title": "BV1i1s26sEm9",
+      "url": "https://www.bilibili.com/video/BV1i1s26sEm9"
+    },
+    {
+      "bvid": "BV1nwsz6rES4",
+      "title": "BV1nwsz6rES4",
+      "url": "https://www.bilibili.com/video/BV1nwsz6rES4"
+    },
+    {
+      "bvid": "BV1FBsG6AEGA",
+      "title": "BV1FBsG6AEGA",
+      "url": "https://www.bilibili.com/video/BV1FBsG6AEGA"
+    },
+    {
+      "bvid": "BV1GpWd6uEVA",
+      "title": "BV1GpWd6uEVA",
+      "url": "https://www.bilibili.com/video/BV1GpWd6uEVA"
+    },
+    {
+      "bvid": "BV14PWE6dEUq",
+      "title": "BV14PWE6dEUq",
+      "url": "https://www.bilibili.com/video/BV14PWE6dEUq"
+    },
+    {
+      "bvid": "BV1Js486QEoR",
+      "title": "BV1Js486QEoR",
+      "url": "https://www.bilibili.com/video/BV1Js486QEoR"
+    },
+    {
+      "bvid": "BV1Wk4g6BEWH",
+      "title": "BV1Wk4g6BEWH",
+      "url": "https://www.bilibili.com/video/BV1Wk4g6BEWH"
+    },
+    {
+      "bvid": "BV1Dcxy66Ept",
+      "title": "BV1Dcxy66Ept",
+      "url": "https://www.bilibili.com/video/BV1Dcxy66Ept"
+    },
+    {
+      "bvid": "BV1DdxT6MEby",
+      "title": "BV1DdxT6MEby",
+      "url": "https://www.bilibili.com/video/BV1DdxT6MEby"
+    },
+    {
+      "bvid": "BV1SeHw6VErn",
+      "title": "BV1SeHw6VErn",
+      "url": "https://www.bilibili.com/video/BV1SeHw6VErn"
+    },
+    {
+      "bvid": "BV1ckn26XEkE",
+      "title": "BV1ckn26XEkE",
+      "url": "https://www.bilibili.com/video/BV1ckn26XEkE"
+    },
+    {
+      "bvid": "BV1XBnw62EvU",
+      "title": "BV1XBnw62EvU",
+      "url": "https://www.bilibili.com/video/BV1XBnw62EvU"
+    },
+    {
+      "bvid": "BV1ZqJe6yEQd",
+      "title": "BV1ZqJe6yEQd",
+      "url": "https://www.bilibili.com/video/BV1ZqJe6yEQd"
+    },
+    {
+      "bvid": "BV1R7Jk68Eow",
+      "title": "BV1R7Jk68Eow",
+      "url": "https://www.bilibili.com/video/BV1R7Jk68Eow"
+    },
+    {
+      "bvid": "BV14rp96WEaJ",
+      "title": "BV14rp96WEaJ",
+      "url": "https://www.bilibili.com/video/BV14rp96WEaJ"
+    },
+    {
+      "bvid": "BV1yvpi6eEj8",
+      "title": "BV1yvpi6eEj8",
+      "url": "https://www.bilibili.com/video/BV1yvpi6eEj8"
+    },
+    {
+      "bvid": "BV1g7Hj6HE2P",
+      "title": "BV1g7Hj6HE2P",
+      "url": "https://www.bilibili.com/video/BV1g7Hj6HE2P"
+    },
+    {
+      "bvid": "BV1zPaz6REbX",
+      "title": "BV1zPaz6REbX",
+      "url": "https://www.bilibili.com/video/BV1zPaz6REbX"
+    },
+    {
+      "bvid": "BV1N6an6EEx8",
+      "title": "BV1N6an6EEx8",
+      "url": "https://www.bilibili.com/video/BV1N6an6EEx8"
+    },
+    {
+      "bvid": "BV1W4ac6xEv7",
+      "title": "BV1W4ac6xEv7",
+      "url": "https://www.bilibili.com/video/BV1W4ac6xEv7"
+    },
+    {
+      "bvid": "BV1z6hJ6vEzb",
+      "title": "BV1z6hJ6vEzb",
+      "url": "https://www.bilibili.com/video/BV1z6hJ6vEzb"
+    },
+    {
+      "bvid": "BV1oceP6oE2w",
+      "title": "BV1oceP6oE2w",
+      "url": "https://www.bilibili.com/video/BV1oceP6oE2w"
+    },
+    {
+      "bvid": "BV1UzYk6HEiv",
+      "title": "BV1UzYk6HEiv",
+      "url": "https://www.bilibili.com/video/BV1UzYk6HEiv"
+    },
+    {
+      "bvid": "BV1YhY964Ei2",
+      "title": "BV1YhY964Ei2",
+      "url": "https://www.bilibili.com/video/BV1YhY964Ei2"
+    },
+    {
+      "bvid": "BV1D3YT69EiL",
+      "title": "BV1D3YT69EiL",
+      "url": "https://www.bilibili.com/video/BV1D3YT69EiL"
+    },
+    {
+      "bvid": "BV1EobV6CEnx",
+      "title": "BV1EobV6CEnx",
+      "url": "https://www.bilibili.com/video/BV1EobV6CEnx"
+    },
+    {
+      "bvid": "BV1Gqt16XEuW",
+      "title": "BV1Gqt16XEuW",
+      "url": "https://www.bilibili.com/video/BV1Gqt16XEuW"
+    },
+    {
+      "bvid": "BV1fntR6sEM1",
+      "title": "BV1fntR6sEM1",
+      "url": "https://www.bilibili.com/video/BV1fntR6sEM1"
+    },
+    {
+      "bvid": "BV1ymtu6uEfW",
+      "title": "BV1ymtu6uEfW",
+      "url": "https://www.bilibili.com/video/BV1ymtu6uEfW"
+    },
+    {
+      "bvid": "BV12i4y66Efo",
+      "title": "BV12i4y66Efo",
+      "url": "https://www.bilibili.com/video/BV12i4y66Efo"
+    },
+    {
+      "bvid": "BV1Xkhw63ER2",
+      "title": "BV1Xkhw63ER2",
+      "url": "https://www.bilibili.com/video/BV1Xkhw63ER2"
+    },
+    {
+      "bvid": "BV1HwhG6EEzf",
+      "title": "BV1HwhG6EEzf",
+      "url": "https://www.bilibili.com/video/BV1HwhG6EEzf"
+    },
+    {
+      "bvid": "BV19u816ZEtp",
+      "title": "BV19u816ZEtp",
+      "url": "https://www.bilibili.com/video/BV19u816ZEtp"
+    },
+    {
+      "bvid": "BV1dP8F6vEaH",
+      "title": "BV1dP8F6vEaH",
+      "url": "https://www.bilibili.com/video/BV1dP8F6vEaH"
+    },
+    {
+      "bvid": "BV1cYgg6oEVf",
+      "title": "BV1cYgg6oEVf",
+      "url": "https://www.bilibili.com/video/BV1cYgg6oEVf"
+    },
+    {
+      "bvid": "BV1gzgp63EKf",
+      "title": "BV1gzgp63EKf",
+      "url": "https://www.bilibili.com/video/BV1gzgp63EKf"
+    },
+    {
+      "bvid": "BV1yPuq6qERT",
+      "title": "BV1yPuq6qERT",
+      "url": "https://www.bilibili.com/video/BV1yPuq6qERT"
+    },
+    {
+      "bvid": "BV1jLug6LE3J",
+      "title": "BV1jLug6LE3J",
+      "url": "https://www.bilibili.com/video/BV1jLug6LE3J"
+    },
+    {
+      "bvid": "BV1Hpun6nECx",
+      "title": "BV1Hpun6nECx",
+      "url": "https://www.bilibili.com/video/BV1Hpun6nECx"
+    },
+    {
+      "bvid": "BV1vTMR6vEq6",
+      "title": "BV1vTMR6vEq6",
+      "url": "https://www.bilibili.com/video/BV1vTMR6vEq6"
+    },
+    {
+      "bvid": "BV1mnGw6SEqj",
+      "title": "BV1mnGw6SEqj",
+      "url": "https://www.bilibili.com/video/BV1mnGw6SEqj"
+    },
+    {
+      "bvid": "BV1pU346yEnx",
+      "title": "BV1pU346yEnx",
+      "url": "https://www.bilibili.com/video/BV1pU346yEnx"
+    },
+    {
+      "bvid": "BV1rT3i6eExj",
+      "title": "BV1rT3i6eExj",
+      "url": "https://www.bilibili.com/video/BV1rT3i6eExj"
+    },
+    {
+      "bvid": "BV1RQ3E6zEPN",
+      "title": "BV1RQ3E6zEPN",
+      "url": "https://www.bilibili.com/video/BV1RQ3E6zEPN"
+    },
+    {
+      "bvid": "BV1xu3M6bEEc",
+      "title": "BV1xu3M6bEEc",
+      "url": "https://www.bilibili.com/video/BV1xu3M6bEEc"
+    },
+    {
+      "bvid": "BV1ACgD6GE1A",
+      "title": "BV1ACgD6GE1A",
+      "url": "https://www.bilibili.com/video/BV1ACgD6GE1A"
+    },
+    {
+      "bvid": "BV1QGKb6EEiT",
+      "title": "BV1QGKb6EEiT",
+      "url": "https://www.bilibili.com/video/BV1QGKb6EEiT"
+    },
+    {
+      "bvid": "BV17aKw6DEzq",
+      "title": "BV17aKw6DEzq",
+      "url": "https://www.bilibili.com/video/BV17aKw6DEzq"
+    },
     {
       "bvid": "BV1ETKG6UEmc",
       "title": "BV1ETKG6UEmc",
