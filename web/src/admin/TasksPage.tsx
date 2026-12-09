@@ -4,7 +4,7 @@ import type { PageProps, TaskSummary } from './types';
 import './admin-tasks.css';
 import FrameEstimate from './FrameEstimate';
 
-const kinds: Record<string, string> = { generation: '采集与生成', review: 'AI 审核', frames: 'AI 选图', 'dish-info': '菜品介绍', creators: 'UP 主更新', settings: '数据与知识库' };
+const kinds: Record<string, string> = { 'full-refresh': '完整数据库更新', generation: '采集与生成', review: 'AI 审核', frames: 'AI 选图', 'dish-info': '菜品介绍', creators: 'UP 主更新', settings: '数据与知识库' };
 const statuses: Record<string, string> = { pending: '待开始', queued: '排队中', running: '进行中', pausing: '完成当前条后暂停', paused: '已暂停', interrupted: '运行中断', completed: '已完成', completed_with_errors: '部分失败', failed: '失败', skipped: '已跳过', not_found: '无匹配画面', needs_review: '候选待确认', done: '已完成', raw_ready: '原始资料就绪' };
 const activeStates = new Set(['running', 'queued', 'pausing']);
 const aiKinds = new Set(['frames', 'review', 'dish-info']);
@@ -214,6 +214,8 @@ export default function TasksPage({ navigate }: PageProps) {
         {detail.pause_reason === 'retry_scope_completed' && <p className="adm-notice">本轮无匹配重试已结束，原待执行条目已保留。点击“执行下一批待办”可继续原列表。</p>}
         {detail.run_scope === 'not_found' && <p className="adm-muted">本轮仅重试无匹配项，不处理原待执行列表。</p>}
         {Boolean(detail.needs_review) && <p className="adm-notice">有 {detail.needs_review} 张 AI 候选待确认，请在对应菜谱的“审核工作台 → 成品图”查看原帧并决定是否裁剪使用。</p>}
+        {detail.kind === 'full-refresh' && Array.isArray((detail as Task & { steps?: { name: string; status: string }[] }).steps) && <ol className="adm-full-refresh-steps">{(detail as Task & { steps: { name: string; status: string }[] }).steps.map(step => <li key={step.name}>{step.name} · {statuses[step.status] || step.status}</li>)}</ol>}
+        {detail.kind === 'full-refresh' && <p className="adm-muted">封面候选生成后需要在审核工作台人工确认，确认后重新索引会更新点餐数据库。</p>}
         {detail.pause_reason === 'batch_limit' && <p className="adm-notice">本批数量已完成，其余条目保留待执行。调整下批执行数量后，可继续处理。</p>}
         <div className="adm-task-time"><div><span className="adm-muted">已用时间</span><strong>{duration(detail.elapsed_seconds)}</strong></div><div><span className="adm-muted">{executionLabels?.eta}</span><strong>{duration(detail.eta_seconds)}</strong></div></div>
         {detail.current && <p className="adm-task-current">当前：{detail.current}</p>}

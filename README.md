@@ -154,6 +154,7 @@ data/
 │   ├── config.json
 │   ├── batches/
 │   ├── creator-tasks/       # UP 主链接更新任务
+│   ├── full-refresh/        # 完整更新任务状态和运行日志；任务交付后可删除
 │   ├── admin-operations/    # 知识、归档、修订、菜单与数据后台操作
 │   ├── knowledge_base.json
 │   ├── mobile-sync.sqlite3

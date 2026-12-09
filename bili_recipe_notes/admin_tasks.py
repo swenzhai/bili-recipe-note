@@ -22,7 +22,7 @@ from .mobile_sync import normalize_source_url
 from .pipeline import BatchJobOptions
 from .storage import read_json
 
-KINDS = {"generation": "采集与生成", "review": "AI 菜谱审核", "frames": "AI 菜品选图", "dish-info": "菜品介绍", "creators": "UP 主链接更新", "settings": "数据与知识库"}
+KINDS = {"full-refresh": "完整更新数据库", "generation": "采集与生成", "review": "AI 菜谱审核", "frames": "AI 菜品选图", "dish-info": "菜品介绍", "creators": "UP 主链接更新", "settings": "数据与知识库"}
 LLM_KEYS = {"provider", "openai_model", "local_llm_command", "codex_model", "codex_profile", "cli_extra_instructions"}
 GEN_KEYS = {f.name for f in fields(BatchJobOptions)} - {"urls", "out", "cookies", "batch_id", "resume_mode", "source_database_path"}
 
@@ -289,6 +289,8 @@ def list_tasks(ctx) -> list[dict]:
     result = [_generation_state(ctx, state) for state in _generation_batches(ctx)]
     for kind in ("review", "frames", "dish-info"):
         result.extend(summarize(kind, state) for state in _ai_states(kind, ctx.config().out_dir))
+    from .admin_full_refresh import list_tasks as list_full_refresh_tasks
+    result.extend(_full_refresh_summary(state) for state in list_full_refresh_tasks(ctx.store.project_root))
     result.extend(summarize("creators", state) for state in list_creator_tasks(ctx.store.project_root))
     result.extend(_settings_summary(state) for state in list_settings_operations(ctx))
     return sorted(result, key=lambda item: item.get("updated_at") or "", reverse=True)
@@ -297,6 +299,10 @@ def list_tasks(ctx) -> list[dict]:
 def _find(ctx, kind: str, task_id: str) -> dict:
     if kind not in KINDS:
         raise HTTPException(404, "任务类型不存在")
+    if kind == "full-refresh":
+        from .admin_full_refresh import get_task
+        state = get_task(ctx.store.project_root, task_id)
+        return _full_refresh_summary(state, detail=True)
     if kind == "settings":
         from .admin_settings import get_settings_operation
         return _settings_summary(get_settings_operation(ctx, task_id), detail=True)
@@ -318,6 +324,25 @@ def _find(ctx, kind: str, task_id: str) -> dict:
         if state:
             return summarize(kind, state, detail=True, log=_tail(log_path))
     raise HTTPException(404, "任务不存在或不属于当前菜谱库")
+
+
+def _full_refresh_summary(state: dict, detail: bool = False) -> dict:
+    result = summarize("full-refresh", {
+        **state,
+        "batch_id": state["id"],
+        "active": bool(state.get("active")),
+        "items": state.get("items") or [],
+    }, detail=detail, log=_tail(Path(state["log_path"])) if detail and state.get("log_path") else "")
+    result.update(title="新增视频完整处理并更新数据库", phase=state.get("phase"),
+                  current_progress={"阶段": state.get("phase") or "排队中"},
+                  children=state.get("children", {}), needs_review=state.get("needs_review", 0),
+                  can_pause=False, can_resume=False, can_retry=False)
+    phase_progress = {"queued": 0, "generation": 0.25, "review": 0.5, "frames": 0.75, "indexed": 1}
+    result["progress"] = phase_progress.get(state.get("phase"), result["progress"])
+    if detail:
+        result["steps"] = state.get("steps", [])
+        result["errors"] = state.get("errors", [])
+    return result
 
 
 def _llm_options(config):
@@ -564,6 +589,11 @@ def create_router(ctx) -> APIRouter:
         from .batch_consolidation import consolidate_batches
         with _generation_control(ctx):
             return _call(consolidate_batches, ctx.store.project_root, ctx.config().out_dir)
+
+    @router.post("/tasks/full-refresh")
+    def start_full_refresh():
+        from .admin_full_refresh import start_task
+        return _call(start_task, ctx.store.project_root, ctx.config().out_dir)
 
     @router.get("/tasks/{kind}/{task_id}")
     def task(kind: str, task_id: str):

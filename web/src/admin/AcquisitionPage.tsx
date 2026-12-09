@@ -60,6 +60,14 @@ export default function AcquisitionPage({ navigate }: PageProps) {
     } catch (err) { setError(errorText(err)); }
     finally { setBusy(false); }
   }
+  async function fullRefresh() {
+    setError(''); setBusy(true);
+    try {
+      const task = await post<TaskSummary>('/tasks/full-refresh', {});
+      navigate(`/tasks?kind=${task.kind}&id=${encodeURIComponent(task.id)}`);
+    } catch (err) { setError(errorText(err)); }
+    finally { setBusy(false); }
+  }
   async function refreshCreator(value: string) {
     setError(''); setBusy(true);
     try {
@@ -90,7 +98,8 @@ export default function AcquisitionPage({ navigate }: PageProps) {
       <div className="adm-actions"><button type="submit" className="adm-btn primary" disabled={busy || !uniqueUrls.length}>{busy ? '正在安排…' : createOnly ? `保存 ${uniqueUrls.length} 条待执行任务` : `开始整理 ${uniqueUrls.length} 个视频`}</button></div>
     </form>
       <aside><section className="adm-panel"><h2>跟进常看的 UP 主</h2><p className="adm-muted">更新的视频链接按 UP 主保存在清单中。更新完成后载入清单，再决定本轮生成哪些菜谱。</p>
-        <form onSubmit={event => { event.preventDefault(); void refreshCreator(creatorUrl); }}><label className="adm-field">UP 主主页<input type="url" value={creatorUrl} onChange={event => setCreatorUrl(event.target.value)} placeholder="https://space.bilibili.com/123456/video" required /></label><div className="adm-actions"><button className="adm-btn secondary" type="submit" disabled={busy || !creatorUrl.trim()}>后台更新链接清单</button></div></form></section>
+        <form onSubmit={event => { event.preventDefault(); void refreshCreator(creatorUrl); }}><label className="adm-field">UP 主主页<input type="url" value={creatorUrl} onChange={event => setCreatorUrl(event.target.value)} placeholder="https://space.bilibili.com/123456/video" required /></label><div className="adm-actions"><button className="adm-btn secondary" type="submit" disabled={busy || !creatorUrl.trim()}>后台更新链接清单</button></div></form>
+        <div className="adm-actions"><button className="adm-btn primary" type="button" disabled={busy} onClick={() => void fullRefresh()}>{busy ? '正在安排…' : '处理新增视频并更新数据库'}</button></div><p className="adm-muted">按已保存的 UP 主清单查找尚未生成的菜谱，依次完成菜谱生成、AI 审核、封面候选和数据库索引。封面候选仍需人工确认后才会展示。</p></section>
         <section className="adm-panel"><div className="adm-task-card-head"><h2>已保存的链接清单</h2><button className="adm-btn small" onClick={() => setRefresh(value => value + 1)}>刷新</button></div>
           {loading ? <p className="adm-muted">正在读取清单…</p> : !creators.length ? <div className="adm-empty"><p>还没有保存的 UP 主。填写主页即可建立第一份清单。</p></div> : <div className="adm-creator-list">{creators.map(creator => <div className="adm-creator-item" key={creator.id}><strong>{creator.name}</strong><p className="adm-muted">{creator.count} 个视频{creator.updated_at ? ` · ${new Date(creator.updated_at).toLocaleDateString('zh-CN')} 更新` : ''}</p>{creator.complete === false && <p className="adm-notice">上次抓取未完整，建议重新更新。</p>}<div className="adm-actions"><button className="adm-btn secondary small" onClick={() => { setUrls(creator.urls.join('\n')); setCreatorName(creator.name); setNotice(`已载入 ${creator.count} 条链接；可在文本框中删除不需要的视频。`); urlsInput.current?.focus(); }}>载入清单</button>{creator.source_url && <button className="adm-btn small" disabled={busy} onClick={() => void refreshCreator(creator.source_url!)}>更新</button>}</div></div>)}</div>}
         </section></aside>
