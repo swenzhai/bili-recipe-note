@@ -152,6 +152,16 @@ export default function TasksPage({ navigate }: PageProps) {
     } catch (err) { setError(errorText(err)); }
     finally { setBusy(false); setConsolidating(false); }
   }
+  async function removeHistory(task: Task) {
+    if (!window.confirm(`从任务历史中删除“${task.title}”记录？菜谱和生成结果会保留。`)) return;
+    setBusy(true); setError('');
+    try {
+      await api(`/tasks/${encodeURIComponent(task.kind)}/${encodeURIComponent(task.id)}`, { method: 'DELETE' });
+      setTasks(current => current.filter(item => item.kind !== task.kind || item.id !== task.id));
+      setDetail(null); setNotice('任务记录已删除。'); navigate('/tasks'); setRevision(value => value + 1);
+    } catch (err) { setError(errorText(err)); }
+    finally { setBusy(false); }
+  }
   async function create(createOnly = false) {
     setBusy(true); setError(''); setNotice('');
     try {
@@ -210,6 +220,7 @@ export default function TasksPage({ navigate }: PageProps) {
     </section>
       <aside className="adm-panel adm-task-detail" aria-label="任务详情">{detail ? <>
         <div className="adm-task-card-head"><h2>{detail.title}</h2><span className="adm-badge">{statuses[detail.status] || detail.status}</span></div><p className="adm-muted">{detail.id}</p>
+        {['completed', 'completed_with_errors', 'failed', 'interrupted'].includes(detail.status) && <button className="adm-btn small" disabled={busy} onClick={() => void removeHistory(detail)}>删除任务记录</button>}
         <progress className="adm-progress" max={detail.total || 1} value={detail.processed} aria-label="所选任务进度" /><p>已处理 {detail.processed} / {detail.total} 条</p>
         {aiKinds.has(detail.kind) && <p>列表总量 {detail.total} · 待执行 {detail.pending ?? Math.max(0, detail.total - detail.processed)} · 本批已处理 {detail.run_processed || 0}{detail.run_limit ? ` / ${detail.run_limit}` : ''}</p>}
         {detail.pause_reason === 'retry_scope_completed' && <p className="adm-notice">本轮无匹配重试已结束，原待执行条目已保留。点击“执行下一批待办”可继续原列表。</p>}

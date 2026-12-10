@@ -519,6 +519,27 @@ def test_creator_interrupted_worker_is_retryable(setup):
     assert response.json()["status"] == "interrupted" and response.json()["can_retry"]
 
 
+def test_remove_creator_history_preserves_task_and_shows_new_version(setup):
+    task_id = "creator-1234567890abcdef"
+    path = creator.creator_task_path(setup.project, task_id)
+    state = {"batch_id": task_id, "status": "pending", "options": {}, "items": []}
+    url = f"/api/admin/v1/tasks/creators/{task_id}"
+    atomic_write_json(path, state)
+    assert setup.client.delete(url).status_code == 409
+    state["status"] = "completed"
+    atomic_write_json(path, state)
+    original = path.read_bytes()
+    listing = "/api/admin/v1/tasks"
+    assert any(item["id"] == task_id for item in setup.client.get(listing).json()["items"])
+    assert setup.client.delete(url).status_code == 200
+    assert setup.client.get(url).status_code == 404
+    assert all(item["id"] != task_id for item in setup.client.get(listing).json()["items"])
+    assert path.read_bytes() == original
+    state["updated_at"] = "2026-01-02T00:00:00Z"
+    atomic_write_json(path, state)
+    assert setup.client.get(url).status_code == 200
+
+
 def test_creator_saved_lists_are_readable_and_ignore_symlinks(setup):
     folder = setup.project / "data/creators/123-王刚"
     folder.mkdir(parents=True)

@@ -293,6 +293,15 @@ def _settings_summary(state, detail=False):
     return value
 
 
+def _removed_history(ctx):
+    path = state_dir(ctx.store.project_root) / "removed-task-history.json"
+    return path, read_json(path, expected_type=dict) if path.exists() else {}
+
+
+def _history_version(task):
+    return [task["status"], task.get("updated_at")]
+
+
 def list_tasks(ctx) -> list[dict]:
     from .admin_creator_worker import list_creator_tasks
     from .admin_settings import list_settings_operations
@@ -303,7 +312,9 @@ def list_tasks(ctx) -> list[dict]:
     result.extend(_full_refresh_summary(state) for state in list_full_refresh_tasks(ctx.store.project_root))
     result.extend(summarize("creators", state) for state in list_creator_tasks(ctx.store.project_root))
     result.extend(_settings_summary(state) for state in list_settings_operations(ctx))
-    return sorted(result, key=lambda item: item.get("updated_at") or "", reverse=True)
+    _, removed = _removed_history(ctx)
+    visible = [item for item in result if removed.get(f"{item['kind']}/{item['id']}") != _history_version(item)]
+    return sorted(visible, key=lambda item: item.get("updated_at") or "", reverse=True)
 
 
 def _find(ctx, kind: str, task_id: str) -> dict:
@@ -607,7 +618,24 @@ def create_router(ctx) -> APIRouter:
 
     @router.get("/tasks/{kind}/{task_id}")
     def task(kind: str, task_id: str):
-        return _call(_find, ctx, kind, task_id)
+        value = _call(_find, ctx, kind, task_id)
+        _, removed = _removed_history(ctx)
+        if removed.get(f"{kind}/{task_id}") == _history_version(value):
+            raise HTTPException(404, "任务记录已移除")
+        return value
+
+    @router.delete("/tasks/{kind}/{task_id}")
+    def remove_history(kind: str, task_id: str):
+        from .storage import atomic_write_json, file_lock
+        value = _call(_find, ctx, kind, task_id)
+        if value["status"] not in {"completed", "completed_with_errors", "failed", "interrupted"}:
+            raise HTTPException(409, "仅可删除已结束的任务记录")
+        path, _ = _removed_history(ctx)
+        with file_lock(path):
+            _, removed = _removed_history(ctx)
+            removed[f"{kind}/{task_id}"] = _history_version(value)
+            atomic_write_json(path, removed, backup=False)
+        return {"removed": True}
 
     @router.post("/tasks")
     def start(body: StartTask):
