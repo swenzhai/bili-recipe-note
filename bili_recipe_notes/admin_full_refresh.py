@@ -252,8 +252,10 @@ def run_task(project_root: str | Path, task_id: str) -> dict:
                 eligible.append(dish)
         _update(root, task_id, items=items)
         phase(2, "frames")
-        frames = tasks.frames.start_frame_selection_batch(out_dir, limit=None, folders=eligible,
-                                                           create_only=True, cookies=config.cookies)
+        frames = tasks.frames.start_frame_selection_batch(
+            out_dir, limit=None, folders=eligible, create_only=True, cookies=config.cookies,
+            backend="remote", remote_host="swenz@10.21.176.48", remote_engine="vllm",
+        )
         children["frames"] = frames["batch_id"]
         _update(root, task_id, children=children)
         frames = _run_ai_queue(frames, tasks.frames.list_frame_selection_batches,
