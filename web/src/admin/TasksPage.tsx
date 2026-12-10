@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { api, ApiError, post } from './api';
+import { api, ApiError, post, taskPath } from './api';
 import type { PageProps, TaskSummary } from './types';
 import './admin-tasks.css';
 import FrameEstimate from './FrameEstimate';
@@ -9,7 +9,13 @@ const statuses: Record<string, string> = { pending: '待开始', queued: '排队
 Object.assign(statuses, { non_recipe: '其他内容（已归出）', technique: '烹饪技巧', uncertain: '菜品归属待确认' });
 const activeStates = new Set(['running', 'queued', 'pausing']);
 const aiKinds = new Set(['frames', 'review', 'dish-info']);
-type Task = TaskSummary & { target_stage?: string; can_generate_recipe?: boolean; result?: { url?: string; name?: string } };
+type Task = TaskSummary & {
+  target_stage?: string;
+  can_generate_recipe?: boolean;
+  result?: { url?: string; name?: string };
+  steps?: { name: string; status: string }[];
+  children?: Record<string, string>;
+};
 type ConsolidationResult = { groups: number; removed_tasks: number; recovered_items: number; removed_files: number; skipped_groups: number };
 
 function duration(value: number | null | undefined) {
@@ -52,8 +58,8 @@ export function GenerationDishes({ item }: { item: Record<string, unknown> }) {
   return <div><p>本视频 {dishes.length} 道菜，已完成 {Number(item.completed_dish_count || 0)} 道</p><ul>{dishes.map(dish => <li key={String(dish.dish_id)}>{String(dish.title || '未命名菜谱')} · {statuses[String(dish.status)] || String(dish.status || 'pending')}{Boolean(dish.error) && <span className="adm-error"> · {String(dish.error)}</span>}</li>)}</ul></div>;
 }
 
-export default function TasksPage({ navigate }: PageProps) {
-  const query = new URLSearchParams(window.location.search);
+export default function TasksPage({ navigate, search = window.location.search }: PageProps & { search?: string }) {
+  const query = new URLSearchParams(search);
   const selectedKey = query.get('kind') && query.get('id') ? `${query.get('kind')}/${query.get('id')}` : '';
   const [tasks, setTasks] = useState<Task[]>([]);
   const [detail, setDetail] = useState<Task | null>(null);
@@ -110,19 +116,20 @@ export default function TasksPage({ navigate }: PageProps) {
       if (inFlight) return;
       inFlight = true;
       try {
-        let removed = false;
-        const [listing, selected] = await Promise.all([
-          api<{ items: Task[] }>('/tasks', { signal: controller.signal }),
-          selectedKey ? api<Task>(`/tasks/${selectedKey}`, { signal: controller.signal }).catch(error => {
-            if (error instanceof ApiError && error.status === 404) { removed = true; return null; }
-            throw error;
-          }) : Promise.resolve(null),
-        ]);
-        if (!cancelled) {
-          setTasks(listing.items); setDetail(selected); setError('');
-          if (removed) { setNotice('原任务记录已整理或移除，请从列表查看保留的最终结果。'); navigate('/tasks'); }
+        if (selectedKey) {
+          const selected = await api<Task>(`/tasks/${selectedKey}`, { signal: controller.signal });
+          if (!cancelled) setDetail(selected);
+        } else {
+          const listing = await api<{ items: Task[] }>('/tasks', { signal: controller.signal });
+          if (!cancelled) setTasks(listing.items);
         }
-      } catch (err) { if (!cancelled) setError(errorText(err)); }
+        if (!cancelled) setError('');
+      } catch (err) {
+        if (cancelled) return;
+        if (selectedKey && err instanceof ApiError && err.status === 404) {
+          setNotice('原任务记录已整理或移除，请从列表查看保留的最终结果。'); navigate('/tasks');
+        } else setError(errorText(err));
+      }
       finally { inFlight = false; if (!cancelled) setLoading(false); }
     };
     void refresh();
@@ -228,7 +235,11 @@ export default function TasksPage({ navigate }: PageProps) {
         {detail.pause_reason === 'retry_scope_completed' && <p className="adm-notice">本轮无匹配重试已结束，原待执行条目已保留。点击“执行下一批待办”可继续原列表。</p>}
         {detail.run_scope === 'not_found' && <p className="adm-muted">本轮仅重试无匹配项，不处理原待执行列表。</p>}
         {Boolean(detail.needs_review) && <p className="adm-notice">有 {detail.needs_review} 张 AI 候选待确认，请在对应菜谱的“审核工作台 → 成品图”查看原帧并决定是否裁剪使用。</p>}
-        {detail.kind === 'full-refresh' && Array.isArray((detail as Task & { steps?: { name: string; status: string }[] }).steps) && <ol className="adm-full-refresh-steps">{(detail as Task & { steps: { name: string; status: string }[] }).steps.map(step => <li key={step.name}>{step.name} · {statuses[step.status] || step.status}</li>)}</ol>}
+        {detail.kind === 'full-refresh' && detail.steps && <ol className="adm-full-refresh-steps">{detail.steps.map((step, index) => {
+          const kind = ['generation', 'review', 'frames'][index];
+          const id = detail.children?.[kind];
+          return <li key={step.name}>{step.name} · {statuses[step.status] || step.status} {id && <button className="adm-btn small" onClick={() => navigate(taskPath({ kind, id }))}>查看{step.name}详情</button>}</li>;
+        })}</ol>}
         {detail.kind === 'full-refresh' && <p className="adm-muted">封面候选生成后需要在审核工作台人工确认，确认后重新索引会更新点餐数据库。</p>}
         {detail.pause_reason === 'batch_limit' && <p className="adm-notice">本批数量已完成，其余条目保留待执行。调整下批执行数量后，可继续处理。</p>}
         <div className="adm-task-time"><div><span className="adm-muted">已用时间</span><strong>{duration(detail.elapsed_seconds)}</strong></div><div><span className="adm-muted">{executionLabels?.eta}</span><strong>{duration(detail.eta_seconds)}</strong></div></div>
