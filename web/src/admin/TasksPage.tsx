@@ -204,7 +204,7 @@ export default function TasksPage({ navigate }: PageProps) {
       <div className="adm-actions"><button type="submit" value="run" className="adm-btn primary" disabled={busy}>{busy ? '正在安排…' : '加入并执行首批'}</button><button type="submit" value="queue" className="adm-btn secondary" disabled={busy}>仅加入待执行列表</button></div>
     </form>}
 
-    <div className="adm-task-layout"><section aria-label="任务列表">
+    <div>{!selectedKey && <section aria-label="任务列表">
       <div className="adm-task-filters"><label className="adm-field">任务状态<select value={filter} onChange={event => { setFilter(event.target.value); }}><option value="all">全部任务</option><option value="active">进行中</option><option value="attention">需要处理</option><option value="pending">有待执行条目</option><option value="completed">已完成</option></select></label><label className="adm-field">任务类型<select value={kindFilter} onChange={event => setKindFilter(event.target.value)}><option value="all">所有类型</option>{Object.entries(kinds).map(([value, label]) => <option key={value} value={value}>{label}</option>)}</select></label><button className="adm-btn small" onClick={() => setRevision(value => value + 1)}>刷新</button><button className="adm-btn small" disabled={busy} onClick={() => void consolidate()}>{consolidating ? '正在整理…' : '整理重复任务'}</button></div>
       <p className="adm-muted">生成任务可按每个视频的最终结果整理：保留有效成功结果和仍需处理的失败，清理重复重试记录。</p>
       {loading && !tasks.length ? <div className="adm-empty" role="status">正在读取任务…</div> : !visible.length ? <div className="adm-empty"><h3>{tasks.length ? '没有符合筛选的任务' : '厨房已经准备就绪'}</h3><p>{tasks.length ? '试试切换任务类型或状态。' : '导入一段烹饪视频，或给已有菜谱安排 AI 选图与审核。'}</p></div> :
@@ -217,8 +217,10 @@ export default function TasksPage({ navigate }: PageProps) {
           <p className="adm-muted adm-task-counts">成功 {task.completed} · 失败 {task.failed} · 跳过 {task.skipped}{task.not_found ? ` · 无匹配 ${task.not_found}` : ''}{task.needs_review ? ` · 待确认 ${task.needs_review}` : ''}</p>
           <small className="adm-muted">{task.updated_at ? new Date(task.updated_at).toLocaleString('zh-CN') : task.id}</small>
         </button>)}</div>}
-    </section>
-      <aside className="adm-panel adm-task-detail" aria-label="任务详情">{detail ? <>
+    </section>}
+      {selectedKey && <section className="adm-panel" aria-label="任务详情">
+        <button className="adm-btn small" onClick={() => navigate('/tasks')}>返回任务列表</button>
+        {detail && selectedKey === `${detail.kind}/${detail.id}` ? <>
         <div className="adm-task-card-head"><h2>{detail.title}</h2><span className="adm-badge">{statuses[detail.status] || detail.status}</span></div><p className="adm-muted">{detail.id}</p>
         {['completed', 'completed_with_errors', 'failed', 'interrupted'].includes(detail.status) && <button className="adm-btn small" disabled={busy} onClick={() => void removeHistory(detail)}>删除任务记录</button>}
         <progress className="adm-progress" max={detail.total || 1} value={detail.processed} aria-label="所选任务进度" /><p>已处理 {detail.processed} / {detail.total} 条</p>
@@ -248,7 +250,7 @@ export default function TasksPage({ navigate }: PageProps) {
         <details open={Boolean(detail.failed)}><summary>{detail.kind === 'generation' ? '视频最终结果' : '逐条结果与错误'}（{detail.items?.length || 0}）</summary>{aiKinds.has(detail.kind) && <label className="adm-field">条目状态<select value={itemFilter} onChange={event => setItemFilter(event.target.value)}><option value="all">全部条目</option><option value="pending">待执行</option><option value="failed">失败</option>{detail.kind === 'frames' && <><option value="not_found">无匹配</option><option value="needs_review">候选待确认</option></>}</select></label>}<div className="adm-task-results">{(aiKinds.has(detail.kind) ? visibleItems : detail.items)?.map((item, index) => <div key={index} className="adm-task-result"><strong>{String(item.folder || item.url || item.id || `条目 ${index + 1}`)}</strong><span className="adm-badge">{statuses[String(item.status)] || String(item.status)}</span>{Boolean(item.error) && <p className="adm-error">{String(item.error)}</p>}{detail.kind === 'generation' && <GenerationDishes item={item} />}{Array.isArray(item.warnings) && item.warnings.length > 0 && <p className="adm-notice">{item.warnings.join('；')}</p>}{item.complete === false && <p className="adm-notice">该 UP 主链接可能未抓取完整，请检查日志后重新更新。</p>}</div>)}</div></details>
         {(detail.log?.trim() || detail.status !== 'completed') && <details><summary>运行日志</summary><pre className="adm-task-log">{detail.log || '暂无日志。任务执行后会在这里显示。'}</pre></details>}
         <details><summary>本次参数</summary><pre className="adm-task-log">{JSON.stringify(detail.options || {}, null, 2)}</pre></details>
-      </> : <div className="adm-empty"><h3>每一步，都心中有数</h3><p>选择左侧任务，查看阶段进度、处理结果和运行日志。</p></div>}</aside>
+      </> : !error && <p role="status">正在读取任务详情…</p>}</section>}
     </div>
   </div>;
 }
