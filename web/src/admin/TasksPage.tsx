@@ -62,6 +62,7 @@ export default function TasksPage({ navigate, search = window.location.search }:
   const query = new URLSearchParams(search);
   const selectedKey = query.get('kind') && query.get('id') ? `${query.get('kind')}/${query.get('id')}` : '';
   const [tasks, setTasks] = useState<Task[]>([]);
+  const [selectedTasks, setSelectedTasks] = useState<Set<string>>(new Set());
   const [detail, setDetail] = useState<Task | null>(null);
   const [filter, setFilter] = useState(query.get('filter') || 'all');
   const [kindFilter, setKindFilter] = useState('all');
@@ -169,6 +170,30 @@ export default function TasksPage({ navigate, search = window.location.search }:
     } catch (err) { setError(errorText(err)); }
     finally { setBusy(false); }
   }
+  async function removeSelectedHistory() {
+    const chosen = visible.filter(task => selectedTasks.has(`${task.kind}/${task.id}`) &&
+      ['completed', 'completed_with_errors', 'failed', 'interrupted'].includes(task.status));
+    if (!chosen.length || !window.confirm(`从任务历史中删除选中的 ${chosen.length} 条记录？菜谱和生成结果会保留。`)) return;
+    setBusy(true); setError('');
+    let removed = 0;
+    const failures: string[] = [];
+    const failedKeys = new Set<string>();
+    for (const task of chosen) {
+      try {
+        await api(`/tasks/${encodeURIComponent(task.kind)}/${encodeURIComponent(task.id)}`, { method: 'DELETE' });
+        removed += 1;
+      } catch (err) {
+        failures.push(`${task.title}：${errorText(err)}`);
+        failedKeys.add(`${task.kind}/${task.id}`);
+      }
+    }
+    setSelectedTasks(new Set());
+    setTasks(current => current.filter(task => !chosen.some(item => item.kind === task.kind && item.id === task.id) || failedKeys.has(`${task.kind}/${task.id}`)));
+    setNotice(failures.length ? `已删除 ${removed} 条，${failures.length} 条未能删除。` : `已删除 ${removed} 条任务记录。`);
+    if (failures.length) setError(failures.slice(0, 3).join('；'));
+    setRevision(value => value + 1);
+    setBusy(false);
+  }
   async function create(createOnly = false) {
     setBusy(true); setError(''); setNotice('');
     try {
@@ -185,6 +210,8 @@ export default function TasksPage({ navigate, search = window.location.search }:
     finally { setBusy(false); }
   }
   const visible = tasks.filter(task => (kindFilter === 'all' || task.kind === kindFilter) && matchesTaskFilter(task, filter));
+  const deletableVisible = visible.filter(task => ['completed', 'completed_with_errors', 'failed', 'interrupted'].includes(task.status));
+  const selectedVisibleCount = deletableVisible.filter(task => selectedTasks.has(`${task.kind}/${task.id}`)).length;
   const visibleItems = detail?.items?.filter(item => itemFilter === 'all' || item.status === itemFilter) || [];
 
   return <div className="adm-page">
@@ -213,9 +240,18 @@ export default function TasksPage({ navigate, search = window.location.search }:
 
     <div>{!selectedKey && <section aria-label="任务列表">
       <div className="adm-task-filters"><label className="adm-field">任务状态<select value={filter} onChange={event => { setFilter(event.target.value); }}><option value="all">全部任务</option><option value="active">进行中</option><option value="attention">需要处理</option><option value="pending">有待执行条目</option><option value="completed">已完成</option></select></label><label className="adm-field">任务类型<select value={kindFilter} onChange={event => setKindFilter(event.target.value)}><option value="all">所有类型</option>{Object.entries(kinds).map(([value, label]) => <option key={value} value={value}>{label}</option>)}</select></label><button className="adm-btn small" onClick={() => setRevision(value => value + 1)}>刷新</button><button className="adm-btn small" disabled={busy} onClick={() => void consolidate()}>{consolidating ? '正在整理…' : '整理重复任务'}</button></div>
+      {deletableVisible.length > 0 && <div className="adm-actions adm-task-bulk"><label className="adm-task-check"><input type="checkbox" aria-label="全选当前可删除任务" checked={selectedVisibleCount === deletableVisible.length} onChange={event => setSelectedTasks(current => {
+        const next = new Set(current);
+        for (const task of deletableVisible) event.target.checked ? next.add(`${task.kind}/${task.id}`) : next.delete(`${task.kind}/${task.id}`);
+        return next;
+      })} />选择已结束任务（{selectedVisibleCount}/{deletableVisible.length}）</label><button className="adm-btn small" disabled={busy || selectedVisibleCount === 0} onClick={() => void removeSelectedHistory()}>删除选中记录</button></div>}
       <p className="adm-muted">生成任务可按每个视频的最终结果整理：保留有效成功结果和仍需处理的失败，清理重复重试记录。</p>
       {loading && !tasks.length ? <div className="adm-empty" role="status">正在读取任务…</div> : !visible.length ? <div className="adm-empty"><h3>{tasks.length ? '没有符合筛选的任务' : '厨房已经准备就绪'}</h3><p>{tasks.length ? '试试切换任务类型或状态。' : '导入一段烹饪视频，或给已有菜谱安排 AI 选图与审核。'}</p></div> :
-        <div className="adm-task-list">{visible.map(task => <button key={`${task.kind}/${task.id}`} className={`adm-panel adm-task-card ${selectedKey === `${task.kind}/${task.id}` ? 'selected' : ''}`} onClick={() => navigate(`/tasks?kind=${task.kind}&id=${encodeURIComponent(task.id)}`)}>
+        <div className="adm-task-list">{visible.map(task => <div className="adm-task-row" key={`${task.kind}/${task.id}`}>{['completed', 'completed_with_errors', 'failed', 'interrupted'].includes(task.status) && <input type="checkbox" aria-label={`选择任务 ${task.title}`} checked={selectedTasks.has(`${task.kind}/${task.id}`)} onChange={event => setSelectedTasks(current => {
+          const next = new Set(current); const key = `${task.kind}/${task.id}`;
+          if (event.target.checked) next.add(key); else next.delete(key);
+          return next;
+        })} />}<button key={`${task.kind}/${task.id}`} className={`adm-panel adm-task-card ${selectedKey === `${task.kind}/${task.id}` ? 'selected' : ''}`} onClick={() => navigate(`/tasks?kind=${task.kind}&id=${encodeURIComponent(task.id)}`)}>
           <div className="adm-task-card-head"><strong>{task.title}</strong><span className={`adm-badge ${task.failed ? 'danger' : task.status === 'completed' ? 'success' : activeStates.has(task.status) ? 'warning' : ''}`}>{statuses[task.status] || task.status}</span></div>
           <progress className="adm-progress" value={task.processed} max={task.total || 1} aria-label={`${task.title}进度`} />
           <div className="adm-task-card-head"><span>{task.processed} / {task.total} 条</span><span className="adm-muted">{Math.round(task.progress * 100)}%</span></div>
@@ -223,7 +259,7 @@ export default function TasksPage({ navigate, search = window.location.search }:
           {task.current && <p className="adm-task-current">正在处理：{task.current}</p>}
           <p className="adm-muted adm-task-counts">成功 {task.completed} · 失败 {task.failed} · 跳过 {task.skipped}{task.not_found ? ` · 无匹配 ${task.not_found}` : ''}{task.needs_review ? ` · 待确认 ${task.needs_review}` : ''}</p>
           <small className="adm-muted">{task.updated_at ? new Date(task.updated_at).toLocaleString('zh-CN') : task.id}</small>
-        </button>)}</div>}
+        </button></div>)}</div>}
     </section>}
       {selectedKey && <section className="adm-panel" aria-label="任务详情">
         <button className="adm-btn small" onClick={() => navigate('/tasks')}>返回任务列表</button>
