@@ -9,6 +9,7 @@ const statuses: Record<string, string> = { pending: '待开始', queued: '排队
 Object.assign(statuses, { non_recipe: '其他内容（已归出）', technique: '烹饪技巧', uncertain: '菜品归属待确认' });
 const activeStates = new Set(['running', 'queued', 'pausing']);
 const aiKinds = new Set(['frames', 'review', 'dish-info']);
+const removableStatuses = new Set(['completed', 'completed_with_errors', 'failed', 'interrupted']);
 type Task = TaskSummary & {
   target_stage?: string;
   can_generate_recipe?: boolean;
@@ -171,8 +172,7 @@ export default function TasksPage({ navigate, search = window.location.search }:
     finally { setBusy(false); }
   }
   async function removeSelectedHistory() {
-    const chosen = visible.filter(task => selectedTasks.has(`${task.kind}/${task.id}`) &&
-      ['completed', 'completed_with_errors', 'failed', 'interrupted'].includes(task.status));
+    const chosen = visible.filter(task => selectedTasks.has(`${task.kind}/${task.id}`) && removableStatuses.has(task.status));
     if (!chosen.length || !window.confirm(`从任务历史中删除选中的 ${chosen.length} 条记录？菜谱和生成结果会保留。`)) return;
     setBusy(true); setError('');
     let removed = 0;
@@ -210,7 +210,7 @@ export default function TasksPage({ navigate, search = window.location.search }:
     finally { setBusy(false); }
   }
   const visible = tasks.filter(task => (kindFilter === 'all' || task.kind === kindFilter) && matchesTaskFilter(task, filter));
-  const deletableVisible = visible.filter(task => ['completed', 'completed_with_errors', 'failed', 'interrupted'].includes(task.status));
+  const deletableVisible = visible.filter(task => removableStatuses.has(task.status));
   const selectedVisibleCount = deletableVisible.filter(task => selectedTasks.has(`${task.kind}/${task.id}`)).length;
   const visibleItems = detail?.items?.filter(item => itemFilter === 'all' || item.status === itemFilter) || [];
 
@@ -247,7 +247,7 @@ export default function TasksPage({ navigate, search = window.location.search }:
       })} />选择已结束任务（{selectedVisibleCount}/{deletableVisible.length}）</label><button className="adm-btn small" disabled={busy || selectedVisibleCount === 0} onClick={() => void removeSelectedHistory()}>删除选中记录</button></div>}
       <p className="adm-muted">生成任务可按每个视频的最终结果整理：保留有效成功结果和仍需处理的失败，清理重复重试记录。</p>
       {loading && !tasks.length ? <div className="adm-empty" role="status">正在读取任务…</div> : !visible.length ? <div className="adm-empty"><h3>{tasks.length ? '没有符合筛选的任务' : '厨房已经准备就绪'}</h3><p>{tasks.length ? '试试切换任务类型或状态。' : '导入一段烹饪视频，或给已有菜谱安排 AI 选图与审核。'}</p></div> :
-        <div className="adm-task-list">{visible.map(task => <div className="adm-task-row" key={`${task.kind}/${task.id}`}>{['completed', 'completed_with_errors', 'failed', 'interrupted'].includes(task.status) && <input type="checkbox" aria-label={`选择任务 ${task.title}`} checked={selectedTasks.has(`${task.kind}/${task.id}`)} onChange={event => setSelectedTasks(current => {
+        <div className="adm-task-list">{visible.map(task => <div className={`adm-task-row ${removableStatuses.has(task.status) ? 'selectable' : ''}`} key={`${task.kind}/${task.id}`}>{removableStatuses.has(task.status) && <input type="checkbox" aria-label={`选择任务 ${task.title}`} checked={selectedTasks.has(`${task.kind}/${task.id}`)} onChange={event => setSelectedTasks(current => {
           const next = new Set(current); const key = `${task.kind}/${task.id}`;
           if (event.target.checked) next.add(key); else next.delete(key);
           return next;
