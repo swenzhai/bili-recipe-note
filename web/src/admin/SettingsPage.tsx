@@ -3,6 +3,7 @@ import { api, errorMessage, post } from "./api";
 import type { PageProps } from "./types";
 import AccessSettings from "./AccessSettings";
 import StorageSettings from "./StorageSettings";
+import AutomationSettings from './AutomationSettings';
 import "./admin-settings.css";
 
 type Config = Record<string, string | boolean | number | null>;
@@ -83,6 +84,7 @@ export default function SettingsPage({ navigate }: PageProps) {
       {settings.restart_required && <p className="adm-notice">新菜谱目录已保存，等待服务重启。当前菜谱库：{settings.active_out_dir}</p>}
       <nav className="adm-tabs" aria-label="设置分类">{[["access", "访问与密码"], ["general", "厨房与生成"], ["models", "模型与登录"], ["devices", "设备管理"], ["storage", "存储用量"], ["data", "数据与交接"], ["environment", "环境检查"]].map(([value, label]) => <button key={value} className={`adm-btn ${tab === value ? "primary" : "secondary"}`} aria-pressed={tab === value} onClick={() => setTab(value)}>{label}</button>)}</nav>
       {tab === "storage" && <StorageSettings />}
+      {tab === 'models' && <AutomationSettings />}
       {tab === "access" && <AccessSettings />}
       {tab === "general" && <div className="adm-grid adm-settings-grid"><section className="adm-panel"><h2>厨房品牌</h2><div className="adm-form-grid">{input("restaurant_name", "餐厅名称")}{input("restaurant_subtitle", "副标题")}</div><div className="adm-logo-tools">{settings.branding.has_logo && <img src={`/api/v1/branding/logo?v=${notice}`} alt="当前餐厅 Logo" />}<label className="adm-field">上传 Logo<input type="file" accept="image/png,image/jpeg,image/webp" disabled={!!busy || dirty} onChange={e => { const file = e.target.files?.[0]; if (file) void run("logo", async () => { const data = await post<Settings>("/settings/logo", { content: await fileBase64(file, 5 * 1024 * 1024) }); setSettings(data); setConfig(data.config); setNotice("Logo 已更新。"); }); }} /><small className="adm-muted">PNG、JPG、WebP，最大 5 MiB。请先保存表单修改。</small></label><button className="adm-btn danger small" disabled={!!busy || dirty || !settings.branding.has_logo} onClick={() => void run("logo", async () => { const data = await api<Settings>("/settings/logo", { method: "DELETE" }); setSettings(data); setConfig(data.config); setNotice("Logo 已移除。"); })}>移除 Logo</button></div></section>
         <section className="adm-panel"><h2>生成偏好</h2><div className="adm-form-grid">{input("language", "字幕语言")}{select("whisper_model", "转写模型", ["tiny", "base", "small", "medium", "large-v3"])}{input("max_recipe_steps", "最多关键步骤", { type: "number", min: 4, max: 12 })}{input("max_step_images", "最多步骤图片", { type: "number", min: 1, max: 4 })}</div><div className="adm-check-list">{toggle("enable_screenshot", "生成步骤截图")}{toggle("enable_llm_summary", "使用文本模型整理菜谱")}{toggle("keep_media", "保留临时音视频")}{toggle("enable_recipe_review", "生成旧版逐项审核文件")}</div></section>

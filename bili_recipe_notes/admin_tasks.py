@@ -285,8 +285,10 @@ def _find(ctx, kind: str, task_id: str) -> dict:
     if kind not in KINDS:
         raise HTTPException(404, "任务类型不存在")
     if kind == "full-refresh":
-        from .admin_full_refresh import get_task
-        state = get_task(ctx.store.project_root, task_id)
+        from .admin_full_refresh import list_tasks as list_full_refresh_tasks
+        state = next((entry for entry in list_full_refresh_tasks(ctx.store.project_root) if entry['id'] == task_id), None)
+        if not state:
+            raise HTTPException(404, '完整更新任务不存在')
         return _full_refresh_summary(state, detail=True)
     if kind == "settings":
         from .admin_settings import get_settings_operation
@@ -319,10 +321,13 @@ def _full_refresh_summary(state: dict, detail: bool = False) -> dict:
         "items": state.get("items") or [],
     }, detail=detail, log=_tail(Path(state["log_path"])) if detail and state.get("log_path") else "")
     result.update(title="新增视频完整处理并更新数据库", phase=state.get("phase"),
-                  current_progress={"阶段": state.get("phase") or "排队中"},
+                  current_progress={"阶段": state.get('current') or state.get("phase") or "排队中", '等待': state.get('waiting'),
+                                    **(state.get('report') or {})},
                   children=state.get("children", {}), needs_review=state.get("needs_review", 0),
-                  can_pause=False, can_resume=False, can_retry=False)
-    phase_progress = {"queued": 0, "generation": 0.25, "review": 0.5, "frames": 0.75, "indexed": 1}
+                  can_pause=False, can_resume=state['status'] in {'paused', 'interrupted'},
+                  can_retry=state['status'] in {'failed', 'completed_with_errors'})
+    phase_progress = {'queued': 0, 'generation': 0.1, 'review': 0.3, 'frames': 0.5, 'illustrations': 0.65,
+                      'dish-info': 0.8, 'indexing': 0.95, 'indexed': 1}
     result["progress"] = phase_progress.get(state.get("phase"), result["progress"])
     if detail:
         result["steps"] = state.get("steps", [])
@@ -518,6 +523,12 @@ def _action(ctx, kind: str, task_id: str, action: str, body: TaskAction):
     if body.run_limit is not None and (kind not in {"review", "frames", "dish-info"} or action == "pause"):
         raise ValueError("本批执行数量只能在继续或重试 AI 选图、审核和菜品介绍任务时设置")
     config = ctx.config()
+    if kind == 'full-refresh':
+        from .admin_full_refresh import start_task
+        if action not in {'retry', 'resume'} or not current.get('can_' + action):
+            raise ValueError('当前完整更新任务不可执行该操作')
+        return _full_refresh_summary(start_task(ctx.store.project_root, config.out_dir, resume_id=task_id,
+                                                use_current=body.use_current_config), detail=True)
     if kind == "settings":
         from .admin_settings import resume_settings_operation
         if action not in {"resume", "retry"}:

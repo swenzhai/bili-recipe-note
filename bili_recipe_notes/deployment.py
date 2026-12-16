@@ -280,7 +280,7 @@ def _state_files(project_root: Path, output_root: Path) -> list[tuple[str, bytes
     files: list[tuple[str, bytes]] = []
     for path in sorted(config_root.rglob("*")):
         relative = path.relative_to(config_root)
-        if relative.parts[0] == 'database-backups':
+        if relative.parts[0] in {'database-backups', 'resource-locks'} or path.name.startswith(('automation.json', 'maintenance.json')):
             continue
         # Access is initialized separately on the destination. Exporting live
         # sessions or the first-owner setup token would clone server access.

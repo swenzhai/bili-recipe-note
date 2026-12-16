@@ -13,6 +13,7 @@ from urllib.request import HTTPCookieProcessor, Request, build_opener, urlopen
 
 from .data_paths import state_dir
 from .storage import atomic_write_bytes
+from .automation import resource_slot
 
 FINGERPRINT_URL = "https://api.bilibili.com/x/frontend/finger/spi"
 LOGIN_STATUS_URL = "https://api.bilibili.com/x/web-interface/nav"
@@ -216,7 +217,8 @@ def _run_with_bilibili_412_retry(operation: Callable[[], T]) -> T:
     max_attempts = max(1, BILIBILI_412_MAX_ATTEMPTS)
     for attempt in range(1, max_attempts + 1):
         try:
-            return operation()
+            with resource_slot('download'):
+                return operation()
         except Exception as exc:
             if not _is_bilibili_412(exc):
                 raise

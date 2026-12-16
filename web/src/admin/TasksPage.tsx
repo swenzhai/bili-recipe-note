@@ -14,7 +14,7 @@ type Task = TaskSummary & {
   target_stage?: string;
   can_generate_recipe?: boolean;
   result?: { url?: string; name?: string };
-  steps?: { name: string; status: string }[];
+  steps?: { name: string; status: string; key?: string }[];
   children?: Record<string, string>;
 };
 type ConsolidationResult = { groups: number; removed_tasks: number; recovered_items: number; removed_files: number; skipped_groups: number };
@@ -48,7 +48,7 @@ export function taskExecutionLabels(task: TaskSummary) {
   const joinsPending = aiTask && (task.pending || 0) > 0;
   return {
     eta: aiTask && task.run_limit != null ? '预计本批剩余' : '预计剩余',
-    retry: `${joinsPending ? '加入失败项并执行下一批' : '重试失败项'}（${task.failed}）`,
+    retry: task.kind === 'full-refresh' ? '从失败阶段重试' : `${joinsPending ? '加入失败项并执行下一批' : '重试失败项'}（${task.failed}）`,
     retryHint: joinsPending ? '失败项会重新加入待执行列表，与原待办共同计入本批执行数量。' : '',
   };
 }
@@ -272,8 +272,9 @@ export default function TasksPage({ navigate, search = window.location.search }:
         {detail.run_scope === 'not_found' && <p className="adm-muted">本轮仅重试无匹配项，不处理原待执行列表。</p>}
         {Boolean(detail.needs_review) && <p className="adm-notice">有 {detail.needs_review} 张 AI 候选待确认，请在对应菜谱的“审核工作台 → 成品图”查看原帧并决定是否裁剪使用。</p>}
         {detail.kind === 'full-refresh' && detail.steps && <ol className="adm-full-refresh-steps">{detail.steps.map((step, index) => {
-          const kind = ['generation', 'review', 'frames'][index];
-          const id = detail.children?.[kind];
+          const key = step.key || ['generation', 'review', 'frames'][index];
+          const kind = key === 'illustrations' ? 'frames' : key;
+          const id = detail.children?.[key];
           return <li key={step.name}>{step.name} · {statuses[step.status] || step.status} {id && <button className="adm-btn small" onClick={() => navigate(taskPath({ kind, id }))}>查看{step.name}详情</button>}</li>;
         })}</ol>}
         {detail.kind === 'full-refresh' && <p className="adm-muted">封面候选生成后需要在审核工作台人工确认，确认后重新索引会更新点餐数据库。</p>}

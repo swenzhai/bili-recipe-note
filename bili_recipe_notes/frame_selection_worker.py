@@ -8,6 +8,13 @@ from .frame_selection_runner import _finish, _root, _update, run_frame_selection
 
 
 def main(argv: list[str] | None = None) -> int:
+    from .automation import resource_slot
+
+    with resource_slot('gpu'):
+        return _run(argv)
+
+
+def _run(argv: list[str] | None = None) -> int:
     args = list(sys.argv[1:] if argv is None else argv)
     if len(args) != 3:
         return 2

@@ -26,6 +26,28 @@ def backup_path(path: str | Path) -> Path:
     return target.with_name(f"{target.name}.bak")
 
 
+def try_operation_lock(path: Path):
+    """Hold a native lock until the returned handle closes or its worker exits."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    handle = path.with_suffix('.run-lock').open('a+b')
+    try:
+        if os.name == 'nt':
+            import msvcrt
+            handle.seek(0, 2)
+            if not handle.tell():
+                handle.write(b'0')
+                handle.flush()
+            handle.seek(0)
+            msvcrt.locking(handle.fileno(), msvcrt.LK_NBLCK, 1)
+        else:
+            import fcntl
+            fcntl.flock(handle.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+        return handle
+    except OSError:
+        handle.close()
+        return None
+
+
 def _write_replacement(path: Path, data: bytes) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     descriptor, temporary_name = tempfile.mkstemp(

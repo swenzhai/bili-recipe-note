@@ -14,8 +14,11 @@ import uuid
 from .batch_runner import _pid_is_alive, _process_start_id
 from .data_paths import DATA_DIR_ENV, creators_dir, data_root, state_dir
 from .storage import atomic_write_json, file_lock, read_json
+from .automation import Automation, read_state
 
 _PROCESSES: dict[str, subprocess.Popen] = {}
+STAGES = {'generation': '菜谱生成', 'review': 'AI 审核', 'frames': '成品选帧', 'illustrations': '补充示意图',
+          'dish-info': '菜品介绍', 'indexing': '更新数据库'}
 
 
 def _now() -> str:
@@ -97,7 +100,7 @@ def _new_video_urls(project_root: Path, out_dir: str | Path, store) -> list[str]
     ]
 
 
-def start_task(project_root: str | Path, out_dir: str | Path, *, selected_urls=None) -> dict:
+def start_task(project_root: str | Path, out_dir: str | Path, *, selected_urls=None, resume_id=None, use_current=False) -> dict:
     root = _root(project_root)
     task_root = state_dir(root) / "full-refresh"
     task_root.mkdir(parents=True, exist_ok=True)
@@ -107,12 +110,17 @@ def start_task(project_root: str | Path, out_dir: str | Path, *, selected_urls=N
             return {**active, "already_running": True}
         from .mobile_sync import MobileSyncStore
         store = MobileSyncStore(root, out_dir=out_dir)
-        urls = _new_video_urls(root, out_dir, store)
+        previous = get_task(root, resume_id) if resume_id else None
+        if previous and (previous['out_dir'] != str(Path(out_dir).resolve()) or previous['status'] not in {
+            'interrupted', 'failed', 'completed_with_errors', 'paused',
+        }):
+            raise ValueError('仅可继续当前菜谱库的暂停、失败或中断任务')
+        urls = previous['urls'] if previous else _new_video_urls(root, out_dir, store)
         if selected_urls is not None:
             selected = set(selected_urls)
             urls = [url for url in urls if url in selected]
         stamp = _now()
-        task_id = "full-" + uuid.uuid4().hex[:16]
+        task_id = resume_id or 'full-' + uuid.uuid4().hex[:16]
         state = {
             "id": task_id,
             "batch_id": task_id,
@@ -133,14 +141,33 @@ def start_task(project_root: str | Path, out_dir: str | Path, *, selected_urls=N
             "items": [{"url": url, "status": "pending"} for url in urls],
             "children": {},
             "log_path": str(_task_path(root, task_id).with_suffix(".log")),
-            "steps": [{"name": name, "status": "pending"} for name in ("菜谱生成", "AI 审核", "封面候选", "更新数据库")],
+            "steps": [{'key': key, 'name': name, 'status': 'pending'} for key, name in STAGES.items()],
+            'policy': read_state(root)['policy'],
             "needs_review": 0,
             "error": None,
         }
+        if previous:
+            state.update(created_at=previous['created_at'], children=previous['children'], items=previous['items'],
+                         scopes=previous.get('scopes', {}), resuming=True, use_current=use_current)
+            if not use_current and previous.get('policy'):
+                state['policy'] = previous['policy']
+            for step, old in zip(state['steps'], previous['steps']):
+                if old.get('key') == step['key']:
+                    step.update(old)
         _write(root, state)
         if not urls:
-            store.index_recipes()
-            return state
+            for step in state['steps']:
+                step['status'] = 'skipped'
+            try:
+                result = store.index_recipes()
+            except Exception as exc:
+                state.update(status='failed', error=str(exc))
+                state['steps'][-1]['status'] = 'failed'
+                return _write(root, state)
+            state['steps'][-1]['status'] = 'completed_with_errors' if result['errors'] else 'completed'
+            state.update(report={'新增来源': 0, '索引更新': result['changed'], '索引移除': result['deleted'],
+                                 '索引异常': len(result['errors'])}, errors=result['errors'], status=state['steps'][-1]['status'])
+            return _write(root, state)
         log_path = _task_path(root, task_id).with_suffix(".log")
         env = {**os.environ, DATA_DIR_ENV: str(data_root(root))}
         package = str(Path(__file__).resolve().parents[1])
@@ -173,30 +200,56 @@ def _update(root: Path, task_id: str, **changes) -> dict:
         return _write(root, state)
 
 
-def _run_ai_queue(queue, list_states, resume, out_dir):
-    identity = queue["batch_id"]
-    while queue["status"] in {"pending", "running", "queued", "paused"}:
+class ChildPaused(RuntimeError):
+    pass
+
+
+def _run_ai_queue(queue, list_states, resume, out_dir, *, retry, options, waiting):
+    identity = queue['batch_id']
+    while True:
+        status = queue['status']
+        if status == 'completed' or (status == 'completed_with_errors' and not retry):
+            return queue
+        if status == 'paused' and not retry:
+            reason = queue.get('error') or queue.get('pause_reason') or '已手动暂停'
+            raise ChildPaused(f'子任务 {identity} 暂停，{reason}')
+        if status in {'failed', 'interrupted'} and not retry:
+            raise RuntimeError(queue.get('error') or f'子任务 {identity} 已中断')
         states = list_states(out_dir)
-        queue = next(item for item in states if item["batch_id"] == identity)
-        if queue["status"] == "pending" and not any(item["active"] for item in states):
-            try:
-                queue = resume(out_dir, identity)
-            except RuntimeError:
-                if not any(item["active"] for item in list_states(out_dir)):
-                    raise
-        if queue["status"] in {"pending", "running", "queued", "paused"}:
-            time.sleep(5)
-    if queue["status"] not in {"completed", "completed_with_errors"}:
-        raise RuntimeError(queue.get("error") or f"子任务 {identity} 已中断")
-    return queue
+        queue = next((item for item in states if item['batch_id'] == identity), None)
+        if queue is None:
+            raise RuntimeError(f'未找到子任务 {identity}')
+        if queue['status'] != status:
+            retry = False
+            continue
+        if status in {'pending', 'paused', 'interrupted', 'failed', 'completed_with_errors'}:
+            active = next((item for item in states if item.get('active')), None)
+            if active:
+                waiting(f"等待同类子任务 {active['batch_id']} 释放资源")
+            else:
+                waiting(None)
+                started = resume(out_dir, identity, retry_failed=retry, **options)
+                if started['batch_id'] == identity:
+                    queue = started
+                    retry = False
+                    if queue['status'] == 'pending':
+                        raise RuntimeError('子任务未能启动')
+                    continue
+        elif status not in {'queued', 'running'}:
+            raise RuntimeError(f'子任务状态无效 {status}')
+        else:
+            retry = False
+        time.sleep(5)
 
 
 def run_task(project_root: str | Path, task_id: str) -> dict:
     from . import admin_tasks as tasks
+    from .cover_policy import automatic_cover
+    from .quality import analyze_recipe_quality, load_quality_report
     from .admin_common import AdminContext
     from .mobile_sync import MobileSyncStore
     from .output_layout import iter_dish_output_folders
-    from .review_policy import load_ai_review
+    from .review_policy import load_ai_review, review_input_fingerprint
     from .data_paths import resolve_stored_path
 
     root = _root(project_root)
@@ -204,22 +257,77 @@ def run_task(project_root: str | Path, task_id: str) -> dict:
     out_dir = Path(state["out_dir"])
     children = state["children"]
     steps = state["steps"]
+    policy = Automation.model_validate(state.get('policy', {}))
+    resuming = state.get('resuming', False)
+    current = state.get('use_current', False)
+    waiting_for = None
+
+    def waiting(message):
+        nonlocal waiting_for
+        if message != waiting_for:
+            _update(root, task_id, waiting=message)
+            waiting_for = message
 
     def phase(index, name):
         steps[index]["status"] = "running"
-        _update(root, task_id, phase=name, current=steps[index]["name"], steps=steps)
+        _update(root, task_id, phase=name, current=steps[index]["name"], steps=steps, waiting=None)
+
+    def run_queue(key, folders, options, *, enabled=True):
+        index = list(STAGES).index(key)
+        phase(index, key)
+        if not enabled or not folders:
+            steps[index]['status'] = 'skipped'
+            return {'items': []}
+        kind = 'frames' if key == 'illustrations' else key
+        create, listing, resume = {
+            'review': (tasks.reviews.start_ai_review_batch, tasks.reviews.list_ai_review_batches, tasks.reviews.resume_ai_review_batch),
+            'frames': (tasks.frames.start_frame_selection_batch, tasks.frames.list_frame_selection_batches, tasks.frames.resume_frame_selection_batch),
+            'dish-info': (tasks.introductions.start_dish_info_batch, tasks.introductions.list_dish_info_batches, tasks.introductions.resume_dish_info_batch),
+        }[kind]
+        scope = {}
+        for folder in folders:
+            try:
+                fingerprint = review_input_fingerprint(folder)
+            except (ValueError, OSError, TypeError):
+                fingerprint = None
+            scope[folder.relative_to(out_dir).as_posix()] = fingerprint
+        previous = next((row for row in listing(out_dir) if row['batch_id'] == children.get(key)), None) if key in children else None
+        if previous and (state.get('scopes', {}).get(key) != scope or None in scope.values()):
+            if previous.get('active'):
+                raise ChildPaused('菜谱范围已改变，请等待原子任务完成后继续')
+            previous = None
+        queue = previous or create(out_dir, limit=None, folders=folders, create_only=True, **options)
+        children[key] = queue['batch_id']
+        state.setdefault('scopes', {})[key] = scope
+        _update(root, task_id, children=children, scopes=state['scopes'])
+        queue = _run_ai_queue(queue, listing, resume, out_dir, retry=bool(resuming and previous),
+                              options=options if current else {}, waiting=waiting)
+        steps[index].update(status=queue['status'], processed=len(queue['items']), failed=queue.get('failed', 0))
+        for result in queue['items']:
+            if result['status'] == 'failed' and out_dir / result['folder'] in targets:
+                targets[out_dir / result['folder']].update(status='failed', error=result.get('error') or STAGES[key] + '失败')
+        _update(root, task_id, steps=steps, items=items)
+        return queue
 
     try:
         store = MobileSyncStore(root, out_dir=out_dir)
         ctx = AdminContext(store, None)
         config = ctx.config()
         phase(0, "generation")
-        generation = tasks._start(ctx, tasks.StartTask(kind="generation", urls=state["urls"]))
+        if 'generation' in children:
+            generation = tasks._find(ctx, 'generation', children['generation'])
+            if generation['status'] in {'failed', 'interrupted', 'paused', 'pending', 'completed_with_errors'}:
+                action = 'retry' if generation['status'] == 'completed_with_errors' else 'resume'
+                generation = tasks._generation_action(ctx, children['generation'], action, tasks.TaskAction(use_current_config=current))
+        else:
+            generation = tasks._start(ctx, tasks.StartTask(kind="generation", urls=state["urls"]))
         children["generation"] = generation["id"]
         _update(root, task_id, children=children)
-        while generation["status"] in {"running", "queued", "paused", "pending"}:
+        while generation["status"] in {"running", "queued", "pending"}:
             time.sleep(5)
             generation = tasks._generation_state(ctx, tasks.load_batch_state(children["generation"], root), detail=True)
+        if generation['status'] == 'paused':
+            raise ChildPaused('采集与生成已暂停，继续后将复用已完成的菜谱')
         if generation["status"] not in {"completed", "completed_with_errors"}:
             raise RuntimeError(generation.get("error") or "生成任务中断")
 
@@ -238,44 +346,48 @@ def run_task(project_root: str | Path, task_id: str) -> dict:
                         item["status"] = "running"
         steps[0]["status"] = generation["status"]
         _update(root, task_id, items=items)
-        phase(1, "review")
-        review = tasks.reviews.start_ai_review_batch(out_dir, folders=list(targets), create_only=True,
-                                                     **tasks._llm_options(config))
-        children["review"] = review["batch_id"]
-        _update(root, task_id, children=children)
-        review = _run_ai_queue(review, tasks.reviews.list_ai_review_batches, tasks.reviews.resume_ai_review_batch, out_dir)
-        steps[1]["status"] = review["status"]
+        run_queue('review', list(targets), tasks._llm_options(config))
         eligible = []
+        scores = []
+        visibility = store.recipe_visibility_states(list(targets))
         for dish, item in targets.items():
+            try:
+                report = load_quality_report(dish) or analyze_recipe_quality(dish)
+            except (ValueError, TypeError, OSError) as exc:
+                item.update(status='failed', error=str(exc))
+                continue
+            scores.append(report.score)
+            item.setdefault('quality', []).append({'dish': dish.name, 'score': report.score, 'summary': report.summary})
             if load_ai_review(dish) is None:
                 item.update(status="failed", error="未获得有效的 AI 审核结果")
-            else:
+            elif visibility.get(str(dish), {}).get('visible'):
                 eligible.append(dish)
         _update(root, task_id, items=items)
-        phase(2, "frames")
-        frames = tasks.frames.start_frame_selection_batch(
-            out_dir, limit=None, folders=eligible, create_only=True, cookies=config.cookies,
-            backend="remote", remote_host="swenz@10.21.176.48", remote_engine="vllm",
-        )
-        children["frames"] = frames["batch_id"]
-        _update(root, task_id, children=children)
-        frames = _run_ai_queue(frames, tasks.frames.list_frame_selection_batches,
-                               tasks.frames.resume_frame_selection_batch, out_dir)
-        for result in frames["items"]:
-            if result["status"] == "failed":
-                targets[out_dir / result["folder"]].update(status="failed", error=result.get("error"))
-        steps[2]["status"] = frames["status"]
-        phase(3, "indexing")
+        frames = run_queue('frames', eligible, {**policy.frame_options(), 'cookies': config.cookies})
+        missing = [folder for folder in eligible if not automatic_cover(folder, out_dir)] if policy.generate_missing else []
+        generated = run_queue('illustrations', missing, {'backend': 'flux', 'generation_reference': True,
+                              'generation_auto_reference': True}, enabled=policy.generate_missing)
+        run_queue('dish-info', eligible, tasks._llm_options(config), enabled=policy.introductions)
+        phase(5, 'indexing')
         indexed = store.index_recipes()
         for item in items:
             if item["status"] == "running":
                 item["status"] = "completed"
         errors = [error["error"] for error in indexed.get("errors", [])]
-        steps[3]["status"] = "completed_with_errors" if errors else "completed"
+        steps[5]["status"] = "completed_with_errors" if errors else "completed"
         failed = any(item["status"] == "failed" for item in items) or bool(errors)
+        report = {'新增来源': len(items), '检查菜谱': len(scores), '平均质量分': round(sum(scores) / len(scores), 1) if scores else 0,
+                  '索引更新': indexed['changed'], '索引移除': indexed['deleted'], '索引异常': len(errors),
+                  '无匹配原帧': frames.get('not_found', 0), '生成示意图': generated.get('needs_review', 0)}
         _update(root, task_id, status="completed_with_errors" if failed else "completed", active=False,
                 current=None, phase="indexed", finished_at=_now(), items=items, steps=steps,
-                needs_review=frames.get("needs_review", 0), error="；".join(errors[:3]) or None)
+                report=report, needs_review=frames.get('needs_review', 0) + generated.get('needs_review', 0),
+                error="；".join(errors[:3]) or None)
+    except ChildPaused as exc:
+        for step in steps:
+            if step['status'] == 'running':
+                step['status'] = 'paused'
+        _update(root, task_id, status='paused', active=False, steps=steps, waiting=str(exc), error=None)
     except Exception as exc:
         for step in steps:
             if step["status"] == "running":

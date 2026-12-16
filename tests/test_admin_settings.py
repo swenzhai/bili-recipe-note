@@ -59,6 +59,21 @@ def request(setup, method, path, **kwargs):
     return setup.client.request(method, f"/api/admin/v1{path}", **kwargs)
 
 
+def test_automation_settings_and_exclusive_slots(setup):
+    from bili_recipe_notes.automation import resource_slot
+
+    endpoint = '/settings/automation'
+    assert not request(setup, 'GET', endpoint).json()['policy']['enabled']
+    assert request(setup, 'POST', endpoint, json={'backend': 'remote', 'remote_host': 'invalid host'}).status_code == 422
+    response = request(setup, 'POST', endpoint, json={'backend': 'remote', 'remote_host': 'chef@server', 'model_slots': 1})
+    assert response.json()['policy']['remote_host'] == 'chef@server'
+    with resource_slot('model'):
+        with pytest.raises(TimeoutError), resource_slot('model', timeout=0):
+            pytest.fail('同一个模型槽位不可重复占用')
+    with resource_slot('model', timeout=0):
+        pass
+
+
 @pytest.mark.parametrize('reason', ['纯广告', '节日祝福', '直播预告'])
 def test_link_only_skips_real_queue_before_capture(setup, monkeypatch, reason):
     from bili_recipe_notes import pipeline

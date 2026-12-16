@@ -20,9 +20,13 @@ export default function HomePage({ navigate }: PageProps) {
   const [tasks, setTasks] = useState<TaskSummary[]>([]);
   const [error, setError] = useState("");
   const [taskError, setTaskError] = useState("");
+  const [warnings, setWarnings] = useState<string[]>([]);
   const [revision, refresh] = useState(0);
   useEffect(() => {
     const controller = new AbortController();
+    void api<{ warnings?: string[]; error?: string }>('/settings/automation', { signal: controller.signal })
+      .then(state => setWarnings([...(state.warnings || []), ...(state.error ? [state.error] : [])]))
+      .catch(reason => { if (!controller.signal.aborted) setWarnings([errorMessage(reason)]); });
     setError("");
     api<Overview>("/overview", { signal: controller.signal }).then(setOverview).catch(error => { if (!controller.signal.aborted) setError(errorMessage(error)); });
     const loadTasks = () => api<{ items: TaskSummary[] }>("/tasks", { signal: controller.signal }).then(data => { setTasks(data.items); setTaskError(""); }).catch(error => { if (!controller.signal.aborted) setTaskError(errorMessage(error)); });
@@ -32,9 +36,16 @@ export default function HomePage({ navigate }: PageProps) {
   }, [revision]);
   const running = tasks.filter(task => ["running", "queued", "pausing", "stopping", "starting"].includes(task.status));
   const counts = overview?.counts;
+  const attention = tasks.filter(task => ['failed', 'interrupted', 'paused', 'completed_with_errors'].includes(task.status));
   return <div className="adm-page">
     <div className="adm-page-head"><div><span className="adm-eyebrow">YOUR EVERYDAY KITCHEN</span><h1>欢迎回到你的厨房</h1><p className="adm-muted">收藏好味道，安排好一餐。今天也从容一点。</p></div><button className="adm-btn primary" onClick={() => navigate("/import")}><span aria-hidden="true">＋</span> 添加新菜谱</button></div>
     {error && <div className="adm-error" role="alert">{error}<button className="adm-btn small" onClick={() => refresh(value => value + 1)}>重试</button></div>}
+    {(warnings.length > 0 || attention.length > 0) && <section className="adm-panel" aria-label="待处理提醒">
+      <h2>待处理提醒</h2>
+      {warnings.map(message => <p className="adm-error" key={message}>{message}</p>)}
+      {attention.slice(0, 3).map(task => <p key={task.id}><button className="adm-text-button" onClick={() => navigate(taskPath(task))}>{task.title}</button> · {task.error || task.current || '任务暂停或部分条目失败'}</p>)}
+      {attention.length > 3 && <button className="adm-btn small" onClick={() => navigate('/tasks?filter=attention')}>查看全部 {attention.length} 项</button>}
+    </section>}
     <section className="adm-welcome"><div className="adm-welcome-copy"><span className="adm-eyebrow">一点灵感 · 一桌家常</span><h2>把每一份灵感，<br/>变成餐桌上的好味道。</h2><p>从喜欢的视频收藏菜谱，让 AI 帮你整理，<br className="adm-wide-only"/>把更多时间留给烹饪和家人。</p><button className="adm-btn" onClick={() => navigate("/library")}>翻翻我的菜谱 <span aria-hidden="true">→</span></button></div><div className="adm-welcome-art" aria-hidden="true"><div className="adm-plate"><div className="adm-plate-inner"><span className="adm-food-leaf leaf-a"/><span className="adm-food-leaf leaf-b"/><span className="adm-food-leaf leaf-c"/><span className="adm-food-tomato tomato-a"/><span className="adm-food-tomato tomato-b"/><span className="adm-food-tomato tomato-c"/><span className="adm-food-grain grain-a"/><span className="adm-food-grain grain-b"/></div></div><div className="adm-art-caption">GOOD FOOD, GOOD MOOD.</div></div></section>
     <div className="adm-stat-grid" aria-label="厨房概况">{[
       { label: "珍藏菜谱", value: counts?.total, caption: "一道一道，慢慢积累", path: "/library", icon: "▤" },

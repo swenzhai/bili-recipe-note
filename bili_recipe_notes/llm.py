@@ -11,6 +11,7 @@ from contextvars import ContextVar
 from typing import Any
 from urllib.request import Request, urlopen
 from pathlib import Path, PurePosixPath
+from .automation import resource_slot
 
 
 IMAGE_LINK_RE = re.compile(r"(!\[[^\]]*\]\()([^)]+)(\))")
@@ -332,6 +333,7 @@ def summarize_note(
     return summarize_note_with_opencode(markdown_note, **kwargs)
 
 
+@resource_slot('model')
 def complete_markdown_prompt(
     prompt: str,
     provider: str = "opencode",

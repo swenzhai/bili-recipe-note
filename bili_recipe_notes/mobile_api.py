@@ -74,6 +74,8 @@ def create_app(
     @asynccontextmanager
     async def lifespan(_: FastAPI):
         from .storage_maintenance import daily_maintenance
+        from .automation import run_scheduler
+        scheduler = asyncio.create_task(run_scheduler(store)) if start_background_indexer else None
         maintenance = asyncio.create_task(daily_maintenance(store)) if start_background_indexer else None
         # Serve the persisted menu immediately while a cold library scan runs.
         # The indexer records failures and retries without blocking HTTP startup.
@@ -83,6 +85,10 @@ def create_app(
         try:
             yield
         finally:
+            if scheduler:
+                scheduler.cancel()
+                with suppress(asyncio.CancelledError):
+                    await scheduler
             if maintenance:
                 maintenance.cancel()
                 with suppress(asyncio.CancelledError):

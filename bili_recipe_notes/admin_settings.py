@@ -33,6 +33,8 @@ from .handoff import export_batch_handoff, import_handoff_bundle
 from .obsidian_archive import archive_recipe_to_obsidian
 from .storage import atomic_write_bytes, atomic_write_json, read_json
 from . import storage_maintenance as maintenance
+from . import automation
+from .storage import try_operation_lock as _try_operation_lock
 
 _ID = re.compile(r"^[a-f0-9]{32}$")
 _RUNNING: dict[str, threading.Thread] = {}
@@ -51,32 +53,6 @@ def _identifier(value: str) -> str:
     if not _ID.fullmatch(value):
         raise HTTPException(404, "记录不存在")
     return value
-
-
-def _try_operation_lock(path: Path):
-    """Keep a native lock for the whole worker lifetime, including retries.
-
-    An OS lock is released on process death. Unlike an age-based file lock it
-    cannot expire while a slow model is still running in another API process.
-    """
-    path.parent.mkdir(parents=True, exist_ok=True)
-    handle = path.with_suffix(".run-lock").open("a+b")
-    try:
-        if os.name == "nt":
-            import msvcrt
-            handle.seek(0, 2)
-            if not handle.tell():
-                handle.write(b"0")
-                handle.flush()
-            handle.seek(0)
-            msvcrt.locking(handle.fileno(), msvcrt.LK_NBLCK, 1)
-        else:
-            import fcntl
-            fcntl.flock(handle.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
-        return handle
-    except (OSError, BlockingIOError):
-        handle.close()
-        return None
 
 
 def _operation_running(path: Path) -> bool:
@@ -300,6 +276,14 @@ def create_router(ctx) -> APIRouter:
     def usage():
         from .storage_usage import storage_usage
         return storage_usage(data_root(root), Path(ctx.store.out_dir))
+
+    @router.get('/settings/automation')
+    def automation_status():
+        return automation.read_state(root)
+
+    @router.post('/settings/automation')
+    def automation_settings(policy: automation.Automation):
+        return automation.configure(root, policy)
 
     @router.get('/settings/maintenance')
     def maintenance_status():
