@@ -245,7 +245,7 @@ def _run_ai_queue(queue, list_states, resume, out_dir, *, retry, options, waitin
 def run_task(project_root: str | Path, task_id: str) -> dict:
     from . import admin_tasks as tasks
     from .cover_policy import automatic_cover
-    from .quality import analyze_recipe_quality, load_quality_report
+    from .quality import browsing_quality
     from .admin_common import AdminContext
     from .mobile_sync import MobileSyncStore
     from .output_layout import iter_dish_output_folders
@@ -351,11 +351,7 @@ def run_task(project_root: str | Path, task_id: str) -> dict:
         scores = []
         visibility = store.recipe_visibility_states(list(targets))
         for dish, item in targets.items():
-            try:
-                report = load_quality_report(dish) or analyze_recipe_quality(dish)
-            except (ValueError, TypeError, OSError) as exc:
-                item.update(status='failed', error=str(exc))
-                continue
+            report = browsing_quality(dish)
             scores.append(report.score)
             item.setdefault('quality', []).append({'dish': dish.name, 'score': report.score, 'summary': report.summary})
             if load_ai_review(dish) is None:

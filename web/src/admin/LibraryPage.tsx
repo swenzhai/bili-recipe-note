@@ -8,7 +8,7 @@ type LibraryResponse = { items: RecipeSummary[]; total: number; page: number; pa
 export function libraryQuery(search: string): URLSearchParams {
   const source = new URLSearchParams(search);
   const result = new URLSearchParams();
-  for (const key of ["q", "category", "visibility", "published"]) if (source.get(key)) result.set(key, source.get(key)!);
+  for (const key of ["q", "category", "visibility", "published", "quality"]) if (source.get(key)) result.set(key, source.get(key)!);
   result.set("page", String(Math.max(1, Number.parseInt(source.get("page") || "1", 10) || 1)));
   result.set("page_size", "24");
   return result;
@@ -58,6 +58,9 @@ export default function LibraryPage({ navigate }: PageProps) {
   };
   const allPageSelected = Boolean(data?.items.length) && data!.items.every(recipe => selected.has(recipe.id));
   return <div className="adm-page">
+    <label className="adm-field">菜谱质量<select value={query.get('quality') || ''} onChange={event => updateQuery({ quality: event.target.value })}>
+      <option value="">全部分数</option><option value="high">85–100 分</option><option value="medium">65–84 分</option><option value="low">低于 65 分</option>
+    </select></label>
     <div className="adm-page-head"><div><span className="adm-eyebrow">THE RECIPE COLLECTION</span><h1>我的菜谱库</h1><p className="adm-muted">把喜欢的味道好好收藏，也为下一餐留一点灵感。</p></div><button className="adm-btn primary" onClick={() => navigate("/import")}>＋ 添加菜谱</button></div>
     <div className="adm-actions"><button className="adm-text-button" onClick={() => navigate("/drafts")}>草稿与批量归档 →</button><button className="adm-text-button" onClick={() => navigate("/curation")}>比较同名菜谱与版本 →</button><button className="adm-text-button" onClick={() => navigate("/menu")}>菜单与同步管理 →</button></div>
     <section className="adm-library-tools" aria-label="菜谱筛选"><form className="adm-search" role="search" onSubmit={event => { event.preventDefault(); updateQuery({ q: search }); }}><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.6" aria-hidden="true"><circle cx="10.5" cy="10.5" r="6.5"/><path d="m16 16 5 5"/></svg><input aria-label="搜索菜名、食材或 UP 主" placeholder="搜索菜名、食材或 UP 主…" value={search} onChange={event => setSearch(event.target.value)}/><button type="submit" className="adm-btn small">搜索</button></form><div className="adm-filters"><label><span>分类</span><select aria-label="菜谱分类" value={query.get("category") || ""} onChange={event => updateQuery({ category: event.target.value })}><option value="">全部分类</option>{data?.categories.map(category => <option key={category}>{category}</option>)}</select></label><label><span>菜单状态</span><select aria-label="菜单状态" value={query.get("published") || "all"} onChange={event => updateQuery({ published: event.target.value })}><option value="all">全部上架状态</option><option value="true">已上架</option><option value="false">未上架</option></select></label><label><span>展示</span><select aria-label="展示状态" value={query.get("visibility") || "visible"} onChange={event => updateQuery({ visibility: event.target.value })}><option value="visible">可展示菜谱</option><option value="hidden">已隐藏内容</option><option value="all">全部内容</option></select></label></div></section>

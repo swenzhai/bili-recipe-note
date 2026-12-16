@@ -24,6 +24,7 @@ from .mobile_sync import (
 from .branding import branding_payload, configured_logo_path
 from .config import load_config
 from .indexing_service import RecipeIndexSupervisor
+from .household import Household, load_household, save_household
 from .access_control import AccessControl, create_access_router
 
 
@@ -250,6 +251,17 @@ def create_app(
     ) -> dict[str, Any]:
         del device
         return {"meals": store.list_meal_history(limit)}
+
+    @app.get('/api/v1/household', dependencies=[Depends(authenticated_device)])
+    def household() -> Household:
+        return load_household(store.project_root)
+
+    @app.put('/api/v1/household', dependencies=[Depends(authenticated_device)])
+    def update_household(payload: Household) -> Household:
+        saved = save_household(store.project_root, payload)
+        if saved is None:
+            raise HTTPException(409, '其他设备已更新家庭计划，请重新载入后核对')
+        return saved
 
     @app.put("/api/v1/assets/{digest}")
     async def upload_asset(

@@ -75,6 +75,7 @@ def create_router(ctx: AdminContext) -> APIRouter:
         result.update({"recipe_id": row["id"] if row else None, "saved": saved,
                        "decision": saved.get("decision", "pending")})
         if details:
+            result['creator_name'] = row['creator_name'] if row else ''
             result["recipe"] = read_object(inside(folder / "recipe.json", folder), {})
             result["transcript"] = read_object(inside(folder / "transcript.json", folder), [])
             result["content_revision"] = _content_revision(folder)

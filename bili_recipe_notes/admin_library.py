@@ -24,6 +24,7 @@ from .obsidian_archive import archive_recipe_to_obsidian, recipe_archive_status
 from .pipeline import (capture_recipe_cover_candidate, mark_recipe_cover_unavailable,
                        save_recipe_cover_content, suggest_recipe_cover_screenshots)
 from .recipe_extractor import Recipe
+from .quality import browsing_quality
 from .review_policy import get_review_state, review_content_fingerprint
 from .screenshot import crop_screenshot_box_content
 from .storage import atomic_write_bytes, atomic_write_json, atomic_write_text, file_lock
@@ -109,6 +110,7 @@ def _summary(row: dict) -> dict:
         "cover_url": media_url(row["id"], "cover", str(cover.stat().st_mtime_ns)) if cover else None,
         "review_status": "confirmed" if state["manual_completed"] else "needs_review" if state["needs_confirmation"] else "reviewed",
         "tags": recipe.get("tags", []), "cuisine": recipe.get("cuisine", ""),
+        'quality_score': row['quality_score'] if 'quality_score' in row else browsing_quality(folder).score,
     }
 
 
@@ -154,7 +156,8 @@ def create_router(ctx: AdminContext) -> APIRouter:
     @router.get("/recipes")
     def recipes(q: str = "", category: str = "", visibility: Literal["visible", "hidden", "all"] = "visible",
                 published: Literal["all", "true", "false"] = "all", page: int = Query(1, ge=1),
-                page_size: int = Query(24, ge=1, le=100), review_status: str = "", cover_status: str = ""):
+                page_size: int = Query(24, ge=1, le=100), review_status: str = "", cover_status: str = "",
+                quality: Literal['', 'high', 'medium', 'low'] = ''):
         rows = ctx.rows()
         categories = sorted({row["category"] for row in rows if row["category"]})
         terms = q.casefold().split()
@@ -165,6 +168,10 @@ def create_router(ctx: AdminContext) -> APIRouter:
                 and (not cover_status or (row["payload"].get("cover_image_status") in COVER_DECIDED) == (cover_status == "confirmed"))
                 and all(term in " ".join([row["title"], row["creator_name"], row["category"], str(row["payload"].get("tags", [])),
                                           str(row["payload"].get("ingredients", []))]).casefold() for term in terms)]
+        if quality:
+            lower, upper = {'low': (0, 64), 'medium': (65, 84), 'high': (85, 100)}[quality]
+            rows = [dict(row, quality_score=score) for row in rows
+                    if lower <= (score := browsing_quality(row['output_folder']).score) <= upper]
         rows.sort(key=lambda row: (row["title"], row["id"]))
         start = (page - 1) * page_size
         return {"items": [_summary(row) for row in rows[start:start + page_size]], "total": len(rows),
@@ -199,6 +206,7 @@ def create_router(ctx: AdminContext) -> APIRouter:
                 candidate["candidate_revision"] = _frame_revision(image, image_path.read_bytes())
         note_path = inside(folder / "note.md", folder)
         result = {"id": recipe_id, "recipe": recipe, "revision": version, "review": state,
+                'quality': asdict(browsing_quality(folder)),
                 "visibility": policy, "note": note_path.read_text(encoding="utf-8") if note_path.is_file() else "",
                 "source": read_object(inside(folder / "source.json", folder), {}),
                 "transcript": read_object(inside(folder / "transcript.json", folder), []),

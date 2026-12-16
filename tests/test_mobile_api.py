@@ -13,6 +13,25 @@ from fastapi.testclient import TestClient
 from bili_recipe_notes.mobile_api import create_app
 
 
+def test_shared_week_plan_detects_concurrent_updates(tmp_path, authorize_client):
+    app = create_app(tmp_path, start_background_indexer=False)
+    with TestClient(app) as client:
+        authorize_client(client, ordering=True)
+        endpoint = '/api/v1/household'
+        assert client.get(endpoint).status_code == 401
+        devices = [client.post('/api/v1/join', json={'device_name': name}).json() for name in ['手机', '平板']]
+        first, second = [{'Authorization': 'Bearer ' + device['access_token']} for device in devices]
+        draft = client.get(endpoint, headers=first).json()
+        assert len(draft['days']) == 7 and draft['version'] == 0
+        draft.update(pantry='番茄', members=[{'name': '家人', 'avoid': '花生'}])
+        draft['days'][1].append('recipe-1')
+        saved = client.put(endpoint, headers=first, json=draft).json()
+        assert saved['version'] == 1 and saved['members'][0]['avoid'] == '花生'
+        assert client.put(endpoint, headers=second, json=draft).status_code == 409
+        assert client.put(endpoint, headers=second, json={**saved, 'days': [[]]}).status_code == 422
+        assert client.get(endpoint, headers=second).json() == saved
+
+
 def test_menu_pages_resume_during_changes_and_details_respect_visibility(tmp_path, authorize_client):
     from test_mobile_sync import _recipe
 

@@ -248,7 +248,9 @@ def write_quality_report(output_folder: str | Path, report: QualityReport | None
 def load_quality_report(output_folder: str | Path) -> QualityReport | None:
     path = quality_path(output_folder)
     raw = _read_json(path)
-    if not raw:
+    if type(raw.get('score')) is not int or not 0 <= raw['score'] <= 100 or not isinstance(raw.get('summary'), str):
+        return None
+    if not isinstance(raw.get('issues'), list) or not all(isinstance(issue, dict) for issue in raw['issues']):
         return None
     try:
         return QualityReport(
@@ -258,3 +260,22 @@ def load_quality_report(output_folder: str | Path) -> QualityReport | None:
         )
     except Exception:
         return None
+
+
+def browsing_quality(output_folder: str | Path) -> QualityReport:
+    folder = Path(output_folder)
+    try:
+        report = load_quality_report(folder) or analyze_recipe_quality(folder)
+    except (OSError, UnicodeError, ValueError, TypeError):
+        return QualityReport(0, [QualityIssue('error', 'unreadable', '部分菜谱文件无法读取。', '请检查原始文件。')], '无法评估')
+    try:
+        lines = read_json_cached(folder / 'transcript.json')
+    except (OSError, ValueError):
+        lines = []
+    if not isinstance(lines, list):
+        lines = []
+    valid = sum(isinstance(line, dict) and isinstance(line.get('text'), str) and bool(line['text'].strip()) for line in lines)
+    if valid and valid == len(lines):
+        return report
+    issue = QualityIssue('warning', 'incomplete_transcript', f'可读取的非空字幕有 {valid}/{len(lines)} 段。', '请对照来源核查缺失的字幕。')
+    return QualityReport(max(0, report.score - (5 if valid else 10)), [issue, *report.issues], '字幕需要核查')

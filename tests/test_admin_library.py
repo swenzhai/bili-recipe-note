@@ -74,6 +74,22 @@ def test_browse_is_readonly_uses_index_and_renders_safe_media(library, monkeypat
     assert {path.relative_to(folder): path.read_bytes() for path in folder.rglob("*") if path.is_file()} == before
 
 
+def test_quality_filter_recomputes_corrupt_report_read_only(library):
+    _, client, folder, recipe_id = library
+    path = folder / 'quality.json'
+    path.write_bytes(b'{"score":600}')
+    detail = client.get(ROOT + f'/recipes/{recipe_id}').json()
+    score = detail['quality']['score']
+    assert 0 <= score <= 100
+    assert client.get(ROOT + '/recipes').json()['items'][0]['quality_score'] == score
+    path.write_bytes(b'{"score":90,"issues":[],"summary":"ok"}')
+    assert client.get(ROOT + '/recipes?quality=high').json()['total'] == 1
+    (folder / 'transcript.json').write_bytes(b'[]')
+    assert client.get(ROOT + '/recipes?quality=medium').json()['items'][0]['quality_score'] == 80
+    assert client.get(ROOT + '/recipes?quality=high').json()['total'] == 0
+    assert path.read_bytes() == b'{"score":90,"issues":[],"summary":"ok"}'
+
+
 def test_hidden_on_first_scan_can_be_found_and_restored_without_publishing(tmp_path, authorize_client):
     root = tmp_path / "data" / "recipes"
     folder = make_recipe(root)

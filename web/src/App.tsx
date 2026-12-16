@@ -6,6 +6,8 @@ import {
 import { MENU_PAGE_SIZE, ORDER_CATEGORIES, recipeOrderCategories, recipeSearchText } from "./menu";
 import type { OrderCategory } from "./menu";
 import { RecipeContent } from "./RecipeContent";
+import Planner from './Planner';
+import KitchenTimers from './KitchenTimers';
 import { createSnapshotWriter } from "./persistence";
 import { cacheImage, readImage, upgradeImages } from "./imageCache";
 import { accessRequest, notifyAccessChanged } from "./access";
@@ -198,7 +200,15 @@ export default function App() {
   const [pendingActions, setPendingActions] = useState<Set<string>>(new Set());
   const [query, setQuery] = useState("");
   const [selectedCategory, setSelectedCategory] = useState<OrderCategory>("全部");
-  const [tab, setTab] = useState<"menu" | "meal">("menu");
+  const [tab, setTab] = useState<'menu' | 'meal' | 'planner'>('menu');
+  const [dirtyPlan, setDirtyPlan] = useState(false);
+  const showTimers = useRef(() => {});
+  function navigate(next: typeof tab) {
+    if (tab === next || (dirtyPlan && !window.confirm('放弃未保存的家庭计划修改？'))) return;
+    setDirtyPlan(false);
+    setTab(next);
+    window.scrollTo(0, 0);
+  }
   const [deviceName, setDeviceName] = useState("");
   const [joinEnabled, setJoinEnabled] = useState(true);
   const [selectedId, setSelectedId] = useState<string | null>(null);
@@ -469,8 +479,10 @@ export default function App() {
   return <main className="shell">
     {deferredCount > 0 && <button onClick={() => { deferred.current.clear(); setDeferredCount(0); void sync(); }}>处理 {deferredCount} 条待确认心得</button>}
     {detailError && detailIds && <button onClick={() => setDetailRetry(count => count + 1)}>部分做法暂未加载，点击重试</button>}
-    <header><div>{brandLockup}<h1>{tab === "menu" ? "今日菜单" : isOrdering ? "家庭点餐" : isChef ? "主厨烹饪台" : "本餐进度"}</h1></div><div><span className={online ? "online" : "offline"}>{online ? "在线" : "断线重试"}</span><button onClick={() => void logoutOrdering()}>退出登录</button></div></header>
-    <div className="content">{tab === "menu" ? <>
+    <header><div>{brandLockup}<h1>{tab === 'planner' ? '家庭计划' : tab === "menu" ? "今日菜单" : isOrdering ? "家庭点餐" : isChef ? "主厨烹饪台" : "本餐进度"}</h1></div><div><span className={online ? "online" : "offline"}>{online ? "在线" : "断线重试"}</span><button onClick={() => void logoutOrdering()}>退出登录</button></div></header>
+    <div className="content">{tab === 'planner' ? <Planner recipes={availableRecipes} request={kitchenFetch} server={server} token={device.token}
+      dirty={dirtyPlan} setDirty={setDirtyPlan} canOrder={isOrdering && !!meal} open={setSelectedId}
+      order={id => void enqueue(mealOp('add_quantity', meal, { recipe_id: id, quantity: 1 }))}/> : tab === "menu" ? <>
       <input className="search" value={query} onChange={event => setQuery(event.target.value)} placeholder="搜索当前分类中的菜名、食材…" />
       <div className="categoryBar" role="tablist" aria-label="菜品分类">
         {ORDER_CATEGORIES.filter(category => category === "全部" || categoryCounts.get(category)).map(category => <button role="tab" aria-selected={selectedCategory === category} className={selectedCategory === category ? "active" : ""} key={category} onClick={() => setSelectedCategory(category)}><span>{category}</span><small>{categoryCounts.get(category) || 0}</small></button>)}
@@ -492,8 +504,11 @@ export default function App() {
       {filtered.length > visibleCount && <button className="loadMore" onClick={() => setVisibleCount(count => count + MENU_PAGE_SIZE)}>继续浏览 · 还有 {filtered.length - visibleCount} 道菜</button>}
       {!filtered.length && (syncStatus !== "loading" || recipes.length > 0) && <div className="empty">这个分类下没有匹配的菜，试试其他分类或清空搜索。</div>}
     </> : <MealView meal={meal} recipes={recipes} plans={plans} device={device} server={server} enqueue={enqueue} pendingActions={pendingActions} onRetry={() => void sync()} onOpenRecipe={setSelectedId} onClear={() => meal && window.confirm("确定清空共享本餐？") && void enqueue({ ...mealOp("clear_order", meal), entity_type: "meal_order" })} />}</div>
-    <nav><button className={tab === "menu" ? "active" : ""} onClick={() => setTab("menu")}>菜单</button><button className={tab === "meal" ? "active" : ""} onClick={() => setTab("meal")}>本餐 {meal?.selections.length ? `· ${meal.selections.length}` : ""}</button></nav>
-    {selected && <RecipeDetail key={selected.id} recipe={selected} practices={practices.filter(item => item.recipe_id === selected.id)} server={server} token={device.token} close={() => setSelectedId(null)} canOrder={isOrdering} quantity={totalQuantity(selected.id)} add={() => { void enqueue(mealOp("add_quantity", meal, { recipe_id: selected.id, quantity: 1 })); }} submit={operation => enqueue(operation, false)} />}{notice && <div className="notice">{notice}</div>}
+    <nav><button className={tab === 'menu' ? 'active' : ''} onClick={() => navigate('menu')}>菜单</button>
+      <button className={tab === 'planner' ? 'active' : ''} onClick={() => navigate('planner')}>计划</button>
+      <button className={tab === 'meal' ? 'active' : ''} onClick={() => navigate('meal')}>本餐 {meal?.selections.length ? `· ${meal.selections.length}` : ''}</button>
+      <KitchenTimers key={device.id} deviceId={device.id} newId={newUuid} register={showTimers}/></nav>
+    {selected && <RecipeDetail key={selected.id} timers={() => showTimers.current()} recipe={selected} practices={practices.filter(item => item.recipe_id === selected.id)} server={server} token={device.token} close={() => setSelectedId(null)} canOrder={isOrdering} quantity={totalQuantity(selected.id)} add={() => { void enqueue(mealOp("add_quantity", meal, { recipe_id: selected.id, quantity: 1 })); }} submit={operation => enqueue(operation, false)} />}{notice && <div className="notice">{notice}</div>}
   </main>;
 }
 
@@ -601,7 +616,7 @@ function MealView({ meal, recipes, plans, device, server, enqueue, pendingAction
   </>;
 }
 
-function RecipeDetail({ recipe, practices, server, token, close, submit, canOrder, add, quantity }: { recipe: Recipe; practices: Practice[]; server: string; token: string; close: () => void; submit: (operation: Operation) => Promise<void>; canOrder: boolean; add: () => void; quantity: number }) {
+function RecipeDetail({ recipe, practices, server, token, close, submit, canOrder, add, quantity, timers }: { recipe: Recipe; practices: Practice[]; server: string; token: string; close: () => void; submit: (operation: Operation) => Promise<void>; canOrder: boolean; add: () => void; quantity: number; timers: () => void }) {
   const dialog = useRef<HTMLDialogElement>(null);
   const [saving, setSaving] = useState(false);
   const [saveError, setSaveError] = useState("");
@@ -634,7 +649,7 @@ function RecipeDetail({ recipe, practices, server, token, close, submit, canOrde
   }
   return <dialog ref={dialog} className="modal recipeDialog" aria-labelledby="recipe-detail-title" onCancel={event => { event.preventDefault(); close(); }} onClick={event => { if (event.target === event.currentTarget) close(); }}>
     <div className="recipeDetail">
-      <div className="detailToolbar"><span>菜品详情</span><button className="close" aria-label="关闭菜品详情" onClick={close}>×</button></div>
+      <div className="detailToolbar"><span>菜品详情</span><button onClick={timers}>计时</button><button className="close" aria-label="关闭菜品详情" onClick={close}>×</button></div>
       {cover && <div className="detailCover"><AuthenticatedImage digest={cover} server={server} token={token} alt={recipe.title} /></div>}
       <div className="detailBody"><h1 id="recipe-detail-title">{recipe.title}</h1>
         {recipe.cover_source_kind === 'ai_generated' && <p>AI 生成示意图 · 非实拍</p>}

@@ -1,6 +1,7 @@
 export type PageProps = { navigate: (path: string) => void };
 
 export type RecipeSummary = {
+  quality_score?: number;
   id: string;
   title: string;
   category: string;
@@ -83,6 +84,7 @@ export type RecipeDocument = {
   [key: string]: unknown;
 };
 export type RecipeDetail = {
+  quality?: { score: number; summary: string; issues: { message: string; suggestion: string }[] };
   sync_warning?: string | null;
   id: string;
   recipe: RecipeDocument;

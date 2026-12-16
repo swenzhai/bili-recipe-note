@@ -5,10 +5,34 @@ import "./curation.css";
 
 const decisions: Record<string, string> = { pending: "暂未决定", keep_primary: "保留为主版本", keep_variant: "保留不同做法", merge_clip: "标记为相关短剪", exclude: "不纳入最终整理", review: "还需核对" };
 const roles: Record<string, string> = { primary_candidate: "主版本候选", variant_candidate: "不同做法候选", short_clip_candidate: "相关短剪候选", exclude_candidate: "需要检查完整性", name_review_candidate: "菜名待核对" };
-type Item = { item_id: string; recipe_id: string | null; group_title: string; video_title: string; bvid: string; source_url: string; suggested_role: string; review_reasons: string; duration_seconds: number; step_count: number; ingredient_count: number; transcript_overlap: number; decision: string; saved: { final_title?: string; variant_name?: string; review_notes?: string }; recipe?: RecipeDocument; transcript?: { start?: number; text: string }[]; content_revision?: string };
+type Item = { creator_name?: string; item_id: string; recipe_id: string | null; group_title: string; video_title: string; bvid: string; source_url: string; suggested_role: string; review_reasons: string; duration_seconds: number; step_count: number; ingredient_count: number; transcript_overlap: number; decision: string; saved: { final_title?: string; variant_name?: string; review_notes?: string }; recipe?: RecipeDocument; transcript?: { start?: number; text: string }[]; content_revision?: string };
 type Group = { title: string; similar_titles: string[]; total: number; completed: number; items: Item[] };
 type Report = { groups: Group[]; total: number; completed: number; generated_at?: string; revision: string; conflicts: string[] };
 type Comparison = { title: string; similar_titles: string[]; items: Item[]; revision: string };
+
+function VersionTable({ items }: { items: Item[] }) {
+  const columns = items.map(item => {
+    const ingredients = [...(item.recipe?.ingredients || []), ...(item.recipe?.seasonings || [])];
+    const amounts = new Map<string, string[]>();
+    for (const ingredient of ingredients) {
+      const name = ingredient.name?.trim() || '未命名';
+      amounts.set(name, [...(amounts.get(name) || []), ingredient.amount || '未注明']);
+    }
+    return { item, amounts, steps: item.recipe?.steps || [] };
+  });
+  const names = new Set(columns.flatMap(column => [...column.amounts.keys()]));
+  const count = Math.max(0, ...columns.map(column => column.steps.length));
+  return <details className="adm-panel" open><summary>各来源的用料和步骤</summary>
+    <p className="adm-muted">按原份量和步骤序号排列，同一行的操作可能不同。空缺处表示该版本未列出。</p>
+    <div style={{ overflowX: 'auto' }}><table className="adm-versions">
+      <thead><tr><th>菜谱版本</th>{items.map(item => <th key={item.item_id}>{item.creator_name || item.bvid}<br/>{item.video_title || item.group_title}</th>)}</tr></thead>
+      <tbody>{[...names].map(name => <tr key={name}><th>{name}</th>{columns.map(({ item, amounts }) => <td key={item.item_id}>{amounts.get(name)?.join('、') || '—'}</td>)}</tr>)}
+        {Array.from({ length: count }, (_, index) => <tr key={index}><th>步骤 {index + 1}</th>{columns.map(({ item, steps }) => {
+          const step = steps[index];
+          return <td key={item.item_id}>{step ? [step.title, step.action, step.heat, step.duration].filter(Boolean).join(' · ') : '—'}</td>;
+        })}</tr>)}</tbody>
+    </table></div></details>;
+}
 
 function ComparisonCard({ item, reportRevision, navigate, onSaved }: { item: Item; reportRevision: string; navigate: PageProps["navigate"]; onSaved: () => void }) {
   const [decision, setDecision] = useState(item.decision);
@@ -69,6 +93,6 @@ export default function CurationPage({ navigate }: PageProps) {
   }
   return <div className="adm-page"><header className="adm-page-head"><div><span className="adm-eyebrow">EVERY VERSION HAS A STORY</span><h1>菜谱版本整理</h1><p className="adm-muted">对照同名与近似名菜谱，留下主版本，也保留不同做法。</p></div><button className="adm-btn primary" disabled={busy} onClick={() => void scan()}>{busy ? "正在整理清单…" : report?.generated_at ? "更新整理清单" : "生成整理清单"}</button></header><p className="adm-notice">这里保存独立的整理意见，不自动合并、删除、隐藏或改写菜谱。选定主版本与变体后，仍可随时调整决定。</p>{error && <div className="adm-error" role="alert">{error}<button className="adm-btn small" onClick={() => refresh(value => value + 1)}>重新加载</button></div>}{notice && <p className="adm-notice" role="status">{notice}</p>}{report?.conflicts.map((conflict, index) => <p className="adm-error" key={index}>{conflict}</p>)}
     {report?.generated_at && <><section className="adm-panel"><div className="adm-section-head"><h2>{report.completed} / {report.total} 个来源已确认</h2><div className="adm-actions"><a className="adm-text-button" href="/api/admin/v1/curation/export?kind=csv" download>下载清单 CSV</a><a className="adm-text-button" href="/api/admin/v1/curation/export?kind=decisions" download>导出人工决定</a></div></div><div className="adm-progress"><i style={{ width: `${report.total ? report.completed / report.total * 100 : 0}%` }}/></div></section><form className="adm-actions" onSubmit={event => { event.preventDefault(); update({ q: search, group: "" }); }}><input aria-label="搜索菜名或来源" value={search} onChange={event => setSearch(event.target.value)} placeholder="搜索菜名、视频标题或 BVID"/><select aria-label="整理状态" value={query.get("status") || "all"} onChange={event => update({ status: event.target.value, group: "" })}><option value="all">全部菜名组</option><option value="pending">尚待确认</option><option value="completed">已确认</option></select><button className="adm-btn" type="submit">搜索</button></form></>}
-    {!report ? <div className="adm-loading" role="status">正在读取整理清单…</div> : !report.generated_at ? <div className="adm-empty"><h2>每一种做法，都值得认真比较</h2><p>生成清单后，会找出同名及近似名菜谱供你对照。浏览和比较不修改原始内容。</p><button className="adm-btn primary" disabled={busy} onClick={() => void scan()}>开始生成清单</button></div> : <div className="adm-curation-layout"><aside className="adm-curation-groups" aria-label="菜名组">{report.groups.length ? report.groups.map(group => <button key={group.title} className={`adm-panel ${selected === group.title ? "selected" : ""}`} onClick={() => update({ group: group.title })}><strong>{group.title}</strong><span>{group.completed} / {group.total} 个来源已确认</span>{group.similar_titles.length > 0 && <small>近似名：{group.similar_titles.join("、")}</small>}</button>) : <div className="adm-empty"><p>当前没有需要对照的菜名组。</p></div>}</aside><section>{selected ? comparison ? <><div className="adm-section-head"><div><h2>{comparison.title}</h2>{comparison.similar_titles.length > 0 && <p className="adm-muted">一并对照：{comparison.similar_titles.join("、")}</p>}</div></div><div className="adm-comparison-grid">{comparison.items.map(item => <ComparisonCard key={item.item_id} item={item} reportRevision={comparison.revision} navigate={navigate} onSaved={() => { setNotice("整理决定已保存，原始菜谱保持完整。"); refresh(value => value + 1); }}/>)}</div></> : <div className="adm-loading">正在打开各个做法…</div> : <div className="adm-empty"><h2>选择一组菜名，开始比较</h2><p>用料、步骤和来源字幕会并排显示，方便看清做法之间的差异。</p></div>}</section></div>}
+    {!report ? <div className="adm-loading" role="status">正在读取整理清单…</div> : !report.generated_at ? <div className="adm-empty"><h2>每一种做法，都值得认真比较</h2><p>生成清单后，会找出同名及近似名菜谱供你对照。浏览和比较不修改原始内容。</p><button className="adm-btn primary" disabled={busy} onClick={() => void scan()}>开始生成清单</button></div> : <div className="adm-curation-layout"><aside className="adm-curation-groups" aria-label="菜名组">{report.groups.length ? report.groups.map(group => <button key={group.title} className={`adm-panel ${selected === group.title ? "selected" : ""}`} onClick={() => update({ group: group.title })}><strong>{group.title}</strong><span>{group.completed} / {group.total} 个来源已确认</span>{group.similar_titles.length > 0 && <small>近似名：{group.similar_titles.join("、")}</small>}</button>) : <div className="adm-empty"><p>当前没有需要对照的菜名组。</p></div>}</aside><section>{selected ? comparison ? <><div className="adm-section-head"><div><h2>{comparison.title}</h2>{comparison.similar_titles.length > 0 && <p className="adm-muted">一并对照：{comparison.similar_titles.join("、")}</p>}</div></div>{comparison.items.length > 1 && <VersionTable items={comparison.items}/>}<div className="adm-comparison-grid">{comparison.items.map(item => <ComparisonCard key={item.item_id} item={item} reportRevision={comparison.revision} navigate={navigate} onSaved={() => { setNotice("整理决定已保存，原始菜谱保持完整。"); refresh(value => value + 1); }}/>)}</div></> : <div className="adm-loading">正在打开各个做法…</div> : <div className="adm-empty"><h2>选择一组菜名，开始比较</h2><p>用料、步骤和来源字幕会并排显示，方便看清做法之间的差异。</p></div>}</section></div>}
   </div>;
 }

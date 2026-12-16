@@ -1,0 +1,29 @@
+.shell nav { gap: 6px; z-index: 3; }
+.shell nav > button { padding: 8px 10px; }
+.timerPanel { border: none; color: var(--ink); width: min(92vw, 420px); overflow-wrap: anywhere; }
+.timerPanel::backdrop { background: #211d1880; }
+.timerPanel .planFields { grid-template-columns: 1fr 1fr; margin: 10px 0; }
+.timerPanel strong { color: var(--red); }
+.timerPanel button, .planner button { color: white; background: var(--deep); border: none; border-radius: 8px; }
+.timerPanel small { margin-top: 12px; }
+.planner { border: 0; padding: 0; margin: 0; min-width: 0; display: grid; gap: 14px; overflow-wrap: anywhere; }
+.planner section, .timerPanel { background: #fffcf6; padding: 16px; border-radius: 16px; min-width: 0; }
+.planner h2 { font-size: 19px; margin: 0 0 12px; }
+.planner label, .planner summary { display: block; font-size: 14px; margin: 12px 0; }
+.planner summary { cursor: pointer; color: var(--red); display: list-item; }
+.planner input:not([type=checkbox]), .planner textarea, .timerPanel input {
+  width: 100%; border-radius: 10px; padding: 10px; margin-top: 6px; background: white; border: 1px solid var(--line); font-size: 16px;
+}
+.planner input[type=checkbox] { width: auto; }
+.planner small, .timerPanel small { display: block; line-height: 1.6; color: var(--muted); }
+.planFields { display: grid; grid-template-columns: 1fr 2fr; gap: 12px; }
+.planFields label { min-width: 0; margin: 0; }
+.memberFields { background: var(--paper); border-radius: 12px; padding: 8px 14px; margin-bottom: 10px; }
+.planRow, .planner label.planRow { display: flex; align-items: center; justify-content: space-between; gap: 6px; flex-wrap: wrap; margin: 8px 0; }
+.planner button, .timerPanel button { font-size: 14px; padding: 9px 12px; }
+.planner .planTitle { padding: 4px 0; background: transparent; color: var(--deep); font-size: 17px; font-weight: 700; text-align: left; }
+.suggestions, .weekStrip { display: flex; gap: 10px; overflow-x: auto; padding: 10px 0; scroll-snap-type: x proximity; }
+.suggestions > div { flex: 0 0 min(94%, 310px); scroll-snap-align: start; background: var(--paper); border-radius: 12px; padding: 12px; }
+.suggestions p { font-size: 14px; }
+.weekStrip button { white-space: nowrap; background: var(--paper); color: var(--deep); }
+.weekStrip [aria-pressed=true] { background: var(--red); color: white; }
