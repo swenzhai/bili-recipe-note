@@ -9,7 +9,7 @@ import { RecipeContent } from "./RecipeContent";
 import Planner from './Planner';
 import KitchenTimers from './KitchenTimers';
 import { createSnapshotWriter } from "./persistence";
-import { cacheImage, readImage, upgradeImages } from "./imageCache";
+import { cacheImage, readImage, trimOnOpen, upgradeImages } from "./imageCache";
 import { accessRequest, notifyAccessChanged } from "./access";
 import type { Recipe, Selection, MealPhase, Meal, Practice, Plan, Pair, Device, Branding, Operation, QueuedOperation, SyncPayload } from "./sync";
 
@@ -67,6 +67,7 @@ function openDb(): Promise<IDBDatabase> {
     };
     request.onsuccess = () => {
       request.result.onversionchange = () => { request.result.close(); databasePromise = undefined; };
+      trimOnOpen(request.result, OUTBOX_STORE);
       resolve(request.result);
     };
     request.onerror = () => reject(request.error);
@@ -219,6 +220,7 @@ export default function App() {
   const [branding, setBranding] = useState<Branding>({ name: "Chef Zhai", subtitle: "家庭厨房", has_logo: false });
   const mealRef = useRef<Meal | null>(null);
   const cursorRef = useRef(0);
+  const restoreEpoch = useRef('');
   const syncing = useRef(false);
   const syncRequested = useRef(false);
   const deferred = useRef(new Set<string>());
@@ -236,7 +238,9 @@ export default function App() {
       readState<Pair | null>("pair", null), readState<Device | null>("device", null), readState<Recipe[]>("recipes", []),
       readState<Meal | null>("meal", null), readState<Practice[]>("practices", []), readState<Plan[]>("plans", []),
       readState<number>("cursor", 0), readState<string>("capability_key", ""), readState<MenuPage | undefined>("menu_page", undefined),
-    ]).then(([savedPair, savedDevice, savedRecipes, savedMeal, savedPractices, savedPlans, savedCursor, key, savedPage]) => {
+      readState<string>('restore_epoch', ''),
+    ]).then(([savedPair, savedDevice, savedRecipes, savedMeal, savedPractices, savedPlans, savedCursor, key, savedPage, savedEpoch]) => {
+      restoreEpoch.current = savedEpoch;
       if (savedPair) setPair(savedPair); if (savedDevice) setDevice(savedDevice);
       setRecipes(savedRecipes); mealRef.current = savedMeal; setMeal(savedMeal); setPractices(savedPractices); setPlans(savedPlans);
       const restoredCursor = key === CAPABILITY_KEY ? savedCursor : 0;
@@ -255,7 +259,7 @@ export default function App() {
   useEffect(() => { if (device) void writeState("device", device); }, [device]);
   useEffect(() => {
     if (!hydrated) return;
-    void persistSnapshot.current({ recipes, meal, practices, plans, cursor, menu_page: page, capability_key: CAPABILITY_KEY })
+    void persistSnapshot.current({ recipes, meal, practices, plans, cursor, menu_page: page, capability_key: CAPABILITY_KEY, restore_epoch: restoreEpoch.current })
       .catch(() => flash("本机缓存暂时无法保存，重新打开后将再次同步"));
   }, [recipes, meal, practices, plans, cursor, page, hydrated]);
 
@@ -298,7 +302,7 @@ export default function App() {
           }
         },
         requestPage: async (nextCursor, operations, continuation) => {
-          const response = await kitchenFetch(`${server}/api/v1/sync`, { method: "POST", headers: { Authorization: `Bearer ${device.token}`, "Content-Type": "application/json" }, body: JSON.stringify({ cursor: nextCursor, operations, capabilities: CAPABILITIES, menu_page: nextCursor ? undefined : continuation || {} }) });
+          const response = await kitchenFetch(`${server}/api/v1/sync`, { method: "POST", headers: { Authorization: `Bearer ${device.token}`, "Content-Type": "application/json" }, body: JSON.stringify({ cursor: nextCursor, operations, capabilities: CAPABILITIES, restore_epoch: restoreEpoch.current, menu_page: nextCursor ? undefined : continuation || {} }) });
           if (response.status === 422 && continuation) { pageRef.current = undefined; setPage(undefined); resync = true; }
           if (response.status === 401) { await deleteState("device"); setDevice(null); throw new Error("设备已被撤销，请重新加入"); }
           if (!response.ok) throw new Error("同步失败");
@@ -306,7 +310,8 @@ export default function App() {
         },
         effects: { queue, dequeue, markPending, flash, prompt: (message, initial) => window.prompt(message, initial), newUuid,
           deferConflict: id => { deferred.current.add(id); setDeferredCount(deferred.current.size); } },
-        onPage: ({ changes, bootstrap, mealSnapshot, nextCursor, nextPage }) => {
+        onPage: ({ changes, bootstrap, mealSnapshot, nextCursor, nextPage, restoreEpoch: epoch }) => {
+          if (epoch !== undefined) restoreEpoch.current = epoch;
           pageRef.current = nextPage; setPage(nextPage);
           cursorRef.current = nextCursor; setCursor(nextCursor);
           setRecipes(current => mergeChanges<Recipe>(current, changes, "recipe", bootstrap));

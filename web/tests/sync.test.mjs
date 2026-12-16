@@ -40,6 +40,24 @@ function client(initial = [], answers = ["server"]) {
   };
 }
 
+test('restored database replaces stale page and saves its new epoch before the next request', async () => {
+  let epoch = '';
+  let recipes = [{ id: 'obsolete' }];
+  const previous = { revision: 8, section: 'recipe', after: 'egg' };
+  const next = { revision: 4, section: 'recipe', after: 'soup' };
+  await synchronizeBatch({ cursor: 0, page: previous, queued: async () => [],
+    requestPage: async (cursor, operations, page) => {
+      if (page === previous) return payload({ restore_epoch: 'restored', bootstrap: true, next_page: next, has_more: true,
+        changes: [{ entity_type: 'recipe', action: 'upsert', payload: { id: 'soup' } }] });
+      assert.equal(epoch, 'restored');
+      assert.equal(page, next);
+      return payload({ restore_epoch: epoch, next_cursor: 4 });
+    },
+    onPage: page => { epoch = page.restoreEpoch; recipes = mergeChanges(recipes, page.changes, 'recipe', page.bootstrap); },
+  });
+  assert.deepEqual(recipes, [{ id: 'soup' }]);
+});
+
 test("meal-only synchronization preserves the recipe cache reference", () => {
   const recipes = [{ id: "egg", title: "炒蛋" }];
   assert.equal(mergeChanges(recipes, [], "recipe", false), recipes);

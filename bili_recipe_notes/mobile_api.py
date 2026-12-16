@@ -57,6 +57,7 @@ class SyncRequest(BaseModel):
     operations: list[dict[str, Any]] = Field(default_factory=list, max_length=100)
     capabilities: list[str] | None = None
     menu_page: MenuPage | None = None
+    restore_epoch: str | None = Field(default=None, max_length=64)
 
 
 def create_app(
@@ -207,7 +208,8 @@ def create_app(
             page = payload.menu_page.model_dump(exclude_none=True) if payload.menu_page is not None else None
             if page and set(page) != {'revision', 'after', 'section'}:
                 raise ValidationError('菜单分页参数不完整')
-            return JSONResponse(store.sync(device["id"], payload.cursor, payload.operations, payload.capabilities, menu_page=page))
+            return JSONResponse(store.sync(device['id'], payload.cursor, payload.operations, payload.capabilities,
+                                           menu_page=page, restore_epoch=payload.restore_epoch))
         except ValidationError as exc:
             raise HTTPException(status_code=422, detail=str(exc)) from exc
 

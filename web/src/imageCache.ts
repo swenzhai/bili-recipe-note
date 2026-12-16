@@ -15,6 +15,20 @@ export function evictionList(images: ImageMeta[], pending: Set<string>, limit = 
   return removed;
 }
 
+function trimImages(transaction: IDBTransaction, outbox: string) {
+  const assets = transaction.objectStore('assets');
+  const meta = transaction.objectStore(META);
+  const photos = transaction.objectStore(outbox).getAll();
+  const images = meta.getAll();
+  images.onsuccess = () => {
+    const protectedPhotos = new Set<string>(photos.result.map(item => item.payload?.photo_sha256).filter(Boolean));
+    for (const key of evictionList(images.result, protectedPhotos)) {
+      assets.delete(key);
+      meta.delete(key);
+    }
+  };
+}
+
 export function upgradeImages(database: IDBDatabase, transaction: IDBTransaction) {
   if (database.objectStoreNames.contains(META)) return;
   const meta = database.createObjectStore(META, { keyPath: 'digest' });
@@ -24,6 +38,10 @@ export function upgradeImages(database: IDBDatabase, transaction: IDBTransaction
     meta.put({ digest: cursor.result.key, size: cursor.result.value.size, used: 0 });
     cursor.result.continue();
   };
+}
+
+export function trimOnOpen(database: IDBDatabase, outbox: string) {
+  trimImages(database.transaction(['assets', META, outbox], 'readwrite'), outbox);
 }
 
 export function cacheImage(database: IDBDatabase, outbox: string, digest: string, blob: Blob, pending: boolean): Promise<void> {
@@ -36,15 +54,7 @@ export function cacheImage(database: IDBDatabase, outbox: string, digest: string
     const now = Date.now();
     assets.put(blob, digest);
     meta.put({ digest, size: blob.size, used: now, protectUntil: pending ? now + 300000 : 0 });
-    const photos = transaction.objectStore(outbox).getAll();
-    const images = meta.getAll();
-    images.onsuccess = () => {
-      const protectedPhotos = new Set<string>(photos.result.map(item => item.payload?.photo_sha256).filter(Boolean));
-      for (const key of evictionList(images.result, protectedPhotos)) {
-        assets.delete(key);
-        meta.delete(key);
-      }
-    };
+    trimImages(transaction, outbox);
   });
 }
 

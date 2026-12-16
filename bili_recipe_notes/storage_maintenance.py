@@ -6,6 +6,7 @@ import re
 import shutil
 from collections import defaultdict
 from datetime import datetime, timedelta, timezone
+from itertools import chain
 from pathlib import Path
 
 from pydantic import BaseModel, ConfigDict, Field
@@ -83,7 +84,18 @@ def _frame_targets(store, policy: dict, now: datetime, referenced: set[Path]):
             protected.update(hashlib.sha256(item['folder'].encode()).hexdigest()[:32] for item in batch['items'])
         elif _old_file(task.with_suffix('.log'), now, policy['log_days']):
             yield '已结束任务日志', task.with_suffix('.log')
-    for run_file in (selection / 'tmp').glob('*/*/run.json'):
+    for manifest in chain((selection / 'candidates').glob('*.json*'), (selection / 'covers').glob('*/best.json*')):
+        if manifest.suffix not in {'.json', '.bak'}:
+            continue
+        if not _safe(manifest):
+            return
+        try:
+            data = read_json(manifest, expected_type=dict)
+            if data.get('image_path'):
+                referenced.add((selection / data['image_path']).resolve())
+        except (StorageError, OSError, TypeError):
+            protected.add(manifest.parent.name if manifest.name.startswith('best.') else manifest.name.split('.')[0])
+    for run_file in chain((selection / 'tmp').glob('*/*/run.json'), (selection / 'runs').glob('*/*/run.json')):
         run = run_file.parent
         key = run.parent.name
         if key in protected or not _safe(run_file) or not re.fullmatch('[0-9a-f]{32}', key) or not re.fullmatch('[0-9a-f]{32}', run.name):
@@ -91,7 +103,7 @@ def _frame_targets(store, policy: dict, now: datetime, referenced: set[Path]):
         try:
             attempt = read_json(run_file, expected_type=dict)
             age = _age_days(attempt.get('finished_at'), now)
-            if age < 0 or any(path.is_relative_to(run) for path in referenced):
+            if age < 0 or attempt.get('options', {}).get('keep_video') or any(path.is_relative_to(run) for path in referenced):
                 continue
             if attempt.get('status') == 'failed':
                 if age >= policy['failed_days']:
@@ -106,9 +118,9 @@ def _frame_targets(store, policy: dict, now: datetime, referenced: set[Path]):
             view = _manifest_view(latest, selection)
             if view.get('image_path') and not Path(view['image_path']).is_relative_to(selection / 'covers') and not Path(view['image_path']).is_relative_to(selection / 'candidates'):
                 continue
-            if age >= policy['log_days'] and not attempt.get('options', {}).get('keep_video'):
+            if age >= policy['log_days']:
                 yield '选帧中间文件及日志', run
-            elif (run / 'download').is_dir() and not attempt.get('options', {}).get('keep_video'):
+            elif (run / 'download').is_dir():
                 yield '已交付选帧下载', run / 'download'
         except (StorageError, OSError, ValueError, TypeError, KeyError):
             continue
@@ -117,13 +129,11 @@ def _frame_targets(store, policy: dict, now: datetime, referenced: set[Path]):
             key = folder.name
             if key in protected or not re.fullmatch('[a-f0-9]{32}', key) or not _safe(folder) or not folder.is_dir():
                 continue
-            keep = set(referenced)
             manifests = [selection / 'covers' / key / 'best.json', selection / 'candidates' / f'{key}.json']
             try:
-                for manifest in manifests:
-                    value = read_json(manifest, expected_type=dict)
-                    if value.get('image_path'):
-                        keep.add((selection / value['image_path']).resolve())
+                if not all(manifest.is_file() for manifest in manifests):
+                    continue
+                keep = referenced
                 pictures = sorted((image for image in folder.glob('*.webp') if re.fullmatch('[a-f0-9]{64}', image.stem)),
                                   key=lambda path: path.stat().st_mtime_ns, reverse=True)
                 for image in pictures[policy['versions']:]:

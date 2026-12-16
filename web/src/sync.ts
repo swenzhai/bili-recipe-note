@@ -52,6 +52,7 @@ export type SyncPayload = {
   operation_results: { op_id: string; status: string; reason?: string; message?: string; loaded?: number; skipped?: number; conflict_id?: string; server?: Practice }[];
   changes: Change[];
   next_cursor: number;
+  restore_epoch?: string;
   next_page?: MenuPage;
   has_more: boolean;
   bootstrap?: boolean;
@@ -179,7 +180,7 @@ export type SyncBatchOptions = {
   page?: MenuPage;
   requestPage: (cursor: number, operations: Operation[], page?: MenuPage) => Promise<SyncPayload>;
   effects: SyncEffects;
-  onPage?: (page: { changes: Change[]; bootstrap: boolean; mealSnapshot: Meal | null | undefined; nextCursor: number; nextPage?: MenuPage }) => void;
+  onPage?: (page: { changes: Change[]; bootstrap: boolean; mealSnapshot: Meal | null | undefined; nextCursor: number; nextPage?: MenuPage; restoreEpoch?: string }) => void;
 };
 
 /** Drain one outbox batch and all change pages; failed transport leaves unacknowledged operations queued. */
@@ -233,7 +234,7 @@ export async function synchronizeBatch({ cursor, page, queued, uploadPhoto, requ
     if ("meal" in payload) mealSnapshot = payload.meal;
     nextCursor = payload.next_cursor;
     const resetPage: boolean = payload.bootstrap === true && !resetPublished;
-    onPage?.({ changes: payload.changes, bootstrap: resetPage, mealSnapshot: payload.meal, nextCursor, nextPage: page });
+    onPage?.({ changes: payload.changes, bootstrap: resetPage, mealSnapshot: payload.meal, nextCursor, nextPage: page, restoreEpoch: payload.restore_epoch });
     resetPublished ||= resetPage;
     firstPage = false;
     if (!payload.has_more) break;

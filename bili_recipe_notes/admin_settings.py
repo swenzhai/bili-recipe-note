@@ -324,12 +324,11 @@ def create_router(ctx) -> APIRouter:
 
     @router.post('/settings/link-only')
     def update_link(url: str = Body(..., max_length=2000), reason: str | None = Body(default=None), description: str = Body(default='', max_length=2000)):
-        from .link_only import mark
-        from .link_retention import compact_source
+        from .link_retention import compact_source, update_marker
         try:
             if reason is None:
                 with ctx.store.index_lock():
-                    return {'records': mark(ctx.store.out_dir, url, None)}
+                    return {'records': update_marker(ctx.store, url, None)}
             return {'records': compact_source(ctx.store, url, reason, description)}
         except ValueError as error:
             raise HTTPException(422, str(error)) from error

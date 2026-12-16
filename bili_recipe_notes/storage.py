@@ -48,6 +48,21 @@ def try_operation_lock(path: Path):
         return None
 
 
+@contextmanager
+def database_index_lock(database: Path, *, timeout: float = 60) -> Iterator[None]:
+    path = database.parent / 'resource-locks' / (database.name + '.index')
+    deadline = time.monotonic() + timeout
+    while True:
+        handle = try_operation_lock(path)
+        if handle is not None:
+            with handle:
+                yield
+            return
+        if time.monotonic() >= deadline:
+            raise FileLockTimeout('数据库索引仍在使用中，请稍后重试')
+        time.sleep(0.05)
+
+
 def _write_replacement(path: Path, data: bytes) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     descriptor, temporary_name = tempfile.mkstemp(

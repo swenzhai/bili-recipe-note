@@ -21,6 +21,21 @@ from bili_recipe_notes.storage import CorruptDataError, atomic_write_text, backu
 from bili_recipe_notes import ui_launcher
 
 
+def test_database_lock_survives_no_stale_sentinel_after_worker_exit(tmp_path):
+    import subprocess
+    from bili_recipe_notes.storage import database_index_lock, FileLockTimeout
+
+    database = tmp_path / 'sync.sqlite3'
+    with database_index_lock(database):
+        with pytest.raises(FileLockTimeout), database_index_lock(database, timeout=0):
+            pytest.fail('另一个进程不可同时进入索引')
+    subprocess.run([sys.executable, '-c',
+                    'import os, sys\nfrom pathlib import Path\nfrom bili_recipe_notes.storage import database_index_lock\n'
+                    'with database_index_lock(Path(sys.argv[1])):\n    os._exit(0)', str(database)], check=True, timeout=10)
+    with database_index_lock(database, timeout=0):
+        pass
+
+
 def _entry(entry_id: str, title: str = "热锅再下蛋") -> CookingKnowledgeEntry:
     return CookingKnowledgeEntry(
         id=entry_id,

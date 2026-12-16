@@ -152,6 +152,22 @@ def _transfer(store, entry: Path, record: dict, *, restore: bool) -> dict:
     return entries
 
 
+def update_marker(store, url: str, reason: str | None, description: str = '') -> dict:
+    root = store.out_dir
+    source_list = _inside(root, root / '.link-only/sources.json')
+    before = source_list.read_bytes() if source_list.exists() else None
+    entries = link_only.mark(root, url, reason, description)
+    try:
+        store._index_recipes()
+    except Exception:
+        if before is None:
+            source_list.unlink(missing_ok=True)
+        else:
+            atomic_write_bytes(source_list, before, backup=False)
+        raise
+    return entries
+
+
 def compact_source(store, url: str, reason: str, description: str) -> dict:
     url = link_only.video_key(url)
     if reason not in link_only.REASONS:
@@ -160,7 +176,7 @@ def compact_source(store, url: str, reason: str, description: str) -> dict:
     with store.index_lock():
         found = list(matching_outputs(root, url))
         if not found:
-            return link_only.mark(root, url, reason, description)
+            return update_marker(store, url, reason, description)
         folders = [folder.relative_to(root).as_posix() for folder, _ in found]
         with _idle(store, folders, url):
             paths = [path.relative_to(root).as_posix() for path in _paths(root, folders) if path.exists()]

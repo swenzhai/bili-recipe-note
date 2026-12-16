@@ -8,7 +8,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from .data_paths import state_dir
-from .storage import file_lock
+from .storage import database_index_lock
 
 
 def _folder(project_root: Path) -> Path:
@@ -64,10 +64,12 @@ def restore_database(project_root: Path, name: str) -> Path | None:
     if not snapshot.is_file() or snapshot.is_symlink():
         raise ValueError('找不到数据库备份')
     database = state_dir(project_root) / DATABASE_FILE_NAME
-    with file_lock(database.with_suffix('.index')), closing(sqlite3.connect(snapshot.as_uri() + '?mode=ro', uri=True)) as source:
+    with database_index_lock(database), closing(sqlite3.connect(snapshot.as_uri() + '?mode=ro', uri=True)) as source:
         _verify(source)
         previous = backup_database(project_root, database) if database.exists() else None
         with closing(sqlite3.connect(database)) as destination:
             source.backup(destination)
             _verify(destination)
+            with destination:
+                destination.execute("INSERT OR REPLACE INTO meta(key,value) VALUES ('restore_epoch',?)", (uuid.uuid4().hex,))
         return previous

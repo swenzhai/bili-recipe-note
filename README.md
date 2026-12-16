@@ -221,7 +221,9 @@ python -m bili_recipe_notes --backup-database
 python -m bili_recipe_notes --restore-database sync-20261216-080000-12345678.sqlite3
 ```
 
-用实际备份文件名替换示例。备份包含设备、订单、心得、套餐、冲突、操作回执、菜单状态和同步修订。菜谱和媒体索引可重建，菜谱变更历史每个标识保留最后一条更新或删除标记。不要单独删除操作回执或删除标记。请另外备份 `recipes/`、`state/mobile-media/` 和其他长期数据，定期将数据库快照移到备份盘。回滚到较早的数据库后需让设备重新全量同步。
+用实际备份文件名替换示例。备份包含设备、订单、心得、套餐、冲突、操作回执、菜单状态和同步修订。菜谱和媒体索引可重建，菜谱变更历史每个标识保留最后一条更新或删除标记。不要单独删除操作回执或删除标记。请另外备份 `recipes/`、`state/mobile-media/`、`state/household.json` 和其他长期数据，定期将数据库快照移到备份盘。
+
+恢复后，数据库 `meta.restore_epoch` 会更新，当前网页客户端下次同步会自动放弃旧分页断点，重新拉取菜单、心得和套餐。旧客户端需手动重新全量同步。快照之后新增的设备需要重新加入。恢复前请核对未同步的本机操作和备份时间，较新订单可能缺少服务端记录。
 
 ## 使用方式
 
@@ -784,6 +786,27 @@ macOS 首次运行打包脚本前可能需要：
 
 ```bash
 chmod +x package-ui-mac.command
+```
+
+## 开发与验证
+
+新功能主要通过 FastAPI 和 React 管理台实现。旧版 Streamlit 保留已有入口和兼容性修复，移动端管理、版本整理与共享控件分别位于 `ui_mobile_page.py`、`ui_curation_page.py` 和 `ui_shared.py`。
+
+| 入口 | 模块分工 |
+| --- | --- |
+| `mobile_sync.py` | 数据库和同步事务。`sync_index` 处理索引，`sync_assets` 维护资源引用，`sync_snapshot` 分页，`sync_meals` 和 `sync_practices` 处理订单及心得 |
+| `pipeline.py` | 保留 CLI 和任务调用入口。`pipeline_state` 定义任务及产物校验，`pipeline_capture` 采集，`pipeline_generation` 生成，`pipeline_batch` 处理批次 |
+| `recipe_extractor.py` | 提取流程。`recipe_models` 统一菜谱结构与分类，`recipe_prompt` 构造提示词，`recipe_parsing` 解析和校验模型输出 |
+| `knowledge_base.py` | 提取与整理烹饪知识。`knowledge_storage` 负责持久化和备份，`knowledge_export` 负责导出 |
+
+在项目根目录运行后端测试和编译检查。前端使用锁文件安装，测试包括类型检查、构建和同步行为。`scripts/flux_klein/smoke_test.py` 需要独立的生图服务和测试环境，只在显式运行时请求服务。
+
+```bash
+python -m pytest -q
+python -m compileall -q bili_recipe_notes tests
+cd web
+corepack pnpm@12.6.0 install --frozen-lockfile
+corepack pnpm@12.6.0 test
 ```
 
 ## 后续计划

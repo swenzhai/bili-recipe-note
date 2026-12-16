@@ -134,6 +134,20 @@ def _linked_recipe(setup, name, bvid):
     return folder
 
 
+def test_link_only_missing_source_immediately_refreshes_index_without_moving_recipe(setup):
+    store = setup.ctx.store
+    folder = _linked_recipe(setup, 'legacy', 'BV1111111111')
+    (folder / 'source.json').unlink()
+    store.index_recipes()
+    assert len(store.list_indexed_recipes()) == 1
+    url = 'https://www.bilibili.com/video/BV1111111111'
+    route = '/settings/link-only'
+    assert request(setup, 'POST', route, json={'url': url, 'reason': '纯广告'}).status_code == 200
+    assert not store.list_indexed_recipes() and (folder / 'recipe.json').is_file()
+    assert request(setup, 'POST', route, json={'url': url}).status_code == 200
+    assert len(store.list_indexed_recipes()) == 1
+
+
 def test_recycle_shared_asset_and_restore_offline_menu(setup):
     import hashlib
     from test_mobile_sync import _paired
@@ -217,6 +231,25 @@ def test_maintenance_preview_rechecks_files_and_protects_unfinished_runs(setup):
     assert active.is_dir() and missing.is_dir() and not failed.exists()
 
 
+def test_legacy_frame_cleanup_preserves_backup_references_and_kept_downloads(setup):
+    from datetime import datetime, timedelta, timezone
+
+    selection = setup.out / '.frame-selection'
+    key = 'a' * 32
+    expired, backup, retained = [selection / 'runs' / key / (letter * 32) for letter in 'bcd']
+    old = (datetime.now(timezone.utc) - timedelta(days=45)).isoformat()
+    for run in (expired, backup, retained):
+        atomic_write_json(run / 'run.json', {'status': 'failed', 'finished_at': old, 'options': {'keep_video': run == retained}})
+    image = backup / 'image.png'
+    image.write_bytes(b'original')
+    atomic_write_json(selection / 'candidates' / f'{key}.json.bak', {'image_path': image.relative_to(selection).as_posix()})
+    route = '/settings/maintenance'
+    plan = request(setup, 'GET', route + '/preview').json()
+    assert plan['count'] == 1
+    assert request(setup, 'POST', route + '/clean', json={'revision': plan['revision']}).is_success
+    assert not expired.exists() and retained.is_dir() and image.read_bytes() == b'original'
+
+
 def test_maintenance_disabled_by_default_and_daily_purge_is_bounded(setup):
     from datetime import datetime, timedelta, timezone
     from bili_recipe_notes.storage_maintenance import maintain
@@ -251,11 +284,18 @@ def test_backup_restore_keeps_menu_and_makes_rollback_copy(setup):
     store.set_recipe_publications({identity: False})
     snapshot, = request(setup, 'POST', '/settings/maintenance/backup').json()['snapshots']
     store.set_recipe_publications({identity: True})
+    cursor = store.current_revision()
     assert cli.run(cli.build_parser().parse_args(['--restore-database', snapshot['name']])) == 0
     assert not store.list_indexed_recipes()[0]['published']
+    reset = store.sync('test', cursor, [], ['recipe'], restore_epoch='')
+    assert reset['bootstrap'] and reset['restore_epoch'] and not reset['changes']
+    incremental = store.sync('test', reset['next_cursor'], [], ['recipe'], restore_epoch=reset['restore_epoch'])
+    assert 'bootstrap' not in incremental
     other, = [info for info in backups(setup.root) if info['name'] != snapshot['name']]
     restore_database(setup.root, other['name'])
     assert store.list_indexed_recipes()[0]['published']
+    again = store.sync('test', reset['next_cursor'], [], ['recipe'], restore_epoch=reset['restore_epoch'])
+    assert again['bootstrap'] and again['changes'][0]['entity_id'] == identity
     with pytest.raises(ValueError):
         restore_database(setup.root, '../' + snapshot['name'])
 

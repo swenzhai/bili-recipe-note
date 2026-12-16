@@ -1,0 +1,218 @@
+from __future__ import annotations
+
+from dataclasses import asdict
+from pathlib import Path
+from typing import Callable
+from .batch_queue import create_batch_state, load_batch_state, save_batch_state, selectable_items
+from . import link_only
+from .pipeline_state import (
+    LogCallback, RecipeJobOptions, BatchJobOptions, BatchJobItemResult, BatchJobResult, _emit, _now,
+    _recipe_output_meets_requirements,
+)
+
+
+def _recipe_options(options: BatchJobOptions, url: str) -> RecipeJobOptions:
+    return RecipeJobOptions(
+        url=url,
+        cookies=options.cookies,
+        out=options.out,
+        no_screenshot=options.no_screenshot,
+        whisper_model=options.whisper_model,
+        language=options.language,
+        keep_media=options.keep_media,
+        no_llm_summary=options.no_llm_summary,
+        require_llm=options.require_llm,
+        require_screenshot=options.require_screenshot,
+        llm_provider=options.llm_provider,
+        openai_model=options.openai_model,
+        local_llm_command=options.local_llm_command,
+        codex_model=options.codex_model,
+        codex_profile=options.codex_profile,
+        llm_cli_extra_instructions=options.llm_cli_extra_instructions,
+        max_recipe_steps=options.max_recipe_steps,
+        max_step_images=options.max_step_images,
+        enable_recipe_review=options.enable_recipe_review,
+        creator_name=options.creator_name,
+    )
+
+
+def _batch_options_snapshot(options: BatchJobOptions) -> dict:
+    snapshot = asdict(options)
+    # URLs already live in items. Repeating a large creator list in every
+    # options snapshot makes each atomic checkpoint unnecessarily expensive.
+    snapshot.pop("urls", None)
+    return snapshot
+
+
+def _batch_source_store(options: BatchJobOptions):
+    if not options.source_database_path:
+        return None
+    from .mobile_sync import MobileSyncStore
+
+    return MobileSyncStore(
+        Path.cwd(),
+        out_dir=options.out,
+        database_path=options.source_database_path,
+    )
+
+
+def _exclude_known_non_recipe_sources(state, options: BatchJobOptions) -> int:
+    store = _batch_source_store(options)
+    if store is None:
+        return 0
+    blocked = store.known_video_urls(item.url for item in state.items)
+    from .mobile_sync import normalize_source_url
+
+    source_by_url = {
+        normalize_source_url(str(row.get("source_url") or "")): str(row.get("classification") or "")
+        for row in store.list_video_sources()
+        if row.get("classification") in {"non_recipe", "technique"}
+    }
+    changed = 0
+    for item in state.items:
+        if item.url not in blocked:
+            continue
+        classification = source_by_url.get(normalize_source_url(item.url), "non_recipe")
+        item.status = classification
+        item.error = "已在来源数据库中归类为烹饪技巧" if classification == "technique" else "已在来源数据库中归类为非菜谱"
+        item.finished_at = _now()
+        for stage in item.stages.values():
+            stage.status = "done"
+            stage.error = None
+            stage.finished_at = item.finished_at
+        changed += 1
+    return changed
+
+
+def _run_persistent_batch(process: Callable, options: BatchJobOptions, log: LogCallback | None = None) -> BatchJobResult:
+    if options.batch_id and options.resume_mode != "new":
+        state = load_batch_state(options.batch_id)
+    else:
+        state = create_batch_state(options.urls, _batch_options_snapshot(options), batch_id=options.batch_id)
+
+    link_only.restore_queue_items(state, Path(options.out))
+    state.options.pop("urls", None)  # compact batches created by older versions
+    stage_options = state.options.setdefault("stage_options", {})
+    if isinstance(stage_options, dict):
+        stage_options[options.target_stage] = _batch_options_snapshot(options)
+
+    if options.target_stage == "recipe":
+        for item in state.items:
+            if (
+                item.stages["raw"].status != "done"
+                or item.stages["recipe"].status != "done"
+                or not item.output_folder
+            ):
+                continue
+            folder = Path(item.output_folder)
+            job_options = _recipe_options(options, item.url)
+            if _recipe_output_meets_requirements(folder, job_options):
+                continue
+            recipe_stage = item.stages["recipe"]
+            recipe_stage.status = "pending"
+            recipe_stage.error = None
+            recipe_stage.started_at = None
+            recipe_stage.finished_at = None
+            item.status = "raw_ready"
+            item.error = None
+            item.note_path = None
+            item.finished_at = None
+    excluded = _exclude_known_non_recipe_sources(state, options)
+    if excluded:
+        _emit(log, f"Skipped {excluded} source(s) already classified as non-recipe or cooking-technique material.")
+    save_batch_state(state)
+
+    items_to_process = selectable_items(state, options.resume_mode, options.target_stage)
+    results: list[BatchJobItemResult] = []
+    for idx, item in enumerate(items_to_process, start=1):
+        _emit(log, f"[{idx}/{len(items_to_process)}] {item.url}")
+        active_stage = "raw" if item.stages["raw"].status != "done" else "recipe"
+        item.status = f"{active_stage}_running"
+        item.error = None
+        item.started_at = _now()
+        item.finished_at = None
+        item.stages[active_stage].status = "running"
+        item.stages[active_stage].started_at = _now()
+        item.stages[active_stage].finished_at = None
+        save_batch_state(state)
+
+        def update_stage(stage_name: str, status: str, folder: Path | None, error: str | None) -> None:
+            stage = item.stages[stage_name]
+            stage.status = status
+            stage.error = error
+            if status == "running":
+                stage.started_at = _now()
+                stage.finished_at = None
+                item.status = f"{stage_name}_running"
+            elif status in {"done", "failed"}:
+                stage.finished_at = _now()
+                if status == "failed":
+                    item.status = "failed"
+            if folder:
+                item.output_folder = str(folder)
+            item.error = error
+            save_batch_state(state)
+
+        result = process(
+            options,
+            item.url,
+            log=log,
+            output_folder=Path(item.output_folder) if item.output_folder else None,
+            stage_callback=update_stage,
+        )
+        item.status = result.status
+        item.output_folder = str(result.output_folder) if result.output_folder else None
+        item.note_path = str(result.note_path) if result.note_path else None
+        item.error = result.error
+        item.finished_at = _now()
+        save_batch_state(state)
+        results.append(result)
+    source_store = _batch_source_store(options)
+    if source_store is not None:
+        source_store.index_recipes()
+    return BatchJobResult(items=results)
+
+
+def run_batch(process: Callable, options: BatchJobOptions, log: LogCallback | None = None) -> BatchJobResult:
+    if options.batch_id:
+        return _run_persistent_batch(process, options, log=log)
+
+    seen: set[str] = set()
+    urls = []
+    for url in options.urls:
+        cleaned = url.strip()
+        if cleaned and cleaned not in seen:
+            seen.add(cleaned)
+            urls.append(cleaned)
+
+    source_store = _batch_source_store(options)
+    blocked = source_store.known_video_urls(urls) if source_store is not None else set()
+    source_classifications: dict[str, str] = {}
+    if source_store is not None:
+        from .mobile_sync import normalize_source_url
+
+        source_classifications = {
+            normalize_source_url(str(row.get("source_url") or "")): str(row.get("classification") or "")
+            for row in source_store.list_video_sources()
+            if row.get("classification") in {"non_recipe", "technique"}
+        }
+    items: list[BatchJobItemResult] = []
+    for idx, url in enumerate(urls, start=1):
+        _emit(log, f"[{idx}/{len(urls)}] {url}")
+        if url in blocked:
+            _emit(log, "Skipped source already classified as non-recipe or cooking-technique material.")
+            classification = "technique"
+            if source_store is not None:
+                classification = source_classifications.get(normalize_source_url(url), "non_recipe")
+            items.append(
+                BatchJobItemResult(
+                    url=url,
+                    status=classification,
+                    error="已归类为烹饪技巧" if classification == "technique" else "已归类为非菜谱",
+                )
+            )
+            continue
+        items.append(process(options, url, log=log))
+    if source_store is not None:
+        source_store.index_recipes()
+    return BatchJobResult(items=items)
