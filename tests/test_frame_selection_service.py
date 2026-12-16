@@ -221,6 +221,23 @@ def _until(predicate, timeout=8):
     pytest.fail("Synthetic subprocess did not reach the expected state")
 
 
+def test_best_frame_survives_new_generated_candidate_and_task_cleanup(setup, tmp_path, monkeypatch):
+    from bili_recipe_notes.cover_policy import automatic_cover
+    from bili_recipe_notes.mobile_sync import MobileSyncStore
+    from test_cover_generation import fake_service
+
+    root, folder, options, _ = setup
+    frame = service.generate_frame_candidate(folder, out_dir=root, options=options)
+    fake_service(monkeypatch)
+    generated = service.generate_frame_candidate(folder, out_dir=root, options={'backend': 'flux'})
+    shutil.rmtree(root / '.frame-selection/tmp')
+    assert automatic_cover(folder, root)['image_path'] == frame['image_path']
+    assert service.load_frame_candidate(root, folder)['image_path'] == generated['image_path']
+    store = MobileSyncStore(tmp_path, out_dir=root)
+    found = store._assets_for_recipe(folder, {}, 'dish')
+    assert Path(found[0]['_path']) == Path(frame['image_path'])
+
+
 def test_generation_is_independent_unique_portable_and_reports_live_progress(setup, tmp_path):
     root, folder, options, _ = setup
     before = _snapshot(folder)
@@ -240,7 +257,9 @@ def test_generation_is_independent_unique_portable_and_reports_live_progress(set
     assert "粗选 2 帧" in (run / "stderr.log").read_text()
     assert json.loads((run / "stdout.log").read_text())["status"] == "ok"
     second = service.generate_frame_candidate(folder, out_dir=root, options=options)
-    assert first["image_path"] != second["image_path"]
+    assert first["run_id"] != second["run_id"]
+    assert first["image_path"] == second["image_path"]
+    assert Path(first["image_path"]).is_relative_to(root / '.frame-selection/covers')
     assert Path(first["image_path"]).is_file()
     assert (run / "candidate.json").is_file()
     moved = tmp_path / "moved recipes"
@@ -580,11 +599,12 @@ def test_configuration_errors_are_distinct_and_do_not_download(setup, monkeypatc
         service.generate_frame_candidate(folder, out_dir=root, options={**options, "python_executable": "/missing/python"})
 
 
-def test_corrupt_candidate_png_does_not_break_read_only_browsing(setup):
+def test_corrupt_candidate_image_does_not_break_read_only_browsing(setup):
     root, folder, options, _ = setup
     result = service.generate_frame_candidate(folder, out_dir=root, options=options)
     image = Path(result["image_path"])
-    image.write_bytes(image.read_bytes()[:45])
+    original = image.read_bytes()
+    image.write_bytes(original[:len(original) // 2])
     before = _snapshot(root)
     assert service.load_frame_candidate(root, folder) is None
     assert _snapshot(root) == before

@@ -384,9 +384,11 @@ def run_frame_selection_batch(out_dir: str | Path, batch_id: str, token: str) ->
                 _update(root, batch_id, reported, token=token)
 
             try:
-                folder = _folder(root, name)
-                visible = recipe_visibility_states(root, folders=[folder])[str(folder)]
-                if not visible.get("content_visible") or (state["published_only"] and not visible.get("published", True)):
+                folder = root / name
+                visible = recipe_visibility_states(root, folders=[_folder(root, name)])[str(folder)] if (folder / 'recipe.json').is_file() else None
+                if visible is None:
+                    result = {'status': 'skipped', 'error': None, 'skip_reason': 'source_removed'}
+                elif not visible.get("content_visible") or (state["published_only"] and not visible.get("published", True)):
                     result = {"status": "skipped", "error": None, "skip_reason": "not_visible_or_published"}
                 elif reason := frame_selection_eligibility(folder, state["options"]["requirement"], visible):
                     result = {"status": "skipped", "error": None, "skip_reason": reason}

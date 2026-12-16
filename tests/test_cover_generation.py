@@ -1,9 +1,11 @@
 import io
 import json
+import shutil
 from pathlib import Path
 import pytest
 from PIL import Image
 from bili_recipe_notes import cover_generation as gen, frame_selection_service as service
+from bili_recipe_notes.cover_policy import automatic_cover
 from test_dish_info_runner import recipe
 
 
@@ -28,6 +30,9 @@ def test_generated_candidate_no_video_originals_unchanged_and_stale(tmp_path,mon
     assert result['status']=='needs_review' and result['timestamp'] is None
     assert result['source_type']=='generated'
     assert service.load_frame_candidate(tmp_path,folder)['image_path']==result['image_path']
+    shutil.rmtree(tmp_path / '.frame-selection/tmp')
+    assert automatic_cover(folder, tmp_path)['image_path'] == result['image_path']
+    assert service.load_frame_candidate(tmp_path,folder)['image_path'] == result['image_path']
     assert calls[0][1]['width']==1024 and 'dish' in calls[0][1]['prompts'][0]
     assert all(p.read_bytes()==b for p,b in before.items())
     data['title']='changed';p.write_text(json.dumps(data))
@@ -90,7 +95,8 @@ def test_generated_image_has_metadata_only_and_auto_reference_fallback(tmp_path,
     assert 'reference_images' not in calls[0][1]
     assert result['label'] == 'AI生成示意图（非实拍）'
     with Image.open(result['image_path']) as image:
-        assert 'AI generated' in image.info['Source']
+        assert image.format == 'WEBP'
+        assert 'AI generated' in image.getexif()[270]
         assert image.getpixel((25,990)) == image.getpixel((25,900))
     assert 'no visible text' in calls[0][1]['prompts'][0]
     assert 'remove all of them' in calls[0][1]['prompts'][0]

@@ -2,6 +2,10 @@
 
 export type Recipe = {
   id: string;
+  menu_revision?: number;
+  summary_only?: boolean;
+  cover_source_kind?: string;
+  cover_source_label?: string;
   title: string;
   category?: string;
   total_time?: string;
@@ -43,10 +47,12 @@ export type Branding = { name: string; subtitle: string; has_logo: boolean; logo
 export type Operation = { op_id: string; entity_type: string; entity_id?: string; action: string; base_version?: number; order_id?: string; epoch?: number; phase?: MealPhase; stage?: Exclude<MealPhase, "ordering">; recipe_id?: string; device_id?: string; quantity?: number; note?: string; completed?: boolean; plan_id?: string; payload?: Record<string, unknown> };
 export type QueuedOperation = Operation & { sequence?: number; queued_at?: number };
 export type Change = { entity_type: string; action: string; payload: Record<string, unknown> };
+export type MenuPage = { revision: number; section: string; after: string };
 export type SyncPayload = {
   operation_results: { op_id: string; status: string; reason?: string; message?: string; loaded?: number; skipped?: number; conflict_id?: string; server?: Practice }[];
   changes: Change[];
   next_cursor: number;
+  next_page?: MenuPage;
   has_more: boolean;
   bootstrap?: boolean;
   meal?: Meal | null;
@@ -140,6 +146,22 @@ export function menuRecipes(recipes: Recipe[]): Recipe[] {
     .sort((first, second) => Number(Boolean(second.recommended)) - Number(Boolean(first.recommended)) || recipeTitleCollator.compare(first.title, second.title));
 }
 
+export function detailBatch(recipes: Recipe[], selected: string | null, meal: Meal | null) {
+  const priority = new Set(meal?.selections.map(item => item.recipe_id));
+  const missing = recipes.filter(item => item.summary_only && item.published !== false);
+  if (selected && missing.some(item => item.id === selected)) return [selected];
+  return missing.sort((first, second) => Number(priority.has(second.id)) - Number(priority.has(first.id)))
+    .slice(0, 40).map(item => item.id);
+}
+
+export function fillDetails(recipes: Recipe[], details: Recipe[]) {
+  const received = new Map(details.map(item => [item.id, item]));
+  return recipes.map(item => {
+    const detail = received.get(item.id);
+    return item.summary_only && item.published !== false && detail?.menu_revision === item.menu_revision && detail ? detail : item;
+  });
+}
+
 export type SyncEffects = {
   queue: (operation: Operation) => Promise<void>;
   dequeue: (id: string) => Promise<void>;
@@ -147,19 +169,21 @@ export type SyncEffects = {
   flash: (message: string) => void;
   prompt: (message: string, initial: string) => string | null;
   newUuid: () => string;
+  deferConflict?: (id: string) => void;
 };
 
 export type SyncBatchOptions = {
   cursor: number;
   queued: (limit: number) => Promise<QueuedOperation[]>;
   uploadPhoto?: (operation: Operation) => Promise<void>;
-  requestPage: (cursor: number, operations: Operation[]) => Promise<SyncPayload>;
+  page?: MenuPage;
+  requestPage: (cursor: number, operations: Operation[], page?: MenuPage) => Promise<SyncPayload>;
   effects: SyncEffects;
-  onPage?: (page: { changes: Change[]; bootstrap: boolean; mealSnapshot: Meal | null | undefined; nextCursor: number }) => void;
+  onPage?: (page: { changes: Change[]; bootstrap: boolean; mealSnapshot: Meal | null | undefined; nextCursor: number; nextPage?: MenuPage }) => void;
 };
 
 /** Drain one outbox batch and all change pages; failed transport leaves unacknowledged operations queued. */
-export async function synchronizeBatch({ cursor, queued, uploadPhoto, requestPage, effects, onPage }: SyncBatchOptions) {
+export async function synchronizeBatch({ cursor, page, queued, uploadPhoto, requestPage, effects, onPage }: SyncBatchOptions) {
   const pendingPage = await queued(CLIENT_SYNC_BATCH + 1);
   const pending = pendingPage.slice(0, CLIENT_SYNC_BATCH).map(wireOperation);
   let resync = pendingPage.length > CLIENT_SYNC_BATCH;
@@ -171,7 +195,9 @@ export async function synchronizeBatch({ cursor, queued, uploadPhoto, requestPag
   let firstPage = true;
   let resetPublished = false;
   while (true) {
-    const payload = await requestPage(nextCursor, firstPage ? pending : []);
+    const payload = await requestPage(nextCursor, firstPage ? pending : [], page);
+    if (page && !payload.next_page) resync = true;
+    page = payload.next_page;
     if (firstPage) {
       for (const result of payload.operation_results) {
         const original = pending.find(item => item.op_id === result.op_id);
@@ -182,14 +208,18 @@ export async function synchronizeBatch({ cursor, queued, uploadPhoto, requestPag
           if (original?.action === "complete_order") resync = true;
         }
         else if (result.status === "conflict" && result.conflict_id && result.server) {
-          const choice = effects.prompt("心得冲突：输入 server 使用服务器版本，mine 使用我的版本，merge 手动合并", "server");
-          if (original && choice === "server") await effects.queue({ op_id: effects.newUuid(), entity_type: "practice_log", entity_id: result.server.id, action: "resolve_conflict", payload: { id: result.server.id, conflict_id: result.conflict_id, resolution: "server" } });
-          if (original && ["mine", "merge"].includes(choice || "")) {
-            const notes = choice === "merge" ? effects.prompt("输入合并后的心得", String(original.payload?.notes || "")) : original.payload?.notes;
-            if (notes !== null) await effects.queue({ ...original, op_id: effects.newUuid(), base_version: result.server.version, payload: { ...original.payload, notes, _resolved_conflict_id: result.conflict_id, _conflict_resolution: choice === "merge" ? "merged" : "incoming" } });
+          if (!original) continue;
+          const choice = effects.prompt(`心得冲突\n服务器：${result.server.notes}\n本机：${original.payload?.notes ?? ""}\n输入 server 使用服务器版本，mine 使用我的版本，merge 手动合并。取消可稍后处理。`, "")?.trim().toLowerCase();
+          const notes = choice === "merge" ? effects.prompt("输入合并后的心得", String(original.payload?.notes || "")) : original.payload?.notes;
+          if (!choice || !["server", "mine", "merge"].includes(choice) || (choice === "merge" && notes === null)) {
+            effects.deferConflict?.(result.op_id);
+            effects.flash("未解决冲突，本机心得已保留");
+            continue;
           }
-          await effects.dequeue(result.op_id); effects.flash("心得冲突已记录解决选择");
-          if (original) effects.markPending(original, false);
+          if (choice === "server") await effects.queue({ op_id: effects.newUuid(), entity_type: "practice_log", entity_id: result.server.id, action: "resolve_conflict", payload: { id: result.server.id, conflict_id: result.conflict_id, resolution: "server" } });
+          else await effects.queue({ ...original, op_id: effects.newUuid(), base_version: result.server.version, payload: { ...original.payload, notes, _resolved_conflict_id: result.conflict_id, _conflict_resolution: choice === "merge" ? "merged" : "incoming" } });
+          await effects.dequeue(result.op_id); effects.flash("心得冲突处理已加入同步队列");
+          effects.markPending(original, false);
           resync = true;
         }
         else if (["stale_order", "order_completed"].includes(result.reason || "")) { await effects.dequeue(result.op_id); if (original) effects.markPending(original, false); effects.flash("本餐已变化，旧离线操作没有提交"); }
@@ -203,7 +233,7 @@ export async function synchronizeBatch({ cursor, queued, uploadPhoto, requestPag
     if ("meal" in payload) mealSnapshot = payload.meal;
     nextCursor = payload.next_cursor;
     const resetPage: boolean = payload.bootstrap === true && !resetPublished;
-    onPage?.({ changes: payload.changes, bootstrap: resetPage, mealSnapshot: payload.meal, nextCursor });
+    onPage?.({ changes: payload.changes, bootstrap: resetPage, mealSnapshot: payload.meal, nextCursor, nextPage: page });
     resetPublished ||= resetPage;
     firstPage = false;
     if (!payload.has_more) break;

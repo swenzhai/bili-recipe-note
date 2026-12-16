@@ -2,12 +2,15 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import {
   CLIENT_SYNC_BATCH,
+  detailBatch,
+  fillDetails,
   menuRecipes,
   mergeChanges,
   optimisticallyAddQuantity,
   optimisticallySetDishStage,
   synchronizeBatch,
 } from "../src/sync.ts";
+import { evictionList } from '../src/imageCache.ts';
 
 const device = { id: "phone", name: "手机", token: "test" };
 const meal = () => ({ order: { id: "dinner", epoch: 1, phase: "ordering", status: "active" }, selections: [], dish_states: [] });
@@ -17,7 +20,7 @@ const operation = (id = "add-1", extra = {}) => ({
 });
 const payload = (extra = {}) => ({ operation_results: [], changes: [], next_cursor: 1, has_more: false, ...extra });
 
-function client(initial = []) {
+function client(initial = [], answers = ["server"]) {
   const outbox = initial.map((item, index) => ({ ...item, sequence: index + 1, queued_at: 1000 + index }));
   const notices = [];
   const pending = [];
@@ -26,7 +29,7 @@ function client(initial = []) {
     dequeue: async id => { const index = outbox.findIndex(item => item.op_id === id); if (index >= 0) outbox.splice(index, 1); },
     markPending: (item, value) => { pending.push([item.op_id, value]); },
     flash: message => { notices.push(message); },
-    prompt: () => "server",
+    prompt: () => answers.shift(),
     newUuid: () => "conflict-resolution",
   };
   return {
@@ -42,6 +45,44 @@ test("meal-only synchronization preserves the recipe cache reference", () => {
   assert.equal(mergeChanges(recipes, [], "recipe", false), recipes);
   assert.equal(mergeChanges(recipes, [{ entity_type: "meal_order", action: "upsert", payload: { id: "dinner" } }], "recipe", false), recipes);
   assert.notEqual(mergeChanges(recipes, [], "recipe", true), recipes, "bootstrap must still discard obsolete cached recipes");
+});
+
+test('menu continuation survives a network interruption and catches up from the initial revision', async () => {
+  let checkpoint;
+  const page = { revision: 8, section: 'recipe', after: 'egg' };
+  const options = { cursor: 0, queued: async () => [], effects: {}, onPage: update => { checkpoint = update.nextPage; } };
+  await assert.rejects(synchronizeBatch({ ...options, requestPage: async (_cursor, _operations, nextPage) => {
+    if (nextPage) throw new Error('interrupted');
+    return payload({ next_page: page, bootstrap: true, has_more: true, next_cursor: 0 });
+  } }), /interrupted/);
+  assert.deepEqual(checkpoint, page);
+  const result = await synchronizeBatch({ ...options, page: checkpoint, requestPage: async (_cursor, _operations, nextPage) => {
+    assert.deepEqual(nextPage, page);
+    return payload({ next_cursor: 8 });
+  } });
+  assert.equal(checkpoint, undefined);
+  assert.equal(result.nextCursor, 8);
+  assert.equal(result.bootstrap, false);
+  assert.equal(result.resync, true);
+});
+
+test('detail priority and revisions prevent stale results from reviving hidden dishes', () => {
+  const recipes = Array.from({ length: 50 }, (_, index) => ({ id: String(index), summary_only: true, menu_revision: 3 }));
+  assert.deepEqual(detailBatch(recipes, '49', null), ['49']);
+  const batch = detailBatch(recipes, null, { selections: [{ recipe_id: '44' }] });
+  assert.equal(batch[0], '44');
+  assert.equal(batch.length, 40);
+  const merged = fillDetails(recipes, [{ id: '1', menu_revision: 1 }, { id: '2', menu_revision: 3, steps: [] }, { id: 'missing' }]);
+  assert.equal(merged.length, 50);
+  assert.equal(merged[1], recipes[1]);
+  assert.deepEqual(merged[2].steps, []);
+});
+
+test('image cache evicts least recently used photos and protects unsubmitted practice images', () => {
+  const images = [{ digest: 'outbox', size: 3, used: 1 }, { digest: 'old', size: 4, used: 2 },
+    { digest: 'new', size: 5, used: 5 }, { digest: 'upload', size: 6, used: 3, protectUntil: 20 }];
+  assert.deepEqual(evictionList(images, new Set(['outbox']), 14, 10), ['old']);
+  assert.deepEqual(evictionList(images, new Set(['outbox']), 9, 21), ['old', 'upload']);
 });
 
 test("first-page recipes are available before later pages and bootstrap resets only once", async () => {
@@ -208,4 +249,17 @@ test("resolving a practice conflict queues a new operation and continues syncing
   assert.equal(app.outbox[0].action, "resolve_conflict");
   assert.equal(app.outbox[0].payload.resolution, "server");
   assert.equal(app.outbox[0].op_id, "conflict-resolution");
+});
+
+test("cancelled, invalid and abandoned merge choices preserve the local practice", async () => {
+  for (const answers of [[null], ["invalid"], ["merge", null]]) {
+    const app = client([{ op_id: "practice", entity_type: "practice_log", action: "upsert", payload: { notes: "待解决" } }], answers);
+    const result = await app.run(async () => payload({ operation_results: [{
+      op_id: "practice", status: "conflict", conflict_id: "conflict-1", server: { id: "log-1", version: 2 },
+    }] }));
+    assert.equal(result.resync, false);
+    assert.equal(app.outbox.length, 1);
+    assert.equal(app.outbox[0].payload.notes, "待解决");
+    assert.match(app.notices[0], /未解决/);
+  }
 });

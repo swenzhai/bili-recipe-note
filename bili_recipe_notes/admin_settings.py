@@ -32,6 +32,7 @@ from .deployment import export_deployment_bundle
 from .handoff import export_batch_handoff, import_handoff_bundle
 from .obsidian_archive import archive_recipe_to_obsidian
 from .storage import atomic_write_bytes, atomic_write_json, read_json
+from . import storage_maintenance as maintenance
 
 _ID = re.compile(r"^[a-f0-9]{32}$")
 _RUNNING: dict[str, threading.Thread] = {}
@@ -294,6 +295,60 @@ def create_router(ctx) -> APIRouter:
                 lifetime_lock.close()
                 raise
         return state
+
+    @router.get('/settings/storage-usage')
+    def usage():
+        from .storage_usage import storage_usage
+        return storage_usage(data_root(root), Path(ctx.store.out_dir))
+
+    @router.get('/settings/maintenance')
+    def maintenance_status():
+        return maintenance.settings(ctx.store)
+
+    @router.post('/settings/maintenance/policy')
+    def maintenance_policy(policy: maintenance.Retention):
+        return maintenance.configure(ctx.store, policy)
+
+    @router.get('/settings/maintenance/preview')
+    def preview_cleanup():
+        return _call(maintenance.maintain, ctx.store)
+
+    @router.post('/settings/maintenance/clean')
+    def cleanup(revision: str = Body(..., embed=True, min_length=64, max_length=64)):
+        _call(maintenance.maintain, ctx.store, revision=revision)
+        return maintenance.settings(ctx.store)
+
+    @router.post('/settings/maintenance/backup')
+    def backup():
+        from .database_backup import backup_database
+        _call(backup_database, root, ctx.store.database_path)
+        return maintenance.settings(ctx.store)
+
+    @router.get('/settings/link-only')
+    def link_records():
+        from .link_only import records, REASONS
+        from .link_retention import recycled
+        return {'records': records(ctx.store.out_dir), 'reasons': REASONS, 'recycled': recycled(ctx.store.out_dir)}
+
+    @router.post('/settings/recycle/{identity}/restore')
+    def restore_recycled(identity: str):
+        from .link_retention import restore_entry
+        try:
+            return {'records': restore_entry(ctx.store, identity)}
+        except ValueError as error:
+            raise HTTPException(422, str(error)) from error
+
+    @router.post('/settings/link-only')
+    def update_link(url: str = Body(..., max_length=2000), reason: str | None = Body(default=None), description: str = Body(default='', max_length=2000)):
+        from .link_only import mark
+        from .link_retention import compact_source
+        try:
+            if reason is None:
+                with ctx.store.index_lock():
+                    return {'records': mark(ctx.store.out_dir, url, None)}
+            return {'records': compact_source(ctx.store, url, reason, description)}
+        except ValueError as error:
+            raise HTTPException(422, str(error)) from error
 
     @router.get("/settings")
     def get_settings():

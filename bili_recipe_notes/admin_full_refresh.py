@@ -67,7 +67,7 @@ def list_tasks(project_root: str | Path) -> list[dict]:
 
 
 def _new_video_urls(project_root: Path, out_dir: str | Path, store) -> list[str]:
-    from .admin_tasks import canonical_video_urls
+    from .link_only import canonical_video_urls, records
     links_root = creators_dir(project_root)
     urls = []
     if links_root.is_dir():
@@ -76,6 +76,7 @@ def _new_video_urls(project_root: Path, out_dir: str | Path, store) -> list[str]
                 continue
             urls.extend(path.read_text(encoding="utf-8-sig").splitlines())
     canonical = canonical_video_urls(urls) if urls else []
+    excluded = records(Path(out_dir))
     classifications = {
         item["source_key"]: item.get("classification")
         for item in store.list_video_sources()
@@ -91,7 +92,7 @@ def _new_video_urls(project_root: Path, out_dir: str | Path, store) -> list[str]
             existing[normalize_source_url(item.source_url)] = True
     return [
         url for url in canonical
-        if normalize_source_url(url) not in existing
+        if url not in excluded and normalize_source_url(url) not in existing
         and classifications.get(normalize_source_url(url)) not in {"non_recipe", "technique"}
     ]
 

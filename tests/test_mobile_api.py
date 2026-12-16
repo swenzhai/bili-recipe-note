@@ -13,6 +13,42 @@ from fastapi.testclient import TestClient
 from bili_recipe_notes.mobile_api import create_app
 
 
+def test_menu_pages_resume_during_changes_and_details_respect_visibility(tmp_path, authorize_client):
+    from test_mobile_sync import _recipe
+
+    for index in range(85):
+        _recipe(tmp_path, f'菜单 {index}', cid=str(index + 1))
+    app = create_app(tmp_path, start_background_indexer=False)
+    store = app.state.store
+    with TestClient(app) as client:
+        authorize_client(client, ordering=True)
+        joined = client.post('/api/v1/join', json={'device_name': '菜单测试'})
+        headers = {'Authorization': 'Bearer ' + joined.json()['access_token']}
+        body = {'capabilities': ['recipe', 'practice_log', 'meal_plan'], 'menu_page': {}}
+        first = client.post('/api/v1/sync', headers=headers, json=body).json()
+        assert first['bootstrap'] and first['has_more'] and first['next_cursor'] == 0
+        assert len(first['changes']) == 40
+        recipe = first['changes'][0]['payload']
+        assert recipe['summary_only'] and 'steps' not in recipe
+        details = '/api/v1/recipes/details'
+        selection = {'ids': [recipe['id']]}
+        assert client.post(details, json=selection).status_code == 401
+        detail, = client.post(details, headers=headers, json=selection).json()['items']
+        assert detail['steps'] and detail['menu_revision'] == recipe['menu_revision']
+        store.set_recipe_publications({recipe['id']: False})
+        assert not client.post(details, headers=headers, json=selection).json()['items']
+        body['menu_page'] = first['next_page']
+        second = client.post('/api/v1/sync', headers=headers, json=body).json()
+        assert 'bootstrap' not in second and len(second['changes']) == 40
+        assert second == client.post('/api/v1/sync', headers=headers, json=body).json()
+        body['menu_page'] = second['next_page']
+        last = client.post('/api/v1/sync', headers=headers, json=body).json()
+        assert not last['has_more'] and len(last['changes']) == 5
+        assert len({item['entity_id'] for page in (first, second, last) for item in page['changes']}) == 85
+        change, = store.sync(joined.json()['device_id'], last['next_cursor'], [], ['recipe'])['changes']
+        assert change['entity_id'] == recipe['id'] and not change['payload']['published']
+
+
 def test_health_pair_auth_and_asset_roundtrip(tmp_path: Path, authorize_client) -> None:
     app = create_app(tmp_path, start_background_indexer=False)
     store = app.state.store

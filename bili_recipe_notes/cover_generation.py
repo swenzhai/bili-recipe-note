@@ -51,7 +51,7 @@ def generate(folder, *, out_dir, options, progress=None):
     root, folder, selection, key = service._locations(out_dir, folder)
     fingerprint, inputs = service._fingerprint(folder)
     recipe = inputs['recipe']
-    run = service._inside(selection / 'runs' / key / uuid.uuid4().hex, selection)
+    run = service._inside(selection / 'tmp' / key / uuid.uuid4().hex, selection)
     run.mkdir(parents=True)
     output = run / 'result'; output.mkdir()
     public_options = {k:v for k,v in options.items() if k != 'cookies'}
@@ -120,10 +120,9 @@ def generate(folder, *, out_dir, options, progress=None):
             **{field:(path.relative_to(selection).as_posix()) for field,path in {
                 'result_path':output/'result.json','stdout_path':run/'stdout.log','stderr_path':run/'stderr.log'}.items()}}
         atomic_write_json(output/'result.json',{'job_id':job_id,'prompt':prompt,'source_type':'generated','dimensions':dimensions},backup=False)
-        atomic_write_json(run/'candidate.json',manifest,backup=False)
+        view = service._publish_candidate(selection,key,run,manifest)
         atomic_write_json(run/'run.json',{**attempt,'status':'needs_review','finished_at':service._now()},backup=False)
-        atomic_write_json(selection/'candidates'/f'{key}.json',manifest)
-        return service._manifest_view(manifest,selection)
+        return view
     except Exception as exc:
         atomic_write_json(run/'run.json',{**attempt,'status':'failed','error':str(exc),'finished_at':service._now()},backup=False)
         raise

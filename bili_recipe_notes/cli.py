@@ -73,6 +73,8 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--creator-home", action="store_true", help="Treat URL as creator homepage and extract all video links")
     parser.add_argument("--creator-links-file", default="video_links.txt")
     action_mode = parser.add_mutually_exclusive_group()
+    action_mode.add_argument('--backup-database', action='store_true', help='Create and verify a mobile sync database backup')
+    action_mode.add_argument('--restore-database', metavar='NAME', help='Restore a verified backup with the server stopped')
     action_mode.add_argument("--migrate-data", choices=["preview", "apply"], help="Plan or migrate legacy data into the unified data root")
     action_mode.add_argument("--batch", action="store_true", help="Create and synchronously run a persistent batch")
     action_mode.add_argument("--resume-batch", metavar="BATCH_ID", help="Continue missing stages in an existing batch")
@@ -383,6 +385,21 @@ def run(args: argparse.Namespace) -> int:
     if getattr(args, "data_dir", None):
         os.environ[DATA_DIR_ENV] = str(Path(args.data_dir).expanduser().resolve())
     args.out = getattr(args, "out", None) or str(recipes_dir())
+    if getattr(args, 'backup_database', False) or getattr(args, 'restore_database', None):
+        import sqlite3
+        from .data_paths import state_dir
+        from .database_backup import backup_database, restore_database
+        from .mobile_sync import DATABASE_FILE_NAME
+
+        try:
+            if args.backup_database:
+                print(backup_database(Path.cwd(), state_dir() / DATABASE_FILE_NAME))
+            else:
+                previous = restore_database(Path.cwd(), args.restore_database)
+                print(f'已恢复 {args.restore_database}，恢复前备份 {previous or "无"}')
+        except sqlite3.Error as error:
+            raise ValueError(f'数据库操作失败 {error}') from error
+        return 0
     if getattr(args, "migrate_data", None):
         if any((getattr(args, "url", None), getattr(args, "batch_url", None), getattr(args, "batch_file", None),
                 getattr(args, "creator_home", False), getattr(args, "create_only", False))):
@@ -530,6 +547,11 @@ def run(args: argparse.Namespace) -> int:
 
     _validate_required_recipe_outputs(args)
     options = _single_options(args, str(url), _extra_instructions(args))
+    from . import link_only
+    reason = link_only.reason_for(link_only.records(Path(options.out)), str(url))
+    if reason:
+        console.print(f"仅保留链接，已跳过采集（{reason}）")
+        return 0
     result = generate_recipe_note(options, log=_log)
     console.print(f"[green]Done. Output saved to {result.output_folder}[/green]")
     if result.recipes:

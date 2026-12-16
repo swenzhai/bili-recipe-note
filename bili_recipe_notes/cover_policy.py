@@ -24,7 +24,7 @@ def automatic_cover(folder, root=None):
         root, folder, selection, key = _locations(root, folder)
         fingerprint, _ = _fingerprint(folder)
         candidates = []
-        paths = [selection/'candidates'/f'{key}.json', *(selection/'runs'/key).glob('*/candidate.json')]
+        paths = [selection/'covers'/key/'best.json', selection/'candidates'/f'{key}.json', *(selection/'runs'/key).glob('*/candidate.json')]
         for path in paths:
             try:
                 record = _read_object(path)
@@ -51,7 +51,7 @@ def automatic_cover_dependencies(folder, root):
     from .frame_selection_service import _locations
     _, _, selection, key = _locations(root, folder)
     directory = selection/'runs'/key
-    paths = [selection/'candidates'/f'{key}.json', directory]
+    paths = [selection/'covers'/key/'best.json', selection/'candidates'/f'{key}.json', directory]
     for run in directory.glob('*'):
         if run.is_dir():
             paths.extend([run, run/'candidate.json'])

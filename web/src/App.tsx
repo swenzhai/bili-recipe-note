@@ -1,12 +1,13 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   menuRecipes, mergeChanges, optimisticallyAddQuantity, optimisticallySetDishStage,
-  pendingActionKey, synchronizeBatch,
+  pendingActionKey, synchronizeBatch, detailBatch, fillDetails, type MenuPage,
 } from "./sync";
 import { MENU_PAGE_SIZE, ORDER_CATEGORIES, recipeOrderCategories, recipeSearchText } from "./menu";
 import type { OrderCategory } from "./menu";
 import { RecipeContent } from "./RecipeContent";
 import { createSnapshotWriter } from "./persistence";
+import { cacheImage, readImage, upgradeImages } from "./imageCache";
 import { accessRequest, notifyAccessChanged } from "./access";
 import type { Recipe, Selection, MealPhase, Meal, Practice, Plan, Pair, Device, Branding, Operation, QueuedOperation, SyncPayload } from "./sync";
 
@@ -42,7 +43,7 @@ function newUuid(): string {
 function openDb(): Promise<IDBDatabase> {
   if (databasePromise) return databasePromise;
   databasePromise = new Promise<IDBDatabase>((resolve, reject) => {
-    const request = indexedDB.open(DB_NAME, 3);
+    const request = indexedDB.open(DB_NAME, 4);
     request.onupgradeneeded = () => {
       const database = request.result;
       if (!database.objectStoreNames.contains("state")) database.createObjectStore("state");
@@ -60,6 +61,7 @@ function openDb(): Promise<IDBDatabase> {
           };
         }
       }
+      upgradeImages(database, request.transaction!);
     };
     request.onsuccess = () => {
       request.result.onversionchange = () => { request.result.close(); databasePromise = undefined; };
@@ -143,21 +145,12 @@ async function dequeue(id: string): Promise<void> {
   });
 }
 
-async function cacheAsset(digest: string, blob: Blob): Promise<void> {
-  const database = await openDb();
-  return new Promise((resolve, reject) => {
-    const transaction = database.transaction("assets", "readwrite");
-    transaction.objectStore("assets").put(blob, digest);
-    transaction.oncomplete = () => resolve(); transaction.onerror = () => reject(transaction.error);
-  });
+async function cacheAsset(digest: string, blob: Blob, pending = false): Promise<void> {
+  return cacheImage(await openDb(), OUTBOX_STORE, digest, blob, pending);
 }
 
 async function cachedAsset(digest: string): Promise<Blob | undefined> {
-  const database = await openDb();
-  return new Promise((resolve, reject) => {
-    const request = database.transaction("assets").objectStore("assets").get(digest);
-    request.onsuccess = () => resolve(request.result as Blob | undefined); request.onerror = () => reject(request.error);
-  });
+  return readImage(await openDb(), digest);
 }
 
 const pendingAssets = new Map<string, Promise<Blob | undefined>>();
@@ -183,7 +176,7 @@ function mealOp(action: string, meal: Meal | null, extra: Partial<Operation> = {
 }
 
 function recipeThumbnail(recipe?: Recipe): string | undefined {
-  if (!recipe || !["manual_video", "manual_step", "manual_timestamp", "manual_crop", "uploaded"].includes(recipe.cover_image_status || "")) return undefined;
+  if (!recipe) return undefined;
   return recipe?.cover_image_sha256
     || recipe?.assets?.find(asset => asset.kind === "recipe_cover")?.sha256;
 }
@@ -198,6 +191,8 @@ export default function App() {
   const [practices, setPractices] = useState<Practice[]>([]);
   const [plans, setPlans] = useState<Plan[]>([]);
   const [cursor, setCursor] = useState(0);
+  const [page, setPage] = useState<MenuPage>();
+  const pageRef = useRef<MenuPage | undefined>(undefined);
   const [online, setOnline] = useState(navigator.onLine);
   const [notice, setNotice] = useState("");
   const [pendingActions, setPendingActions] = useState<Set<string>>(new Set());
@@ -216,6 +211,8 @@ export default function App() {
   const cursorRef = useRef(0);
   const syncing = useRef(false);
   const syncRequested = useRef(false);
+  const deferred = useRef(new Set<string>());
+  const [deferredCount, setDeferredCount] = useState(0);
   const realtime = useRef(false);
   const pendingActionsRef = useRef<Set<string>>(new Set());
   const persistSnapshot = useRef(createSnapshotWriter(writeSnapshot));
@@ -228,12 +225,13 @@ export default function App() {
     void Promise.all([
       readState<Pair | null>("pair", null), readState<Device | null>("device", null), readState<Recipe[]>("recipes", []),
       readState<Meal | null>("meal", null), readState<Practice[]>("practices", []), readState<Plan[]>("plans", []),
-      readState<number>("cursor", 0), readState<string>("capability_key", ""),
-    ]).then(([savedPair, savedDevice, savedRecipes, savedMeal, savedPractices, savedPlans, savedCursor, key]) => {
+      readState<number>("cursor", 0), readState<string>("capability_key", ""), readState<MenuPage | undefined>("menu_page", undefined),
+    ]).then(([savedPair, savedDevice, savedRecipes, savedMeal, savedPractices, savedPlans, savedCursor, key, savedPage]) => {
       if (savedPair) setPair(savedPair); if (savedDevice) setDevice(savedDevice);
       setRecipes(savedRecipes); mealRef.current = savedMeal; setMeal(savedMeal); setPractices(savedPractices); setPlans(savedPlans);
       const restoredCursor = key === CAPABILITY_KEY ? savedCursor : 0;
       cursorRef.current = restoredCursor; setCursor(restoredCursor);
+      if (key === CAPABILITY_KEY && !restoredCursor) { pageRef.current = savedPage; setPage(savedPage); }
       setHydrated(true);
     }).catch(() => { setHydrated(true); flash("本机缓存暂时无法读取，正在连接服务器"); });
     void kitchenFetch("/api/v1/health").then(response => response.json()).then(health => setJoinEnabled(Boolean(health.self_join_enabled))).catch(() => undefined);
@@ -247,9 +245,9 @@ export default function App() {
   useEffect(() => { if (device) void writeState("device", device); }, [device]);
   useEffect(() => {
     if (!hydrated) return;
-    void persistSnapshot.current({ recipes, meal, practices, plans, cursor, capability_key: CAPABILITY_KEY })
+    void persistSnapshot.current({ recipes, meal, practices, plans, cursor, menu_page: page, capability_key: CAPABILITY_KEY })
       .catch(() => flash("本机缓存暂时无法保存，重新打开后将再次同步"));
-  }, [recipes, meal, practices, plans, cursor, hydrated]);
+  }, [recipes, meal, practices, plans, cursor, page, hydrated]);
 
   const markPending = useCallback((operation: Partial<Operation>, pending: boolean) => {
     const key = pendingActionKey(operation);
@@ -278,7 +276,8 @@ export default function App() {
     try {
       const result = await synchronizeBatch({
         cursor: cursorRef.current,
-        queued,
+        page: pageRef.current,
+        queued: async limit => (await queued(limit + deferred.current.size)).filter(item => !deferred.current.has(item.op_id)).slice(0, limit),
         uploadPhoto: async operation => {
           const digest = String(operation.payload?.photo_sha256 || "");
           if (!digest) return;
@@ -288,14 +287,18 @@ export default function App() {
             if (!uploaded.ok) throw new Error("实践照片上传失败");
           }
         },
-        requestPage: async (nextCursor, operations) => {
-          const response = await kitchenFetch(`${server}/api/v1/sync`, { method: "POST", headers: { Authorization: `Bearer ${device.token}`, "Content-Type": "application/json" }, body: JSON.stringify({ cursor: nextCursor, operations, capabilities: CAPABILITIES }) });
+        requestPage: async (nextCursor, operations, continuation) => {
+          const response = await kitchenFetch(`${server}/api/v1/sync`, { method: "POST", headers: { Authorization: `Bearer ${device.token}`, "Content-Type": "application/json" }, body: JSON.stringify({ cursor: nextCursor, operations, capabilities: CAPABILITIES, menu_page: nextCursor ? undefined : continuation || {} }) });
+          if (response.status === 422 && continuation) { pageRef.current = undefined; setPage(undefined); resync = true; }
           if (response.status === 401) { await deleteState("device"); setDevice(null); throw new Error("设备已被撤销，请重新加入"); }
           if (!response.ok) throw new Error("同步失败");
           return await response.json() as SyncPayload;
         },
-        effects: { queue, dequeue, markPending, flash, prompt: (message, initial) => window.prompt(message, initial), newUuid },
-        onPage: ({ changes, bootstrap, mealSnapshot }) => {
+        effects: { queue, dequeue, markPending, flash, prompt: (message, initial) => window.prompt(message, initial), newUuid,
+          deferConflict: id => { deferred.current.add(id); setDeferredCount(deferred.current.size); } },
+        onPage: ({ changes, bootstrap, mealSnapshot, nextCursor, nextPage }) => {
+          pageRef.current = nextPage; setPage(nextPage);
+          cursorRef.current = nextCursor; setCursor(nextCursor);
           setRecipes(current => mergeChanges<Recipe>(current, changes, "recipe", bootstrap));
           setPractices(current => mergeChanges<Practice>(current, changes, "practice_log", bootstrap));
           setPlans(current => mergeChanges<Plan>(current, changes, "meal_plan", bootstrap));
@@ -316,6 +319,37 @@ export default function App() {
       }
     }
   }, [device, server, markPending]);
+
+  const [detailRetry, setDetailRetry] = useState(0);
+  const [detailError, setDetailError] = useState(false);
+  const detailIds = useMemo(() => detailBatch(recipes, selectedId, meal).join(','), [recipes, selectedId, meal]);
+  useEffect(() => {
+    if (!device || !detailIds || !online) return;
+    const controller = new AbortController();
+    let retry: number | undefined;
+    const timer = window.setTimeout(async () => {
+      try {
+        const ids = detailIds.split(',');
+        const response = await kitchenFetch(`${server}/api/v1/recipes/details`, {
+          method: 'POST', signal: controller.signal, headers: { Authorization: `Bearer ${device.token}`, 'Content-Type': 'application/json' }, body: JSON.stringify({ ids }),
+        });
+        if (!response.ok) throw new Error();
+        const { items } = await response.json() as { items: Recipe[] };
+        if (controller.signal.aborted) return;
+        setRecipes(current => fillDetails(current, items));
+        setDetailError(false);
+        if (items.length !== ids.length || items.some(detail => !recipes.some(item => item.id === detail.id && item.menu_revision === detail.menu_revision))) {
+          void sync();
+          throw new Error();
+        }
+      } catch {
+        if (controller.signal.aborted) return;
+        setDetailError(true);
+        retry = window.setTimeout(() => setDetailRetry(count => count + 1), 5000);
+      }
+    }, selectedId ? 0 : 150);
+    return () => { controller.abort(); window.clearTimeout(timer); window.clearTimeout(retry); };
+  }, [device, detailIds, online, selectedId, server, sync, detailRetry]);
 
   useEffect(() => {
     if (!device || meal) return;
@@ -375,7 +409,7 @@ export default function App() {
       if (mealBound && (!ready.order_id || ready.epoch === undefined)) {
         let currentMeal = mealRef.current;
         if (!currentMeal) {
-          const response = await kitchenFetch(`${server}/api/v1/sync`, { method: "POST", headers: { Authorization: `Bearer ${device?.token || ""}`, "Content-Type": "application/json" }, body: JSON.stringify({ cursor: cursorRef.current, operations: [], capabilities: CAPABILITIES }) });
+          const response = await kitchenFetch(`${server}/api/v1/sync`, { method: "POST", headers: { Authorization: `Bearer ${device?.token || ""}`, "Content-Type": "application/json" }, body: JSON.stringify({ cursor: cursorRef.current, operations: [], capabilities: ["meal_order"] }) });
           if (response.status === 401) { await deleteState("device"); setDevice(null); throw new Error("设备已被撤销，请重新加入"); }
           if (!response.ok) throw new Error("暂时无法打开共享本餐");
           const payload = await response.json() as SyncPayload;
@@ -433,6 +467,8 @@ export default function App() {
   if (!device) return <main className="pairing">{brandLockup}<h1>加入 {branding.name} {branding.subtitle}</h1><p>首次使用只需取一个设备名称，以后打开这个网址会自动进入家庭餐桌。</p>{joinEnabled ? <><input value={deviceName} onChange={event => setDeviceName(event.target.value)} placeholder="例如：小王的手机" autoFocus /><button onClick={() => void pairDevice()}>进入家庭厨房</button></> : <p className="hint">管理员暂时关闭了新设备加入。已加入的设备仍可正常使用。</p>}{notice && <div className="notice">{notice}</div>}</main>;
 
   return <main className="shell">
+    {deferredCount > 0 && <button onClick={() => { deferred.current.clear(); setDeferredCount(0); void sync(); }}>处理 {deferredCount} 条待确认心得</button>}
+    {detailError && detailIds && <button onClick={() => setDetailRetry(count => count + 1)}>部分做法暂未加载，点击重试</button>}
     <header><div>{brandLockup}<h1>{tab === "menu" ? "今日菜单" : isOrdering ? "家庭点餐" : isChef ? "主厨烹饪台" : "本餐进度"}</h1></div><div><span className={online ? "online" : "offline"}>{online ? "在线" : "断线重试"}</span><button onClick={() => void logoutOrdering()}>退出登录</button></div></header>
     <div className="content">{tab === "menu" ? <>
       <input className="search" value={query} onChange={event => setQuery(event.target.value)} placeholder="搜索当前分类中的菜名、食材…" />
@@ -447,6 +483,7 @@ export default function App() {
         <button className="dishPreview" aria-label={`查看${recipe.title}详情`} onClick={() => setSelectedId(recipe.id)}><DishThumbnail recipe={recipe} server={server} token={device.token} /></button>
         <button className="recipeInfo" onClick={() => setSelectedId(recipe.id)} aria-label={`查看${recipe.title}的介绍和做法`}>
           <div className="recipeTitle"><b>{recipe.title}</b>{recipe.recommended && <span>Chef Zhai 推荐</span>}</div>
+          {recipe.cover_source_kind === 'ai_generated' && <small>AI 生成示意图 · 非实拍</small>}
           <small>{[recipe.category, recipeIndex.get(recipe.id)?.categories.filter(item => item !== recipe.category && item !== "主厨推荐").slice(0, 2).join(" · "), recipe.total_time].filter(Boolean).join(" · ")}</small>
           <small>整桌已点 {totalQuantity(recipe.id).toFixed(1)} 份 · <span className="detailLink">介绍与做法 ›</span></small>
         </button>
@@ -584,7 +621,7 @@ function RecipeDetail({ recipe, practices, server, token, close, submit, canOrde
       const data = new FormData(form); let photo_sha256: string | undefined; const photo = data.get("photo");
       if (photo instanceof File && photo.size) {
         const compressed = await compressPhoto(photo); const digest = [...new Uint8Array(await crypto.subtle.digest("SHA-256", await compressed.arrayBuffer()))].map(value => value.toString(16).padStart(2, "0")).join("");
-        await cacheAsset(digest, compressed);
+        await cacheAsset(digest, compressed, true);
         if (navigator.onLine) {
           const uploaded = await kitchenFetch(`${server}/api/v1/assets/${digest}`, { method: "PUT", headers: { Authorization: `Bearer ${token}`, "Content-Type": compressed.type }, body: compressed });
           if (!uploaded.ok) throw new Error("照片上传失败");
@@ -600,6 +637,8 @@ function RecipeDetail({ recipe, practices, server, token, close, submit, canOrde
       <div className="detailToolbar"><span>菜品详情</span><button className="close" aria-label="关闭菜品详情" onClick={close}>×</button></div>
       {cover && <div className="detailCover"><AuthenticatedImage digest={cover} server={server} token={token} alt={recipe.title} /></div>}
       <div className="detailBody"><h1 id="recipe-detail-title">{recipe.title}</h1>
+        {recipe.cover_source_kind === 'ai_generated' && <p>AI 生成示意图 · 非实拍</p>}
+        {recipe.summary_only && <p role="status">正在加载详细做法，连接恢复后会自动重试…</p>}
         <div className="dishMeta">{[recipe.category, recipe.cuisine, recipe.total_time, recipe.servings, recipe.difficulty].filter(Boolean).map((value, index) => <span key={index}>{value}</span>)}</div>
         <RecipeContent recipe={recipe} renderImage={(digest, alt) => <LazyAssetImage digest={digest} server={server} token={token} alt={alt} />} />
         <details className="practiceDetails" onToggle={event => setPracticesOpen(event.currentTarget.open)}><summary>实践心得{practices.length ? ` · ${practices.length}` : ""}<span>记录这次下厨</span></summary>

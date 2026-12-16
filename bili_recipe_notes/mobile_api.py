@@ -40,11 +40,22 @@ class JoinRequest(BaseModel):
     device_id: str | None = None
 
 
+class MenuPage(BaseModel):
+    revision: int | None = Field(default=None, ge=0)
+    section: str | None = None
+    after: str | None = Field(default=None, max_length=128)
+
+
+class DetailRequest(BaseModel):
+    ids: list[str] = Field(min_length=1, max_length=40)
+
+
 class SyncRequest(BaseModel):
     schema_version: int = SCHEMA_VERSION
     cursor: int = Field(default=0, ge=0)
     operations: list[dict[str, Any]] = Field(default_factory=list, max_length=100)
     capabilities: list[str] | None = None
+    menu_page: MenuPage | None = None
 
 
 def create_app(
@@ -62,6 +73,8 @@ def create_app(
 
     @asynccontextmanager
     async def lifespan(_: FastAPI):
+        from .storage_maintenance import daily_maintenance
+        maintenance = asyncio.create_task(daily_maintenance(store)) if start_background_indexer else None
         # Serve the persisted menu immediately while a cold library scan runs.
         # The indexer records failures and retries without blocking HTTP startup.
         task = asyncio.create_task(indexer.run_forever()) if start_background_indexer else None
@@ -70,6 +83,10 @@ def create_app(
         try:
             yield
         finally:
+            if maintenance:
+                maintenance.cancel()
+                with suppress(asyncio.CancelledError):
+                    await maintenance
             if task:
                 task.cancel()
                 with suppress(asyncio.CancelledError):
@@ -180,9 +197,16 @@ def create_app(
         try:
             # Sync payloads already consist solely of stored JSON values. Skip
             # FastAPI's second recursive conversion over every recipe and step.
-            return JSONResponse(store.sync(device["id"], payload.cursor, payload.operations, payload.capabilities))
+            page = payload.menu_page.model_dump(exclude_none=True) if payload.menu_page is not None else None
+            if page and set(page) != {'revision', 'after', 'section'}:
+                raise ValidationError('菜单分页参数不完整')
+            return JSONResponse(store.sync(device["id"], payload.cursor, payload.operations, payload.capabilities, menu_page=page))
         except ValidationError as exc:
             raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+    @app.post('/api/v1/recipes/details')
+    def recipe_details(payload: DetailRequest, device: dict[str, Any] = Depends(authenticated_device)) -> JSONResponse:
+        return JSONResponse({'items': store.recipe_details(payload.ids)})
 
     @app.get("/api/v1/events")
     async def events(

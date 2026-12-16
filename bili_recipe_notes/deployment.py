@@ -66,7 +66,7 @@ EXCLUDED_DIRECTORY_NAMES = {
     "dist",
     "node_modules",
 }
-EXCLUDED_OUTPUT_DIRECTORIES = {"deployments", "handoffs", "exports"}
+EXCLUDED_OUTPUT_DIRECTORIES = {"deployments", "handoffs", "exports", ".recycle-bin"}
 EXCLUDED_OUTPUT_SUFFIXES = {
     ".bak",
     ".lock",
@@ -142,6 +142,8 @@ def _output_files(output_root: Path) -> list[tuple[Path, PurePosixPath]]:
         if not _safe_file(path):
             continue
         relative = path.relative_to(output_root)
+        if relative.parts[:2] == ('.frame-selection', 'tmp'):
+            continue
         if relative.parts and relative.parts[0] in EXCLUDED_OUTPUT_DIRECTORIES:
             continue
         if path.suffix.lower() in EXCLUDED_OUTPUT_SUFFIXES:
@@ -278,6 +280,8 @@ def _state_files(project_root: Path, output_root: Path) -> list[tuple[str, bytes
     files: list[tuple[str, bytes]] = []
     for path in sorted(config_root.rglob("*")):
         relative = path.relative_to(config_root)
+        if relative.parts[0] == 'database-backups':
+            continue
         # Access is initialized separately on the destination. Exporting live
         # sessions or the first-owner setup token would clone server access.
         if path.name.startswith(("access-control.json", "admin-setup-token")):

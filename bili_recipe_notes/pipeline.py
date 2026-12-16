@@ -14,6 +14,7 @@ from .batch_queue import create_batch_state, load_batch_state, save_batch_state,
 from .creator_paths import creator_directory, creator_uid
 from .data_paths import creators_dir, data_root, ensure_data_layout, recipes_dir
 from .history import find_history_by_url, find_history_record_by_url, is_raw_output, is_complete_output
+from . import link_only
 from .dish_recognition import PROMPT_VERSION as DISH_PROMPT_VERSION, identify_dishes, transcript_for_dish, dish_source_ranges, validate_dish_plan
 from .downloader import (
     CreatorCrawlResult,
@@ -368,6 +369,7 @@ def capture_raw_material(
     preserve_media: bool = False,
 ) -> RawJobResult:
     """Fetch metadata and create a durable transcript without generating a recipe."""
+    _check_link_only(options)
     folder: Path | None = None
     media_dir: Path | None = None
     stage_errors: list[str] = []
@@ -900,10 +902,17 @@ def generate_recipe_from_raw(
             shutil.rmtree(folder / "media", ignore_errors=True)
 
 
+def _check_link_only(options: RecipeJobOptions) -> None:
+    reason = link_only.reason_for(link_only.records(Path(options.out)), options.url)
+    if reason:
+        raise ValueError(f"仅保留链接，已跳过采集（{reason}）")
+
+
 def generate_recipe_note(
     options: RecipeJobOptions, log: LogCallback | None = None, *,
     stage_callback: StageCallback | None = None,
 ) -> RecipeJobResult:
+    _check_link_only(options)
     existing = find_history_record_by_url(options.out, options.url)
     if existing is not None and is_raw_output(existing.output_folder):
         _emit(log, f"复用已有字幕和来源：{existing.output_folder}")
@@ -1015,6 +1024,9 @@ def _process_batch_url(
         if stage_callback:
             stage_callback(stage, status, folder, error)
 
+    reason = link_only.reason_for(link_only.records(Path(options.out)), url)
+    if reason:
+        return BatchJobItemResult(url=url, status="non_recipe", error=f"仅保留链接（{reason}）")
     job_options = _recipe_options(options, url)
     complete_existing = find_history_by_url(options.out, url) if options.skip_existing else None
     if (
@@ -1137,6 +1149,7 @@ def _run_persistent_batch(options: BatchJobOptions, log: LogCallback | None = No
     else:
         state = create_batch_state(options.urls, _batch_options_snapshot(options), batch_id=options.batch_id)
 
+    link_only.restore_queue_items(state, Path(options.out))
     state.options.pop("urls", None)  # compact batches created by older versions
     stage_options = state.options.setdefault("stage_options", {})
     if isinstance(stage_options, dict):

@@ -59,6 +59,192 @@ def request(setup, method, path, **kwargs):
     return setup.client.request(method, f"/api/admin/v1{path}", **kwargs)
 
 
+@pytest.mark.parametrize('reason', ['纯广告', '节日祝福', '直播预告'])
+def test_link_only_skips_real_queue_before_capture(setup, monkeypatch, reason):
+    from bili_recipe_notes import pipeline
+    from bili_recipe_notes.batch_queue import load_batch_state
+    address = 'https://www.bilibili.com/video/BV1234567890'
+    route = '/settings/link-only'
+    assert request(setup, 'POST', route, json={'url': address, 'reason': reason}).status_code == 200
+    monkeypatch.setattr(pipeline, 'fetch_video_info', lambda *args, **kwargs: pytest.fail('unexpected download'))
+    options = pipeline.BatchJobOptions(urls=[address + '?p=1&share_source=copy'], out=str(setup.out), batch_id='retention-test')
+    result = pipeline.run_batch(options)
+    assert len(result.items) == 1 and result.items[0].status == 'non_recipe'
+    assert reason in result.items[0].error
+    assert load_batch_state('retention-test').items[0].output_folder is None
+    assert [path.name for path in setup.out.iterdir()] == ['.link-only']
+    from bili_recipe_notes.link_only import reason_for
+    entries = request(setup, 'GET', route).json()['records']
+    assert reason_for(entries, address + '?p=2') is None
+    assert request(setup, 'POST', route, json={'url': address, 'reason': None}).json()['records'] == {}
+    from bili_recipe_notes.link_only import restore_queue_items
+    restored = load_batch_state('retention-test')
+    restore_queue_items(restored, setup.out)
+    assert restored.items[0].status == 'pending'
+
+
+def test_storage_counts_real_bytes_and_skips_external_symlink(setup):
+    cover = setup.out / '.frame-selection/covers/example/cover.webp'
+    cover.parent.mkdir(parents=True)
+    cover.write_bytes(b'x' * 512)
+    (setup.out / 'external').symlink_to(setup.root, target_is_directory=True)
+    result = request(setup, 'GET', '/settings/storage-usage').json()
+    group = next(row for row in result['groups'] if row['name'] == '长期封面')
+    assert group['files'] == 1 and group['bytes'] == cover.stat().st_blocks * 512
+    assert result['total'] == sum(row['bytes'] for row in result['groups'])
+
+
+def test_retroactive_link_retention(setup):
+    import hashlib
+    url = 'https://www.bilibili.com/video/BV1234567890'
+    folder = setup.out / 'creator' / 'video'
+    folder.mkdir(parents=True)
+    atomic_write_json(folder/'source.json', {'source_url': url, 'description': '新年问候'})
+    atomic_write_json(folder/'transcript.json', [])
+    key = hashlib.sha256(b'creator/video').hexdigest()[:32]
+    run = setup.out / '.frame-selection' / 'runs' / key / 'example'
+    run.mkdir(parents=True)
+    (run/'video.mp4').write_bytes(b'video')
+    result = request(setup, 'POST', '/settings/link-only', json={'url': url, 'reason': '节日祝福'})
+    assert result.json()['records'] == {url: {'description': '新年问候'}}
+    assert not folder.exists() and not run.exists()
+
+
+def _linked_recipe(setup, name, bvid):
+    from test_mobile_sync import _recipe
+
+    folder = _recipe(setup.root, name, bvid=bvid).rename(setup.out / name)
+    address = f'https://www.bilibili.com/video/{bvid}'
+    atomic_write_json(folder / 'source.json', {'source_url': address})
+    return folder
+
+
+def test_recycle_shared_asset_and_restore_offline_menu(setup):
+    import hashlib
+    from test_mobile_sync import _paired
+
+    store = setup.ctx.store
+    folders = {_linked_recipe(setup, 'first', 'BV1111111111'): 'BV1111111111',
+               _linked_recipe(setup, 'second', 'BV2222222222'): 'BV2222222222'}
+    assert store.index_recipes()['changed'] == 2
+    digest = hashlib.sha256(b'fake-jpeg').hexdigest()
+    removed = store.asset_path(digest)[0].parent.parent
+    kept, = set(folders) - {removed}
+    device, _ = _paired(store)
+    cursor = store.current_revision()
+    route = '/settings/link-only'
+    response = request(setup, 'POST', route, json={'url': folders[removed], 'reason': '纯广告'})
+    assert response.status_code == 200
+    assert not removed.exists()
+    assert store.asset_path(digest)[0] == kept / 'images/step.jpg'
+    assert store.index_recipes()['changed'] == 0
+    assert store.asset_path(digest)[0].is_file()
+    assert len(store.list_video_sources()) == 1
+    deleted, = store.sync(device, cursor, [])['changes']
+    assert deleted['action'] == 'delete'
+    trash, = request(setup, 'GET', route).json()['recycled']
+    restore = f"/settings/recycle/{trash['id']}/restore"
+    removed.mkdir()
+    assert request(setup, 'POST', restore).status_code == 422
+    removed.rmdir()
+    assert request(setup, 'POST', restore).json()['records'] == {}
+    restored, = store.sync(device, cursor, [])['changes']
+    assert restored['action'] == 'upsert' and restored['entity_id'] == deleted['entity_id']
+    store.set_recipe_publications({restored['entity_id']: False})
+    assert request(setup, 'POST', route, json={'url': folders[removed], 'reason': '纯广告'}).status_code == 200
+    trash, = request(setup, 'GET', route).json()['recycled']
+    assert request(setup, 'POST', f"/settings/recycle/{trash['id']}/restore").status_code == 200
+    assert not store.recipe_visibility_states([removed])[str(removed)]['published']
+
+
+def test_link_only_rejection_and_rollback_preserve_task_and_source(setup, monkeypatch):
+    from bili_recipe_notes.frame_selection_runner import start_frame_selection_batch
+
+    folder = _linked_recipe(setup, 'video', 'BV1111111111')
+    state = start_frame_selection_batch(setup.out, folders=[folder], create_only=True)
+    task = setup.out / '.frame-selection/tasks' / (state['batch_id'] + '.json')
+    before = task.read_bytes()
+    route = '/settings/link-only'
+    payload = {'url': 'BV1111111111', 'reason': '无效原因'}
+    assert request(setup, 'POST', route, json=payload).status_code == 422
+    assert task.read_bytes() == before
+
+    def failure(**kwargs):
+        raise ValueError('模拟索引失败')
+
+    monkeypatch.setattr(setup.ctx.store, '_index_recipes', failure)
+    assert request(setup, 'POST', route, json={**payload, 'reason': '纯广告'}).status_code == 422
+    assert task.read_bytes() == before and (folder / 'recipe.json').exists()
+    result = request(setup, 'GET', route).json()
+    assert result['records'] == {} and result['recycled'] == []
+
+
+def test_maintenance_preview_rechecks_files_and_protects_unfinished_runs(setup):
+    from datetime import datetime, timedelta, timezone
+
+    route = '/settings/maintenance'
+    old = (datetime.now(timezone.utc) - timedelta(days=20)).isoformat()
+    selection = setup.out / '.frame-selection'
+    failed = selection / 'tmp' / ('a' * 32) / ('b' * 32)
+    active = failed.with_name('c' * 32)
+    missing = failed.with_name('d' * 32)
+    atomic_write_json(failed / 'run.json', {'status': 'failed', 'finished_at': old})
+    atomic_write_json(active / 'run.json', {'status': 'running'})
+    atomic_write_json(missing / 'run.json', {'status': 'ok', 'finished_at': old})
+    plan = request(setup, 'GET', route + '/preview').json()
+    assert plan['count'] == 1 and plan['total'] > 0 and failed.exists()
+    (failed / 'another').write_text('content')
+    assert request(setup, 'POST', route + '/clean', json={'revision': plan['revision']}).status_code == 400
+    assert failed.is_dir()
+    current = request(setup, 'GET', route + '/preview').json()
+    result = request(setup, 'POST', route + '/clean', json={'revision': current['revision']})
+    assert result.json()['history'][0]['errors'] == []
+    assert active.is_dir() and missing.is_dir() and not failed.exists()
+
+
+def test_maintenance_disabled_by_default_and_daily_purge_is_bounded(setup):
+    from datetime import datetime, timedelta, timezone
+    from bili_recipe_notes.storage_maintenance import maintain
+
+    store = setup.ctx.store
+    _linked_recipe(setup, 'video', 'BV1111111111')
+    assert request(setup, 'POST', '/settings/link-only', json={'url': 'BV1111111111', 'reason': '纯广告'}).status_code == 200
+    route = '/settings/maintenance'
+    settings = request(setup, 'GET', route).json()
+    future = datetime.now(timezone.utc) + timedelta(days=31)
+    assert maintain(store, scheduled=True, now=future) == {}
+    assert request(setup, 'POST', route + '/policy', json={'trash_days': -1}).status_code == 422
+    settings['policy'].update(automatic=True, backups=True)
+    assert request(setup, 'POST', route + '/policy', json=settings['policy']).status_code == 200
+    assert request(setup, 'GET', route + '/preview').json()['count'] == 0
+    assert maintain(store, scheduled=True, now=future)['history'][0]['count'] == 1
+    assert maintain(store, scheduled=True, now=future) == {}
+    status = request(setup, 'GET', route).json()
+    assert len(status['snapshots']) == 1 and len(status['history']) == 1
+    links = request(setup, 'GET', '/settings/link-only').json()
+    assert not links['recycled'] and links['records']
+
+
+def test_backup_restore_keeps_menu_and_makes_rollback_copy(setup):
+    from bili_recipe_notes import cli
+    from bili_recipe_notes.database_backup import backups, restore_database
+
+    store = setup.ctx.store
+    _linked_recipe(setup, 'video', 'BV1111111111')
+    store.index_recipes()
+    identity = store.list_indexed_recipes()[0]['id']
+    store.set_recipe_publications({identity: False})
+    snapshot, = request(setup, 'POST', '/settings/maintenance/backup').json()['snapshots']
+    store.set_recipe_publications({identity: True})
+    assert cli.run(cli.build_parser().parse_args(['--restore-database', snapshot['name']])) == 0
+    assert not store.list_indexed_recipes()[0]['published']
+    other, = [info for info in backups(setup.root) if info['name'] != snapshot['name']]
+    restore_database(setup.root, other['name'])
+    assert store.list_indexed_recipes()[0]['published']
+    with pytest.raises(ValueError):
+        restore_database(setup.root, '../' + snapshot['name'])
+
+
 def finish(setup, operation):
     worker = admin._RUNNING[str(state_dir(setup.root) / "admin-operations" / f"{operation['id']}.json")]
     worker.join(timeout=5)

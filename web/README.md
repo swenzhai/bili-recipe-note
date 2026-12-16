@@ -65,6 +65,8 @@ corepack pnpm@12.6.0 dev
 
 点击菜名或图片打开详情，查看简介、做法概览、用料、准备事项、步骤图和原视频，并直接加菜。独立 `recipe.dish-info.json` 中的有效介绍随同步更新。外部背景折叠展示，保留出处和匹配提示；检索失败仍可查看菜谱内容。
 
+Web 首次同步传入 `menu_page`，服务端按 ID 分页返回摘要，每页最多 40 条。`next_page` 与已合并数据一起写入 IndexedDB。末页返回首批读取时的同步修订，随后补拉期间的增量。`POST /api/v1/recipes/details` 按需获取已上架详情，过期响应不覆盖新修订。未传 `menu_page` 的客户端保持原协议。取消心得冲突处理会保留本机操作，稍后可以从点餐页重新处理。
+
 服务器默认使用 `data/recipes/` 和 `data/state/mobile-sync.sqlite3`，管理任务等附加数据同样归属于服务器数据根目录。迁移时使用一致的 `BILI_RECIPE_DATA_DIR`；浏览器缓存仍归当前设备管理。完整目录与迁移命令见 [项目 README](../README.md#数据目录与迁移)。
 
 ## 验证

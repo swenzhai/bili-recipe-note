@@ -769,7 +769,9 @@ def test_capable_client_bootstraps_current_snapshot_instead_of_recipe_history(tm
     assert bootstrapped["next_cursor"] == store.current_revision()
     assert len(recipes) == 1
     assert recipes[0]["payload"]["title"] == "快照菜谱-11"
-    assert len([change for change in legacy["changes"] if change["entity_type"] == "recipe"]) == 13
+    assert len(legacy["changes"]) == 1
+    assert legacy["changes"][0]["payload"]["title"] == "快照菜谱-11"
+    assert store.sync(device_id, 3, [])["changes"] == legacy["changes"]
     assert "bootstrap" not in legacy
 
 

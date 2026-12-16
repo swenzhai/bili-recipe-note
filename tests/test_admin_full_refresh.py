@@ -51,3 +51,17 @@ def test_full_refresh_endpoint_starts_durable_task(tmp_path: Path, monkeypatch) 
 
     assert response.status_code == 200
     assert response.json() == state
+
+
+def test_full_refresh_excludes_link_only_across_aliases_and_preserves_other_parts(tmp_path):
+    from bili_recipe_notes.link_only import mark
+
+    creator = tmp_path / 'data/creators/123-chef'
+    creator.mkdir(parents=True)
+    address = 'https://www.bilibili.com/video/BV1234567890'
+    (creator / 'video_links.txt').write_text(f'BV1234567890\n{address}?p=2\n')
+    store = MobileSyncStore(tmp_path)
+    mark(store.out_dir, address.replace('www.', 'm.') + '?p=1&share=copy', '节日祝福')
+    assert admin_full_refresh._new_video_urls(tmp_path, store.out_dir, store) == [address + '?p=2']
+    mark(store.out_dir, address, None)
+    assert admin_full_refresh._new_video_urls(tmp_path, store.out_dir, store) == [address, address + '?p=2']

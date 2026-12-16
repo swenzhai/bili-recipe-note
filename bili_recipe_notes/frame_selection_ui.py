@@ -171,7 +171,7 @@ def _render_results(st, out_dir: str | Path, batch: dict, key_prefix: str) -> No
         st.warning("此原帧尚未通过 AI 确认，请核对菜品和完成状态后，再人工确认是否裁剪为封面。")
     timestamp = candidate.get("timestamp")
     if timestamp is not None:
-        st.caption(f"原视频 {float(timestamp):.2f} 秒 · PNG 原帧候选")
+        st.caption(f"原视频 {float(timestamp):.2f} 秒 · 无损原帧候选")
     if candidate.get("reason"):
         st.write("选择理由：" + str(candidate["reason"]))
     st.caption("候选图尚未应用到菜单，请在快速审核中确认画面并裁剪。")
@@ -256,7 +256,7 @@ def render_frame_selection_dashboard(st, out_dir: str | Path, *, key_prefix: str
 
 def render_frame_selection_page(st, config: UIConfig) -> None:
     st.subheader(PAGE_NAME)
-    st.caption("从原视频中选择制作完成的菜品特写，生成独立 PNG 候选。请人工确认与裁剪后再作为菜单封面。")
+    st.caption("从原视频中选择制作完成的菜品特写，生成独立的无损候选图。请人工确认与裁剪后再作为菜单封面。")
     notice = st.session_state.pop("_frame_selection_notice", None)
     if notice:
         st.success(notice)

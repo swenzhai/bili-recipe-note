@@ -7,6 +7,7 @@ leave a model running alongside a resumed batch.
 from __future__ import annotations
 
 import hashlib
+import io
 import json
 import math
 import os
@@ -26,7 +27,7 @@ from typing import Callable
 from . import frame_selection
 from .data_paths import state_dir
 from .review_policy import fingerprint_review_content, read_review_inputs
-from .storage import atomic_write_json
+from .storage import atomic_write_bytes, atomic_write_json, file_lock
 
 
 SCHEMA_VERSION = 1
@@ -212,13 +213,14 @@ def _image(path: Path, root: Path, dimensions: object) -> Path:
         raise ValueError("候选图片尺寸无效")
     try:
         with Image.open(validated) as picture:
-            if picture.format != "PNG" or list(picture.size) != dimensions:
-                raise ValueError("候选 PNG 的格式或尺寸与记录不一致")
+            expected = {'.png': 'PNG', '.webp': 'WEBP'}.get(path.suffix.lower())
+            if picture.format != expected or list(picture.size) != dimensions:
+                raise ValueError("候选图片的格式或尺寸与记录不一致")
             picture.verify()
         with Image.open(validated) as picture:
             picture.load()
     except (OSError, SyntaxError, Image.DecompressionBombError) as exc:
-        raise ValueError(f"候选 PNG 无法完整解码：{exc}") from exc
+        raise ValueError(f"候选图片无法完整解码：{exc}") from exc
     return validated
 
 
@@ -250,6 +252,63 @@ def _manifest_view(manifest: dict, selection: Path) -> dict:
     elif any(result.get(key) is not None for key in ("image_path", "timestamp", "dimensions")):
         raise ValueError("没有匹配画面的记录不能包含图片")
     return result
+
+
+def lossless_cover_bytes(source: Path, *, generated: bool) -> bytes:
+    from PIL import Image
+
+    with Image.open(source) as image:
+        if image.mode not in {'1', 'L', 'LA', 'P', 'RGB', 'RGBA'}:
+            raise ValueError(f'封面像素格式无法无损转换：{image.mode}')
+        pixels = image.convert('RGBA')
+        metadata = {key: image.info[key] for key in ('icc_profile', 'xmp') if key in image.info}
+        exif = image.getexif()
+        if generated:
+            exif[270] = image.info.get('Source', 'AI generated illustration; not a photograph')
+        if exif:
+            metadata['exif'] = exif.tobytes()
+        buffer = io.BytesIO()
+        pixels.save(buffer, format='WEBP', lossless=True, exact=True, method=2, **metadata)
+        with Image.open(buffer) as decoded:
+            if decoded.convert('RGBA').tobytes() != pixels.tobytes() or decoded.size != pixels.size:
+                raise ValueError('无损封面像素校验失败')
+            if generated and decoded.getexif().get(270) != exif[270]:
+                raise ValueError('AI 封面来源标记校验失败')
+        return buffer.getvalue()
+
+
+def _cover_rank(record: dict) -> tuple:
+    accepted = record.get('status') == 'ok' and not record.get('fallback')
+    return accepted, record.get('source_type') == 'generated', record.get('generated_at', '')
+
+
+def _publish_candidate(selection: Path, key: str, run: Path, manifest: dict) -> dict:
+    latest = _inside(selection / 'candidates' / f'{key}.json', selection)
+    directory = _inside(selection / 'covers' / key, selection)
+    with file_lock(latest):
+        if manifest.get('image_path'):
+            source = _image(selection / manifest['image_path'], run, manifest['dimensions'])
+            content = lossless_cover_bytes(source, generated=manifest.get('source_type') == 'generated')
+            digest = hashlib.sha256(content).hexdigest()
+            best = _inside(directory / 'best.json', directory)
+            previous = _read_object(best) if best.exists() else {}
+            preferred = (previous.get('fingerprint') != manifest['fingerprint']
+                         or _cover_rank(manifest) >= _cover_rank(previous))
+            image_dir = directory if preferred else _inside(latest.parent / key, selection)
+            target = _inside(image_dir / f'{digest}.webp', image_dir)
+            if not target.exists() or target.read_bytes() != content:
+                atomic_write_bytes(target, content, backup=False)
+            manifest = {**manifest, 'image_path': target.relative_to(selection).as_posix()}
+            view = _manifest_view(manifest, selection)
+            if preferred:
+                atomic_write_json(best, manifest, backup=False)
+        else:
+            view = _manifest_view(manifest, selection)
+        atomic_write_json(run / 'candidate.json', manifest, backup=False)
+        atomic_write_json(latest, manifest)
+        if manifest.get('image_path'):
+            source.unlink()
+        return view
 
 
 def load_frame_candidate(out_dir: str | Path, folder: str | Path, *, include_stale: bool = False) -> dict | None:
@@ -613,7 +672,7 @@ def generate_frame_candidate(folder: str | Path, *, out_dir: str | Path, options
     pdf_source = is_pdf_source(source_url)
     if pdf_source:
         time_ranges = None
-    run = _inside(selection / "runs" / key / uuid.uuid4().hex, selection)
+    run = _inside(selection / "tmp" / key / uuid.uuid4().hex, selection)
     run.mkdir(parents=True, exist_ok=False)
     work = run / "download"
     output = run / "result"
@@ -718,12 +777,10 @@ def generate_frame_candidate(folder: str | Path, *, out_dir: str | Path, options
                     "result_path": (output / "result.json").relative_to(selection).as_posix(),
                     "stdout_path": (run / "stdout.log").relative_to(selection).as_posix(),
                     "stderr_path": (run / "stderr.log").relative_to(selection).as_posix()}
-        atomic_write_json(run / "candidate.json", manifest, backup=False)
+        view = _publish_candidate(selection, key, run, manifest)
         atomic_write_json(run / "run.json", {**attempt, "status": result["status"], "finished_at": _now()}, backup=False)
-        latest = _inside(selection / "candidates" / f"{key}.json", selection)
         reporter.emit("completed", result["reason"])
-        atomic_write_json(latest, manifest)
-        return _manifest_view(manifest, selection)
+        return view
     except BaseException as exc:
         atomic_write_json(run / "run.json", {**attempt, "status": "failed", "finished_at": _now(),
                                              "error": str(exc)}, backup=False)

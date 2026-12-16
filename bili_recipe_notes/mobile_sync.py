@@ -22,6 +22,7 @@ from urllib.parse import parse_qs, quote, urlparse
 
 from .config import load_config
 from .data_paths import state_dir, resolve_stored_path, relocate_value, ensure_data_layout
+from . import link_only
 from .cover_policy import has_manually_approved_cover
 from .dish_info import DISH_INFO_FILE_NAME, load_dish_info
 from .file_cache import file_fingerprint, file_sha256, fingerprint_is_stable, read_json_cached
@@ -31,7 +32,8 @@ from .review_policy import (
     resolve_recipe_visibility,
     resolve_record_visibility,
 )
-from .storage import atomic_write_json
+from .storage import atomic_write_json, file_lock
+from .sync_assets import reconcile_assets
 
 
 SCHEMA_VERSION = 1
@@ -135,19 +137,7 @@ class _RecipeCandidate:
     modified_ns: int
 
 
-def normalize_source_url(value: str) -> str:
-    """Normalize a video URL for durable recipe/non-recipe classification."""
-
-    raw = str(value or "").strip()
-    if not raw:
-        return ""
-    parsed = urlparse(raw)
-    if not parsed.netloc:
-        return raw.rstrip("/")
-    query = parse_qs(parsed.query)
-    page = str((query.get("p") or [""])[0]).strip()
-    normalized = f"{parsed.netloc.lower()}{parsed.path.rstrip('/')}"
-    return f"{normalized}?p={page}" if page else normalized
+normalize_source_url = link_only.source_key
 
 
 def _visibility_states(
@@ -195,6 +185,7 @@ def _read_visibility_states(
                     str(row["source_key"]): str(row["classification"])
                     for row in connection.execute("SELECT source_key,classification FROM video_sources")
                 }
+    only_links = link_only.records(out_dir)
     results = {}
     for folder in selected:
         recipe = _read_object(folder / "recipe.json")
@@ -202,6 +193,8 @@ def _read_visibility_states(
         stored = by_folder.get(str(folder)) or by_id.get(str(metadata.get("recipe_id") or ""))
         published = bool(stored["published"]) if stored else True
         classification = source_classes.get(normalize_source_url(str(recipe.get("source_url") or "")))
+        if link_only.reason_for(only_links, recipe.get('source_url') or ''):
+            classification = 'non_recipe'
         state = resolve_recipe_visibility(folder, source_classification=classification, published=published)
         results[str(folder)] = {
             **state,
@@ -390,7 +383,35 @@ class MobileSyncStore:
             connection.execute("INSERT OR IGNORE INTO meta(key, value) VALUES ('revision', '0')")
             connection.execute("INSERT OR IGNORE INTO meta(key, value) VALUES ('server_id', ?)", (str(uuid.uuid4()),))
             connection.execute("INSERT OR IGNORE INTO meta(key, value) VALUES ('self_join_enabled', '1')")
+            self._install_recipe_log_compaction(connection)
+            if not connection.execute("SELECT 1 FROM meta WHERE key='canonical_sources_v1'").fetchone():
+                rows = connection.execute('SELECT source_key,source_url,updated_at FROM video_sources ORDER BY updated_at').fetchall()
+                for row in rows:
+                    canonical = normalize_source_url(row['source_url'])
+                    if canonical and canonical != row['source_key']:
+                        connection.execute('DELETE FROM video_sources WHERE source_key=? AND updated_at<=?', (canonical, row['updated_at']))
+                        connection.execute('UPDATE OR IGNORE video_sources SET source_key=? WHERE source_key=?', (canonical, row['source_key']))
+                        connection.execute('DELETE FROM video_sources WHERE source_key=?', (row['source_key'],))
+                connection.execute("INSERT INTO meta(key,value) VALUES ('canonical_sources_v1','1')")
         self._migrate_legacy_meal_plans()
+
+    @staticmethod
+    def _install_recipe_log_compaction(connection: sqlite3.Connection) -> None:
+        if connection.execute("SELECT 1 FROM sqlite_master WHERE type='trigger' AND name='compact_recipe_changes'").fetchone():
+            return
+        connection.execute("""
+            CREATE TRIGGER compact_recipe_changes AFTER INSERT ON change_log
+            WHEN NEW.entity_type = 'recipe'
+            BEGIN
+                DELETE FROM change_log WHERE entity_type='recipe' AND entity_id=NEW.entity_id
+                    AND revision < NEW.revision;
+            END
+        """)
+        connection.execute("""
+            DELETE FROM change_log WHERE entity_type='recipe' AND revision NOT IN (
+                SELECT MAX(revision) FROM change_log WHERE entity_type='recipe' GROUP BY entity_id
+            )
+        """)
 
     def _migrate_legacy_meal_plans(self) -> None:
         path = state_dir(self.project_root) / "meal-plans.json"
@@ -762,11 +783,16 @@ class MobileSyncStore:
     def recipe_visibility_states(self, folders: Iterable[str | Path] | None = None) -> dict[str, dict[str, Any]]:
         return _visibility_states(self.out_dir, self.database_path, folders, self.project_root)
 
+    @contextmanager
+    def index_lock(self):
+        with self._index_lock, file_lock(self.database_path.with_suffix('.index'), timeout=60, stale_after=3600):
+            yield
+
     def index_recipes(self) -> dict[str, Any]:
-        with self._index_lock:
+        with self.index_lock():
             return self._index_recipes()
 
-    def _index_recipes(self) -> dict[str, Any]:
+    def _index_recipes(self, *, removed_source: str | None = None) -> dict[str, Any]:
         candidates: dict[str, list[_RecipeCandidate]] = {}
         failed_folders: set[Path] = set()
         failed_collections: set[Path] = set()
@@ -828,8 +854,11 @@ class MobileSyncStore:
         # Apply the review after duplicate resolution so an older copy cannot
         # reappear when the current generated recipe is hidden.
         chosen = {}
+        only_links = link_only.records(self.out_dir)
         for recipe_id, candidate in latest.items():
             classification = source_classifications.get(normalize_source_url(str(candidate.payload.get("source_url") or "")))
+            if link_only.reason_for(only_links, candidate.payload.get('source_url') or ''):
+                classification = 'non_recipe'
             state = resolve_record_visibility(
                 candidate.review_state["record"], candidate.review_state["ai_review"],
                 source_classification=classification,
@@ -857,7 +886,7 @@ class MobileSyncStore:
                     previous_payload = json.loads(str(previous["payload_json"]))
                     previous_source = normalize_source_url(str(previous_payload.get("source_url") or ""))
                     if not resolve_recipe_visibility(
-                        folder, source_classification=source_classifications.get(previous_source),
+                        folder, source_classification=('non_recipe' if link_only.reason_for(only_links, previous_payload.get('source_url') or '') else source_classifications.get(previous_source)),
                     )["content_visible"]:
                         protected_ids.discard(recipe_id)
                         chosen.pop(recipe_id, None)
@@ -865,7 +894,7 @@ class MobileSyncStore:
             for recipe_id, candidate in chosen.items():
                 if recipe_id in protected_ids:
                     continue
-                folder, payload, assets, content_hash = candidate.folder, candidate.payload, candidate.assets, candidate.content_hash
+                folder, payload, content_hash = candidate.folder, candidate.payload, candidate.content_hash
                 old = existing.get(recipe_id)
                 source_url = str(payload.get("source_url") or "").strip()
                 source_key = normalize_source_url(source_url)
@@ -901,17 +930,10 @@ class MobileSyncStore:
                         int(published), int(recommended),
                     ),
                 )
-                for asset in assets:
-                    connection.execute(
-                        "INSERT INTO assets VALUES (?, ?, ?, ?, ?, ?, ?) ON CONFLICT(sha256) DO UPDATE SET "
-                        "recipe_id=excluded.recipe_id,path=excluded.path,mime_type=excluded.mime_type,"
-                        "byte_size=excluded.byte_size,kind=excluded.kind",
-                        (
-                            asset["sha256"], recipe_id, asset["_path"], asset["mime_type"],
-                            asset["byte_size"], asset["kind"], now,
-                        ),
-                    )
                 changed += 1
+            reconcile_assets(connection, chosen, protected_ids, now)
+            if removed_source:
+                connection.execute('DELETE FROM video_sources WHERE source_key=?', (normalize_source_url(removed_source),))
             for recipe_id, old in existing.items():
                 if recipe_id in chosen or recipe_id in protected_ids or old["deleted_at"] is not None:
                     continue
@@ -1043,7 +1065,8 @@ class MobileSyncStore:
             path.write_bytes(content)
         with self._write_connection() as connection:
             connection.execute(
-                "INSERT OR IGNORE INTO assets VALUES (?, NULL, ?, ?, ?, 'practice_photo', ?)",
+                "INSERT INTO assets VALUES (?, NULL, ?, ?, ?, 'practice_photo', ?) ON CONFLICT(sha256) DO UPDATE SET "
+                "recipe_id=NULL,path=excluded.path,mime_type=excluded.mime_type,byte_size=excluded.byte_size,kind='practice_photo'",
                 (actual, str(path), mime_type, len(content), utc_now()),
             )
         return {"sha256": actual, "mime_type": mime_type, "byte_size": len(content)}
@@ -1808,6 +1831,7 @@ class MobileSyncStore:
         cursor: int,
         operations: Iterable[dict[str, Any]],
         capabilities: Iterable[str] | None = None,
+        *, menu_page: dict | None = None,
     ) -> dict[str, Any]:
         operation_list = list(operations)
         if len(operation_list) > MAX_SYNC_OPERATIONS:
@@ -1828,7 +1852,16 @@ class MobileSyncStore:
                 if self._active_order_row(connection) is None:
                     self._create_order(connection)
             bootstrap = cursor == 0 and capabilities is not None and "recipe" in requested
-            if bootstrap:
+            continuation = None
+            if menu_page is not None and bootstrap:
+                from .sync_snapshot import snapshot_page
+                try:
+                    visible, next_cursor, continuation = snapshot_page(connection, requested, menu_page, self._practice_payload)
+                except ValueError as error:
+                    raise ValidationError(str(error)) from error
+                has_more = continuation is not None
+                bootstrap = not menu_page
+            elif bootstrap:
                 revision = int(connection.execute("SELECT value FROM meta WHERE key='revision'").fetchone()[0])
                 changes: list[dict[str, Any]] = []
 
@@ -1889,10 +1922,17 @@ class MobileSyncStore:
             }
             if bootstrap:
                 response["bootstrap"] = True
+            if continuation:
+                response['next_page'] = continuation
             if requested & {"meal_order", "meal_selection", "meal_dish_state"}:
                 order = self._active_order_row(connection)
                 response["meal"] = self._meal_snapshot(connection, order) if order else None
             return response
+
+    def recipe_details(self, ids: list[str]) -> list[dict]:
+        from .sync_snapshot import recipe_details
+        with self._connect() as connection:
+            return recipe_details(connection, ids)
 
     def list_meal_plans(self, include_deleted: bool = False) -> list[dict[str, Any]]:
         where = "" if include_deleted else "WHERE deleted_at IS NULL"
@@ -1967,6 +2007,7 @@ class MobileSyncStore:
                 "review_state": candidate.review_state,
             }
         result = []
+        only_links = link_only.records(self.out_dir)
         for row in catalog.values():
             folder = Path(row["output_folder"]).resolve()
             if not folder.is_relative_to(self.out_dir.resolve()) or not (folder / "recipe.json").is_file():
@@ -1975,7 +2016,7 @@ class MobileSyncStore:
             review = row.get("review_state") or get_review_state(folder)
             policy = resolve_record_visibility(
                 review["record"], review["ai_review"], published=bool(row["published"]),
-                source_classification=classifications.get(normalize_source_url(str(payload.get("source_url") or ""))),
+                source_classification=('non_recipe' if link_only.reason_for(only_links, payload.get('source_url') or '') else classifications.get(normalize_source_url(str(payload.get("source_url") or "")))),
             )
             result.append({
                 "id": row["id"], "output_folder": str(folder), "payload": payload,
