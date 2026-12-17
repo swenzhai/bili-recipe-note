@@ -1,46 +1,12 @@
 from __future__ import annotations
 
-import re
 from pathlib import Path
-from urllib.parse import parse_qs, urlencode, urlparse
+from urllib.parse import parse_qs, urlparse
 
 from .storage import atomic_write_json, file_lock, read_json
+from .video_sources import canonical_video_urls
 
 REASONS = ("纯广告", "节日祝福", "直播预告", "其他无菜谱内容")
-
-
-def canonical_video_urls(values: list[str]) -> list[str]:
-    """Accept Bilibili video addresses only; retain multi-part page identity."""
-    result = {}
-    for value in values:
-        for line in value.splitlines():
-            raw = line.strip()
-            if not raw or raw.startswith("#"):
-                continue
-            if re.fullmatch(r"BV[0-9A-Za-z]{10}", raw):
-                raw = "https://www.bilibili.com/video/" + raw
-            parsed = urlparse(raw)
-            if parsed.scheme not in {"http", "https"} or parsed.username or parsed.password or parsed.port:
-                raise ValueError(f"无效的视频链接：{raw[:120]}")
-            host = parsed.hostname
-            if host in {"www.bilibili.com", "bilibili.com", "m.bilibili.com"}:
-                match = re.fullmatch(r"/video/(BV[0-9A-Za-z]{10}|av[0-9]+)/?", parsed.path)
-                if not match:
-                    raise ValueError("请使用 Bilibili 视频链接，UP 主主页请在清单更新中填写")
-                page = (parse_qs(parsed.query).get("p") or [""])[0]
-                if page and (not page.isdigit() or int(page) < 1):
-                    raise ValueError("视频分 P 参数无效")
-                url = "https://www.bilibili.com/video/" + match[1]
-                if page and int(page) > 1:
-                    url += "?" + urlencode({"p": int(page)})
-            elif host == "b23.tv" and re.fullmatch(r"/[A-Za-z0-9]+/?", parsed.path):
-                url = "https://b23.tv/" + parsed.path.strip("/")
-            else:
-                raise ValueError("仅支持 Bilibili 视频或 b23.tv 分享链接")
-            result[url] = None
-    if not result:
-        raise ValueError("请至少填写一个视频链接")
-    return list(result)
 
 
 def video_key(url: str) -> str:

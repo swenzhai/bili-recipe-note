@@ -325,7 +325,9 @@ def create_router(ctx) -> APIRouter:
     @router.post('/settings/link-only')
     def update_link(url: str = Body(..., max_length=2000), reason: str | None = Body(default=None), description: str = Body(default='', max_length=2000)):
         from .link_retention import compact_source, update_marker
+        from .video_sources import resolve_video_url
         try:
+            url = resolve_video_url(url)
             if reason is None:
                 with ctx.store.index_lock():
                     return {'records': update_marker(ctx.store, url, None)}

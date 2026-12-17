@@ -10,6 +10,7 @@ from typing import Any, Iterable
 from urllib.parse import parse_qs, urlparse
 
 from . import link_only
+from .video_sources import platform_identity
 from .cover_policy import has_manually_approved_cover
 from .file_cache import file_fingerprint, file_sha256, read_json_cached
 from .review_policy import get_review_state, resolve_recipe_visibility, resolve_record_visibility
@@ -54,6 +55,9 @@ class RecipeIndex:
         part_id = str(job.get("part_id") or "").strip()
         part_label = str(job.get("part_label") or "").strip().lower()
         source_url = str(recipe.get("source_url") or job.get("source_url") or "").strip()
+        identity = platform_identity(job, source_url)
+        if identity:
+            return identity
         if bvid and cid:
             return f"bilibili:{bvid}:cid:{cid}"
         if bvid and part_id:

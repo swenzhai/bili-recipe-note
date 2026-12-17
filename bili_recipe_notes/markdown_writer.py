@@ -8,7 +8,7 @@ from .utils import sec_to_timestamp
 
 def _timestamp_link(source_url: str, seconds: float) -> str:
     label = sec_to_timestamp(seconds)
-    if not source_url:
+    if not source_url or source_url.startswith(("local-video://", "https://www.douyin.com/")):
         return label
     separator = "&" if "?" in source_url else "?"
     return f"[{label}]({source_url}{separator}t={max(0, int(seconds))})"
@@ -61,7 +61,9 @@ def upsert_rating_block(markdown: str, recipe: Recipe) -> str:
 def render_markdown(recipe: Recipe) -> str:
     recipe = normalize_recipe_taxonomy(recipe)
     lines: list[str] = [f"# {recipe.title}", "", "## 来源", ""]
-    if recipe.source_url:
+    if recipe.source_url.startswith("local-video://"):
+        lines.append("- 原视频：本地 MP4")
+    elif recipe.source_url:
         lines.append(f"- 原视频：[{recipe.source_url}]({recipe.source_url})")
     if recipe.video_title:
         lines.append(f"- 视频标题：{recipe.video_title}")

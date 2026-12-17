@@ -14,6 +14,7 @@ from typing import Any, Callable
 from urllib.parse import parse_qs, urlparse
 
 from .recipe_extractor import TranscriptSegment, _parse_llm_json
+from .video_sources import platform_identity
 
 
 SCHEMA_VERSION = 1
@@ -243,8 +244,10 @@ def _validate_dish_times_and_evidence(dishes: list[dict], transcript: list[Trans
 
 
 def _source_identity(metadata: dict) -> str:
-    """Prefer Bilibili's stable media identity over share/tracking URL spelling."""
     raw_url = str(metadata.get("source_url") or "").strip()
+    identity = platform_identity(metadata, raw_url)
+    if identity:
+        return identity
     parsed = urlparse(raw_url)
     bvid = str(metadata.get("bvid") or metadata.get("id") or "").strip().lower()
     if not bvid and parsed.hostname in {"www.bilibili.com", "bilibili.com", "m.bilibili.com"}:

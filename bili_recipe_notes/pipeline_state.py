@@ -16,6 +16,7 @@ from .downloader import CreatorCrawlResult
 from .output_layout import load_dish_plan
 from .recipe_extractor import Recipe, TranscriptSegment
 from .storage import atomic_write_json
+from .video_sources import managed_source
 
 
 LogCallback = Callable[[str], None]
@@ -174,6 +175,8 @@ def _usable_transcript(segments: list[TranscriptSegment]) -> list[TranscriptSegm
 
 
 def _stable_video_identity(info: dict, source_url: str) -> tuple[str | int | None, str | int | None, str | int | None, str]:
+    if managed_source(source_url):
+        return None, None, None, ""
     bvid = info.get("bvid") or info.get("id")
     if not bvid:
         match = re.search(r"/(BV[0-9A-Za-z]+)(?:[/?#]|$)", source_url, flags=re.IGNORECASE)
@@ -329,8 +332,8 @@ def _load_source_metadata(folder: Path, fallback_url: str = "") -> dict:
         metadata = {
             key: job.get(key)
             for key in (
-                "source_url", "video_title", "uploader", "creator_name", "creator_uid", "bvid", "cid", "part_id", "part_label", "duration",
-                "dish_id", "target_dish_title", "source_time_ranges", "source_segment_ranges", "dish_index", "dish_count",
+                "source_url", "platform", "video_id", "video_title", "uploader", "creator_name", "creator_uid", "bvid", "cid", "part_id", "part_label", "duration",
+                "dish_id", "target_dish_title", "source_time_ranges", "source_segment_ranges", "dish_index", "dish_count", "transcript_source",
             )
         }
     if not metadata.get("source_url"):

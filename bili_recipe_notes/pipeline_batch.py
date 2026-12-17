@@ -5,6 +5,7 @@ from pathlib import Path
 from typing import Callable
 from .batch_queue import create_batch_state, load_batch_state, save_batch_state, selectable_items
 from . import link_only
+from .video_sources import resolve_video_url
 from .pipeline_state import (
     LogCallback, RecipeJobOptions, BatchJobOptions, BatchJobItemResult, BatchJobResult, _emit, _now,
     _recipe_output_meets_requirements,
@@ -117,14 +118,31 @@ def _run_persistent_batch(process: Callable, options: BatchJobOptions, log: LogC
             item.error = None
             item.note_path = None
             item.finished_at = None
+    failures = {}
+    for item in selectable_items(state, options.resume_mode, options.target_stage):
+        try:
+            item.url = resolve_video_url(item.url)
+        except ValueError as exc:
+            item.status = item.stages["raw"].status = "failed"
+            item.error = item.stages["raw"].error = str(exc)
+            item.finished_at = item.stages["raw"].finished_at = _now()
+            failures[item.url] = str(exc)
+            _emit(log, f"{item.url} 解析失败，{exc}")
+    unique = {}
+    for item in state.items:
+        if item.url not in unique or item.output_folder:
+            unique[item.url] = item
+    state.items = list(unique.values())
     excluded = _exclude_known_non_recipe_sources(state, options)
     if excluded:
         _emit(log, f"Skipped {excluded} source(s) already classified as non-recipe or cooking-technique material.")
     save_batch_state(state)
 
     items_to_process = selectable_items(state, options.resume_mode, options.target_stage)
-    results: list[BatchJobItemResult] = []
+    results = [BatchJobItemResult(url=url, status="failed", error=error) for url, error in failures.items()]
     for idx, item in enumerate(items_to_process, start=1):
+        if item.url in failures:
+            continue
         _emit(log, f"[{idx}/{len(items_to_process)}] {item.url}")
         active_stage = "raw" if item.stages["raw"].status != "done" else "recipe"
         item.status = f"{active_stage}_running"
@@ -179,8 +197,13 @@ def run_batch(process: Callable, options: BatchJobOptions, log: LogCallback | No
 
     seen: set[str] = set()
     urls = []
+    items: list[BatchJobItemResult] = []
     for url in options.urls:
-        cleaned = url.strip()
+        try:
+            cleaned = resolve_video_url(url.strip())
+        except ValueError as exc:
+            items.append(BatchJobItemResult(url=url, status="failed", error=str(exc)))
+            continue
         if cleaned and cleaned not in seen:
             seen.add(cleaned)
             urls.append(cleaned)
@@ -196,7 +219,6 @@ def run_batch(process: Callable, options: BatchJobOptions, log: LogCallback | No
             for row in source_store.list_video_sources()
             if row.get("classification") in {"non_recipe", "technique"}
         }
-    items: list[BatchJobItemResult] = []
     for idx, url in enumerate(urls, start=1):
         _emit(log, f"[{idx}/{len(urls)}] {url}")
         if url in blocked:

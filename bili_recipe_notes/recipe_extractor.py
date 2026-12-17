@@ -63,6 +63,7 @@ INGREDIENT_KEYWORDS = {
 SEASONING_KEYWORDS = {
     "盐": ["盐", "鹽"],
     "糖": ["糖"],
+    "鸡精": ["鸡精", "雞精"],
     "生抽": ["生抽"],
     "老抽": ["老抽"],
     "料酒": ["料酒", "黄酒", "黃酒"],
@@ -122,7 +123,7 @@ def extract_recipe_rule_based(
         text = seg.text.strip()
         if not text:
             continue
-        if _contains_keyword(text, STEP_KEYWORDS):
+        if _contains_keyword(text, STEP_KEYWORDS) or metadata.get("transcript_source") == "ocr":
             idx = len(steps) + 1
             steps.append(
                 RecipeStep(

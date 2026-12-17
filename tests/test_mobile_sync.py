@@ -80,6 +80,25 @@ def _upsert(log_id: str, recipe_id: str, *, base_version: int = 0, notes: str = 
     }
 
 
+def test_douyin_and_bilibili_ids_are_independent_and_cacheable(tmp_path, monkeypatch):
+    _recipe(tmp_path, "原版", bvid="123")
+    folder = _recipe(tmp_path, "短视频", bvid="123")
+    recipe = json.loads((folder / "recipe.json").read_text())
+    recipe["source_url"] = "https://www.douyin.com/video/123"
+    (folder / "recipe.json").write_text(json.dumps(recipe))
+    store = MobileSyncStore(tmp_path)
+    assert store.index_recipes()["indexed"] == 2
+    assert json.loads((folder / "sync-meta.json").read_text())["source_identity"] == "douyin:123"
+    monkeypatch.setattr("bili_recipe_notes.mobile_sync.fingerprint_is_stable", lambda _: True)
+    assert store.index_recipes()["cache_hits"] == 2
+    store.set_video_classifications([recipe["source_url"] + "?from=test"], "technique")
+    assert store.index_recipes()["indexed"] == 1
+    assert [item["title"] for item in store.list_recipes()] == ["原版"]
+    store.set_video_classifications([recipe["source_url"]], "recipe")
+    assert store.index_recipes()["indexed"] == 2
+    assert len(store.list_recipes()) == 2
+
+
 def test_recipe_index_uses_part_identity_assets_and_tombstones(tmp_path: Path) -> None:
     first = _recipe(tmp_path, "第一集", cid="101")
     second = _recipe(tmp_path, "第二集", cid="202")

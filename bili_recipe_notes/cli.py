@@ -23,6 +23,7 @@ from .handoff import HandoffError, export_batch_handoff, import_handoff_bundle
 from .output_folders import apply_output_folder_migration, plan_output_folder_migration
 from .pipeline import BatchJobOptions, RecipeJobOptions, extract_creator_links, generate_recipe_note, run_batch
 from .web_export import DEFAULT_WEB_LIBRARY_NAME, export_web_library
+from .video_sources import douyin_source, parse_source
 
 console = Console()
 
@@ -30,9 +31,10 @@ console = Console()
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="bili-recipe-notes",
-        description="Generate personal recipe notes from one Bilibili video or a persistent batch",
+        description="Generate personal recipe notes from Bilibili or Douyin videos",
     )
     parser.add_argument("url", nargs="?", help="Single video URL, creator homepage, or one URL for --batch")
+    parser.add_argument("--local-video", type=Path, help="Import an MP4 into the data directory for recipe generation")
     parser.add_argument("--cookies", default=None)
     parser.add_argument("--data-dir", help="Root for recipes, creator lists, databases and exports")
     parser.add_argument("--out", default=None, help="Recipe library override (default: DATA/recipes)")
@@ -252,9 +254,16 @@ def _read_batch_urls(args: argparse.Namespace) -> list[str]:
         values.extend(
             line.strip()
             for line in text.splitlines()
-            if line.strip() and not line.lstrip().startswith("#")
+            if line.strip() and (not line.lstrip().startswith("#") or douyin_source(line))
         )
-    return list(dict.fromkeys(value.strip() for value in values if value.strip()))
+    return list(dict.fromkeys(_input_url(value) for value in values if value.strip()))
+
+
+def _input_url(value: str) -> str:
+    raw = value.strip()
+    if "douyin.com" in raw.lower():
+        return parse_source(raw).url
+    return raw
 
 
 def _print_batch_state(state: BatchQueueState, *, include_items: bool = True) -> None:
@@ -505,6 +514,13 @@ def run(args: argparse.Namespace) -> int:
     if getattr(args, "handoff_destination", None):
         raise ValueError("--handoff-destination requires --export-handoff")
 
+    if getattr(args, "local_video", None):
+        from .local_video import import_file
+        if args.url or args.creator_home or args.resume_batch or args.retry_batch or args.show_batch or args.list_batches:
+            raise ValueError("--local-video 仅用于新的视频任务，请勿同时提供位置参数")
+        _validate_required_recipe_outputs(args)
+        args.url = import_file(args.local_video.expanduser())
+
     batch_requested = any(
         (
             getattr(args, "batch", False),
@@ -546,7 +562,8 @@ def run(args: argparse.Namespace) -> int:
         return 0
 
     _validate_required_recipe_outputs(args)
-    options = _single_options(args, str(url), _extra_instructions(args))
+    url = _input_url(str(url))
+    options = _single_options(args, url, _extra_instructions(args))
     from . import link_only
     reason = link_only.reason_for(link_only.records(Path(options.out)), str(url))
     if reason:

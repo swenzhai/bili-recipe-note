@@ -8,13 +8,15 @@ from pathlib import Path
 from typing import Literal
 from .link_only import canonical_video_urls, restore_queue_items
 
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter, HTTPException, Request
+from starlette.concurrency import run_in_threadpool
 from pydantic import BaseModel, ConfigDict, Field, StrictBool
 
 from . import ai_review_runner as reviews
 from . import batch_runner as generation
 from . import dish_info_runner as introductions
 from . import frame_selection_runner as frames
+from . import local_video
 from .batch_queue import create_batch_state, list_batch_states, load_batch_state, save_batch_state, selectable_items
 from .data_paths import creators_dir, resolve_stored_path, state_dir
 from .mobile_sync import normalize_source_url
@@ -576,6 +578,22 @@ def _call(function, *args):
 
 def create_router(ctx) -> APIRouter:
     router = APIRouter()
+
+    @router.post("/videos/import")
+    async def import_video(request: Request, name: str):
+        root = ctx.store.project_root
+        if len(name) > 255 or not name.lower().endswith(".mp4"):
+            raise HTTPException(422, "请选择 MP4 视频")
+        with local_video.staging(root) as upload:
+            size = 0
+            with upload.open("wb") as stream:
+                async for chunk in request.stream():
+                    size += len(chunk)
+                    if size > local_video.MAX_BYTES:
+                        raise HTTPException(413, "视频不能超过 512 MiB")
+                    await run_in_threadpool(stream.write, chunk)
+            url = await run_in_threadpool(_call, local_video.store, upload, name, root)
+        return {"url": url}
 
     @router.get("/tasks")
     def tasks():

@@ -9,6 +9,7 @@ from uuid import uuid4
 
 from .data_paths import ensure_data_layout, relocate_value, state_dir
 from .storage import CorruptDataError, atomic_write_json, file_lock, read_json
+from .video_sources import managed_source
 
 BATCHES_DIR_NAME = "batches"
 BATCH_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*$")
@@ -74,7 +75,8 @@ def create_batch_state(
     seen: set[str] = set()
     items: list[BatchQueueItem] = []
     for url in urls:
-        cleaned = url.strip()
+        source = managed_source(url)
+        cleaned = source.url if source else url.strip()
         if not cleaned or cleaned in seen:
             continue
         seen.add(cleaned)

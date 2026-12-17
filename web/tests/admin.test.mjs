@@ -27,6 +27,16 @@ const { libraryQuery } = await import(await compiledModule("LibraryPage.tsx"));
 const { RecipeCard } = await import(await compiledModule("HomePage.tsx"));
 const { default: TasksPage, GenerationDishes, queueOptions, controlOptions, matchesTaskFilter, taskExecutionLabels } = await import(await compiledModule("TasksPage.tsx"));
 const { aiFrameCandidates } = await import(await compiledModule("ReviewPage.tsx"));
+const { default: AcquisitionPage } = await import(await compiledModule("AcquisitionPage.tsx"));
+
+test("acquisition accepts video links, share text and local MP4", () => {
+  const html = renderToStaticMarkup(React.createElement(AcquisitionPage, { navigate() {} }));
+  assert.match(html, /抖音分享文案/);
+  assert.match(html, /b23.tv/);
+  assert.match(html, /v.douyin.com/);
+  assert.match(html, /accept=".mp4,video\/mp4"/);
+  assert.match(html, /作者主页清单目前仅支持 B 站/);
+});
 
 test("a video shows completed and failed dishes independently", () => {
   const html = renderToStaticMarkup(React.createElement(GenerationDishes, { item: {

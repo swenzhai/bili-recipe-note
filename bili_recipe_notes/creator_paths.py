@@ -10,7 +10,9 @@ from .utils import sanitize_filename
 
 
 def creator_uid(metadata: dict[str, Any]) -> str | None:
-    """Read the stable Bilibili account ID from source or downloader metadata."""
+    if metadata.get("platform") == "douyin":
+        identifier = str(metadata.get("creator_uid") or metadata.get("uploader_id") or "").strip()
+        return identifier if re.fullmatch(r"[0-9A-Za-z_-]{1,120}", identifier) else None
     owner = metadata.get("owner")
     owner_uid = owner.get("mid") if isinstance(owner, dict) else None
     for value in (
@@ -39,6 +41,14 @@ def creator_directory(root: str | Path, metadata: dict[str, Any]) -> Path:
         display_name or "未知作者",
         max_length=70,
     )
+    if metadata.get("platform") == "local":
+        return parent / (f"本地-{name}" if display_name else "本地视频")
+    if metadata.get("platform") == "douyin":
+        if not uid:
+            return parent / f"抖音-{name}"
+        prefix = f"douyin-{uid}--"
+        existing = sorted(path for path in parent.glob(f"{prefix}*") if path.is_dir() and not path.is_symlink())
+        return existing[0] if existing else parent / f"{prefix}{name[:30]}"
     if uid:
         existing = sorted(
             path for path in parent.glob(f"{uid}-*") if path.is_dir() and not path.is_symlink()

@@ -6,15 +6,14 @@ from __future__ import annotations
 
 import copy
 import os
-import re
 from dataclasses import asdict, fields
 from pathlib import Path
-from urllib.parse import parse_qs, urlparse
 
 from . import batch_runner as runner
 from .batch_queue import BatchQueueItem, BatchQueueState, batch_path, batches_dir, load_batch_state, now_utc
 from .data_paths import resolve_stored_path
 from .history import is_complete_output, is_raw_output
+from .video_sources import parse_source
 from .pipeline import BatchJobOptions, RecipeJobOptions, _recipe_output_meets_requirements
 from .storage import StorageError, atomic_write_json, atomic_write_text, file_lock, read_json
 
@@ -26,19 +25,10 @@ _CLASSIFIED = {"non_recipe", "technique"}
 def video_key(value: str) -> str:
     """Drop sharing parameters without conflating parts or resolving short URLs."""
     raw = str(value).strip()
-    if re.fullmatch(r"BV[0-9A-Za-z]{10}", raw):
-        raw = "https://www.bilibili.com/video/" + raw
-    parsed = urlparse(raw)
-    if parsed.hostname in {"www.bilibili.com", "bilibili.com", "m.bilibili.com"}:
-        match = re.fullmatch(r"/video/(BV[0-9A-Za-z]{10}|av[0-9]+)/?", parsed.path)
-        if match:
-            page = (parse_qs(parsed.query).get("p") or ["1"])[0]
-            if page.isdigit() and int(page) > 0:
-                return "https://www.bilibili.com/video/" + match[1] + (f"?p={int(page)}" if int(page) > 1 else "")
-    if parsed.hostname == "b23.tv" and re.fullmatch(r"/[A-Za-z0-9]+/?", parsed.path):
-        return "https://b23.tv/" + parsed.path.strip("/")
-    # Unknown legacy addresses are compared literally; do not guess identity.
-    return raw
+    try:
+        return parse_source(raw).url
+    except ValueError:
+        return raw
 
 
 def effective_options(state: BatchQueueState, project_root: Path, out_dir=None) -> dict:

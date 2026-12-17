@@ -1,6 +1,6 @@
 # bili-recipe-notes
 
-本项目从 Bilibili 视频生成**个人学习用**菜谱笔记，提供 React 厨房管理工作台、家庭点餐客户端和 Python CLI。
+本项目从 Bilibili、抖音公开视频和本地 MP4 生成**个人学习用**菜谱笔记，提供 React 厨房管理工作台、家庭点餐客户端和 Python CLI。
 
 家庭服务器使用同一套 React 前端与 FastAPI 服务：`http://服务器:8765/admin/` 是需要管理员密码的管理工作台，`http://服务器:8765/` 是多人共享点餐客户端。管理页按首页、菜谱库、审核工作台、采集与生成、任务中心、设置与数据组织；模型和目录等低频配置统一放在设置页。点餐默认也需要独立密码，通过后输入设备名称即可加入，之后菜谱、心得、套餐和当前本餐会自动同步；管理员可关闭点餐页面、调整密码要求或锁定新设备加入。点餐菜单支持主菜、肉类、海鲜、主食、面条、糕点等重叠分类与搜索组合筛选，管理页可逐项或批量上下架菜谱，首次升级默认全部上架。当前上架菜品还可一键生成适合转发的 Chef Zhai 菜单长图，或导出 300 DPI 的 A4 分页图片用于打印。开发说明见 [`mobile/README.md`](mobile/README.md) 和 [`web/README.md`](web/README.md)。
 
@@ -39,8 +39,7 @@
 ## 合规边界
 
 - 本工具用于个人学习笔记。
-- 默认优先提取字幕，而不是完整下载视频。
-- 不支持去水印。
+- B 站优先提取字幕。抖音需要在匿名浏览器中完整播放和读取公开视频。只处理有权使用的内容，不去除水印。
 - 不鼓励批量下载、公开搬运、二次发布。
 - 如果视频没有字幕，工具可以提取音频用于本地转写。
 - 截图仅用于个人笔记中的关键步骤配图。
@@ -64,6 +63,22 @@ pip install -r requirements.txt
 ```
 
 Python 3.10+。
+
+### 抖音与本地视频
+
+在 **采集与生成** 中可混合粘贴 B 站和抖音链接，每行一条。抖音支持 `www.douyin.com/video/<数字ID>`、`v.douyin.com` 分享短链和含一条视频链接的分享文案。后台解析短链后按作品 ID 去重。作者主页清单仍仅支持 B 站。小红书链接暂未接入，已有授权的 MP4 可通过“添加本地 MP4 视频”导入，每次一份，最大 512 MiB。
+
+使用抖音采集时，在运行服务的同一 Python 环境和账号下安装浏览器。已有兼容的 Chromium 时可将 `BILI_RECIPE_CHROMIUM` 设为其可执行文件的绝对路径。未指定时优先使用 Python 可执行文件同目录的 `chromium`，其次使用 Playwright 管理的浏览器。
+
+```bash
+python -m playwright install chromium
+python -m bili_recipe_notes --batch --batch-url 'https://www.douyin.com/video/<数字ID>'
+python -m bili_recipe_notes --batch --local-video '番茄炒蛋.mp4'
+```
+
+抖音仅采集免登录可播放、能完整校验的 MP4，单条最多 96 MiB。登录或验证限制、分片播放、超时和视频失效都可能导致采集失败，可在任务中心重试或改用本地视频。采集使用独立的临时浏览器，不读取已有浏览器账号或 B 站登录配置。视频地址只保留标准作品链接。
+
+抖音优先使用播放器提供的字幕。缺少字幕时，抖音和本地视频使用 Whisper 转写，缺少可用口播时用 RapidOCR 按时间识别画面文字。来源记录中的 `transcript_source` 为 `subtitle`、`whisper` 或 `ocr`。画面识别只在没有可用文本时启动，可能漏掉短暂出现的调料和用量，请结合原视频核对。完全没有文本的任务会标记失败。
 
 如果切换了 Conda 环境或升级了 Python，旧 `.venv` 可能仍指向已不存在的解释器，出现 `No such file or directory` 或 `bad interpreter`。在旧目录上重复执行 `python -m venv .venv` 不一定能修复。请先退出虚拟环境（若已激活，执行 `deactivate`），激活要使用的 Conda 环境（例如 `conda activate py314`），再备份并重建：
 
@@ -144,6 +159,8 @@ data/
 ├── recipes/                 # 菜谱、原始字幕、来源、审核和媒体
 │   ├── <UP主>/
 │   │   └── <菜名>--<BVID>/
+│   ├── douyin-<作者ID>--<作者名>/  # 抖音菜谱，缺少 ID 时使用抖音-<作者名>
+│   ├── 本地视频/             # 本地 MP4 生成的菜谱，指定作者时为本地-<作者名>
 │   ├── .ai-review/          # 审核任务与历史快照
 │   ├── .dish-info/          # 菜品介绍任务、日志与历史快照
 │   ├── .link-only/sources.json  # 按视频及分 P 长期保留的采集排除清单，恢复采集时移除
@@ -177,13 +194,19 @@ data/
 │   ├── maintenance.json     # 保留规则、定时运行日期和最近 100 次清理记录，停服后移除可重置
 │   ├── mobile-media/
 │   └── cookies/
+├── tmp/                     # 工作目录，任务退出后自动删除，异常中断后可在停服时清理
+│   ├── douyin/<任务ID>/     # 本轮完整视频，转写及步骤截图共用
+│   └── video-import/<任务ID>/ # 本地视频上传和校验的暂存文件
 ├── sources/                 # PDF、结构化原资料等输入材料
+│   ├── videos/              # <SHA-256>.mp4 与同名 JSON，按内容去重的本地原视频和元数据
 │   └── admin-imports/       # 管理页上传的文档和交接包
 ├── exports/                 # 部署包、工作交接包和默认归档
 │   ├── admin-downloads/     # 管理页导出结果及受控下载记录
 │   └── obsidian-vault/
 └── logs/                    # 运行日志
 ```
+
+多平台菜谱与已有 B 站菜谱使用相同的备份及回收规则。新增来源在 `source.json` 和 `job.json` 保存 `platform`、`video_id`，B 站沿用原分 P 与同步标识。抖音使用 `douyin:<作品ID>`，本地视频使用 `local:<SHA-256>`。默认清理下载的抖音原片，`--keep-media` 时保留在对应菜谱的 `media/video.mp4`，不再需要时可手动删除。本地导入在任务提交前即保存原片，长期用于重试、补图和选帧，部署包不含 MP4，请单独备份 `sources/videos/`。确认没有任务和菜谱依赖后，停服并成对删除对应 MP4 与 JSON。重新上传相同文件可恢复原片引用。
 
 可将数据放到独立磁盘或共享挂载目录。Linux/macOS 在启动 CLI、UI 或服务之前设置：
 

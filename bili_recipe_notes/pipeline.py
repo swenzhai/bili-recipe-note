@@ -1,12 +1,13 @@
 from __future__ import annotations
 
-from dataclasses import asdict
+from dataclasses import asdict, replace
 from datetime import datetime, timezone
 from pathlib import Path
 from .creator_paths import creator_directory
 from .data_paths import creators_dir, data_root, ensure_data_layout
 from .history import find_history_by_url, find_history_record_by_url, is_raw_output
-from . import link_only
+from . import douyin, link_only, local_video
+from .video_sources import resolve_video_url
 from .dish_recognition import identify_dishes
 from .downloader import (
     crawl_creator_videos, download_audio, download_cover_video, download_lowres_video,
@@ -44,19 +45,33 @@ from .pipeline_batch import _recipe_options, _batch_options_snapshot
 def capture_raw_material(
     options: RecipeJobOptions, log: LogCallback | None = None, *, preserve_media: bool = False,
 ) -> RawJobResult:
+    options = replace(options, url=resolve_video_url(options.url))
+    with douyin.workspace(options.url) as video:
+        return _capture(options, log, preserve_media, video)
+
+
+def _capture(options, log, preserve_media, video):
     return pipeline_capture.capture_raw_material(
         options, log, preserve_media=preserve_media, fetch_video_info=fetch_video_info,
         download_subtitles=download_subtitles, download_audio=download_audio,
-        parse_subtitle_file=parse_subtitle_file, transcribe_audio=transcribe_audio,
+        parse_subtitle_file=parse_subtitle_file, transcribe_audio=transcribe_audio, prepared_video=video,
     )
 
 
 def generate_recipe_from_raw(
     output_folder: str | Path, options: RecipeJobOptions, log: LogCallback | None = None,
+    *, prepared_video: Path | None = None,
 ) -> RecipeJobResult:
+    def load_video(url, media_dir, cookies=None):
+        if url.startswith("local-video://"):
+            return local_video.stored_path(url)
+        if prepared_video is not None and url == options.url:
+            return prepared_video
+        return download_lowres_video(url, media_dir, cookies=cookies)
+
     services = pipeline_generation.GenerationServices(
         identify_dishes=identify_dishes, extract_recipe_with_llm=extract_recipe_with_llm,
-        download_lowres_video=download_lowres_video, capture_step_screenshots=capture_step_screenshots,
+        download_lowres_video=load_video, capture_step_screenshots=capture_step_screenshots,
         capture_finished_dish_cover=capture_finished_dish_cover,
     )
     return pipeline_generation.generate_recipe_from_raw(services, output_folder, options, log)
@@ -70,6 +85,7 @@ def generate_recipe_note(
     options: RecipeJobOptions, log: LogCallback | None = None, *,
     stage_callback: StageCallback | None = None,
 ) -> RecipeJobResult:
+    options = replace(options, url=resolve_video_url(options.url))
     _check_link_only(options)
     existing = find_history_record_by_url(options.out, options.url)
     if existing is not None and is_raw_output(existing.output_folder):
@@ -78,11 +94,12 @@ def generate_recipe_note(
             stage_callback("raw", "done", existing.output_folder, None)
             stage_callback("recipe", "running", existing.output_folder, None)
         return generate_recipe_from_raw(existing.output_folder, options, log=log)
-    raw = capture_raw_material(options, log=log, preserve_media=options.keep_media)
-    if stage_callback:
-        stage_callback("raw", "done", raw.output_folder, None)
-        stage_callback("recipe", "running", raw.output_folder, None)
-    return generate_recipe_from_raw(raw.output_folder, options, log=log)
+    with douyin.workspace(options.url) as video:
+        raw = _capture(options, log, options.keep_media, video)
+        if stage_callback:
+            stage_callback("raw", "done", raw.output_folder, None)
+            stage_callback("recipe", "running", raw.output_folder, None)
+        return generate_recipe_from_raw(raw.output_folder, options, log=log, prepared_video=video)
 
 
 def crawl_and_archive_creator(

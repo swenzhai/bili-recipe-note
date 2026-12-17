@@ -3,6 +3,7 @@ from __future__ import annotations
 import json
 import os
 import re
+import shutil
 import sys
 import tempfile
 import time
@@ -14,6 +15,8 @@ from urllib.request import HTTPCookieProcessor, Request, build_opener, urlopen
 from .data_paths import state_dir
 from .storage import atomic_write_bytes
 from .automation import resource_slot
+from . import douyin, local_video
+from .video_sources import managed_source
 
 FINGERPRINT_URL = "https://api.bilibili.com/x/frontend/finger/spi"
 LOGIN_STATUS_URL = "https://api.bilibili.com/x/web-interface/nav"
@@ -460,7 +463,18 @@ def download_audio(url: str, output_dir: Path, cookies: str | None = None) -> Pa
     return _run_with_bilibili_412_retry(operation)
 
 
+def _source_video(url: str, destination: Path) -> Path:
+    if url.startswith("local-video://"):
+        shutil.copyfile(local_video.stored_path(url), destination)
+    else:
+        douyin.download(url, destination)
+    return destination
+
+
 def download_lowres_video(url: str, output_dir: Path, cookies: str | None = None) -> Path:
+    if managed_source(url):
+        return _source_video(url, output_dir / "video.mp4")
+
     def operation() -> Path:
         opts = _base_ydl_opts(cookies)
         opts.update({
@@ -480,6 +494,9 @@ def download_lowres_video(url: str, output_dir: Path, cookies: str | None = None
 
 def download_cover_video(url: str, output_dir: Path, cookies: str | None = None) -> Path:
     """Download a video-only 1080p source for high-quality menu cover frames."""
+
+    if managed_source(url):
+        return _source_video(url, output_dir / "cover-video.mp4")
 
     def operation() -> Path:
         opts = _base_ydl_opts(cookies)

@@ -10,6 +10,8 @@ from pathlib import Path
 from typing import Any, Iterable
 from urllib.parse import parse_qs, urlparse
 
+from .video_sources import platform_identity
+
 from .data_paths import state_dir
 from .output_layout import iter_output_folders, load_dish_plan, source_output_folder
 from .storage import atomic_write_bytes, atomic_write_json
@@ -65,6 +67,9 @@ def _assert_no_running_batches(project_root: Path) -> None:
 
 
 def _source_identity(metadata: dict[str, Any], source_url: str) -> tuple[str | None, str | None, str]:
+    identity = platform_identity(metadata, source_url)
+    if identity:
+        return identity.replace(":", "-"), None, ""
     video_id = str(metadata.get("bvid") or metadata.get("id") or "").strip()
     if not video_id:
         match = re.search(r"/(BV[0-9A-Za-z]+)(?:[/?#]|$)", source_url, flags=re.IGNORECASE)

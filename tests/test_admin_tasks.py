@@ -48,6 +48,39 @@ def test_video_links_are_deduplicated_and_multi_part_identity_is_retained():
     ]) == ["https://www.bilibili.com/video/BV13p411d7oQ", "https://www.bilibili.com/video/BV13p411d7oQ?p=2", "https://b23.tv/AbCd1"]
 
 
+def test_upload_mp4_and_create_mixed_generation_queue(setup, monkeypatch):
+    import av
+    import io
+    from bili_recipe_notes import local_video, pipeline, video_ocr
+    from bili_recipe_notes.recipe_models import TranscriptSegment
+
+    buffer = io.BytesIO()
+    with av.open(buffer, "w", format="mp4") as container:
+        video = container.add_stream("mpeg4", rate=1)
+        video.width = video.height = 32
+        container.mux(video.encode(av.VideoFrame(32, 32, "yuv420p")))
+        container.mux(video.encode())
+    content = buffer.getvalue()
+    path = "/api/admin/v1/videos/import?name=egg.mp4"
+    assert setup.client.post(path, content=b"invalid").status_code == 400
+    upload = setup.client.post(path, content=content)
+    assert upload.status_code == 200, upload.text
+    url = upload.json()["url"]
+    assert setup.client.post(path, content=content).json()["url"] == url
+    assert local_video.stored_path(url).read_bytes() == content
+    response = setup.client.post("/api/admin/v1/tasks", json={"kind": "generation", "create_only": True,
+        "urls": [url, "BV13p411d7oQ", "复制打开抖音 https://www.douyin.com/video/123?test=tracking 分享"]})
+    state = load_batch_state(response.json()["id"], setup.project)
+    assert [item.url for item in state.items] == [url, "https://www.bilibili.com/video/BV13p411d7oQ", "https://www.douyin.com/video/123"]
+    assert not list((setup.project / "data/tmp/video-import").iterdir())
+    monkeypatch.setattr(video_ocr, "read_captions", lambda *args: [TranscriptSegment(start=0, end=1, text="鸡蛋下锅")])
+    result = pipeline.generate_recipe_note(pipeline.RecipeJobOptions(url, no_screenshot=True, llm_provider="none"))
+    assert json.loads((result.output_folder / "source.json").read_text())["transcript_source"] == "ocr"
+    assert local_video.stored_path(url).read_bytes() == content
+    monkeypatch.setattr(local_video, "MAX_BYTES", 5)
+    assert setup.client.post(path, content=content).status_code == 413
+
+
 @pytest.mark.parametrize("url", ["file:///etc/passwd", "https://example.com/video/BV13p411d7oQ", "https://www.bilibili.com.evil/video/BV13p411d7oQ", "https://space.bilibili.com/42", "https://user@www.bilibili.com/video/BV13p411d7oQ", "https://www.bilibili.com/video/BV13p411d7oQ?p=no"])
 def test_invalid_video_links_do_not_create_any_job(setup, url):
     response = setup.client.post("/api/admin/v1/tasks", json={"kind": "generation", "urls": [url], "create_only": True})
