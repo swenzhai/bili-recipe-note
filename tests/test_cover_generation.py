@@ -39,6 +39,26 @@ def test_generated_candidate_no_video_originals_unchanged_and_stale(tmp_path,mon
     assert service.load_frame_candidate(tmp_path,folder) is None
 
 
+def test_photo_prompt_prioritizes_composition_and_excludes_transcript_and_paths(tmp_path, monkeypatch):
+    folder = recipe(tmp_path, 'dish')
+    path = folder / 'recipe.json'
+    data = json.loads(path.read_text())
+    data['ingredients'][0]['evidence'] = '字幕原文' * 2000
+    data['seasonings'] = [{'name': '盐', 'note': '内部备注'}]
+    data['steps'] = [{'action': '准备食材', 'screenshot_path': 'images/private.jpg'}] * 20
+    data['steps'].append({'action': '炒熟盛盘', 'evidence': '字幕原文'})
+    path.write_text(json.dumps(data))
+    calls = fake_service(monkeypatch)
+    service.generate_frame_candidate(folder, out_dir=tmp_path, options={
+        'backend': 'flux', 'generation_prompt': 'Soft window light on a blue plate.',
+    })
+    prompt = calls[0][1]['prompts'][0]
+    assert 'blue plate' in prompt[:256] and 'no visible text' in prompt[:256]
+    assert all(value in prompt for value in ('炒鸡蛋', '鸡蛋', '盐', '炒熟盛盘'))
+    assert not any(value in prompt for value in ('字幕原文', '内部备注', 'private.jpg'))
+    assert len(prompt) < 1000
+
+
 def test_failed_response_never_publishes_candidate(tmp_path,monkeypatch):
     recipe(tmp_path,'dish'); folder=tmp_path/'dish'
     monkeypatch.setattr(gen,'request',lambda *a: b'{"status":"completed","job_id":"../escape","images":[{}]}')
