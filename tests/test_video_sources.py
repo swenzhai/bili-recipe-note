@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import struct
 from types import SimpleNamespace
 
 import pytest
@@ -66,6 +67,73 @@ def test_response_must_be_complete_and_bounded(monkeypatch):
     response.body = lambda: pytest.fail("must not buffer oversized response")
     with pytest.raises(ValueError, match="超过"):
         douyin._complete_media(response)
+
+
+def media_segment(start, content, total, track='picture'):
+    end = start + len(content) - 1
+    return SimpleNamespace(
+        url=f'https://v26-web.douyinvod.com/{track}', status=206, request=SimpleNamespace(resource_type='fetch'),
+        headers={'content-type': 'video/mp4', 'content-length': str(len(content)),
+                 'content-range': f'bytes {start}-{end}/{total}'}, body=lambda: content,
+    )
+
+
+@pytest.mark.parametrize('version', [0, 1])
+def test_complete_indexed_segments_exclude_only_unplayed_trailer(version):
+    body = bytes([version]) + bytes(11) + bytes(16 if version else 8) + struct.pack('>HH', 0, 2)
+    body += struct.pack('>IIIIII', 50, 100, 0, 40, 100, 0)
+    header = struct.pack('>I4s', 8, b'ftyp') + struct.pack('>I4s', len(body) + 8, b'sidx') + body
+    assert douyin._indexed_media_end(header, 1024) == len(header) + 90
+    assert douyin._indexed_media_end(header[:-1], 1024) == 1024
+    with pytest.raises(ValueError, match='索引'):
+        douyin._indexed_media_end(header, len(header) + 89)
+
+
+def test_reuse_saved_video_requires_matching_source_and_validation(tmp_path, monkeypatch):
+    (tmp_path / 'media').mkdir()
+    video = tmp_path / 'media/video.mp4'
+    video.write_bytes(b'video')
+    (tmp_path / 'source.json').write_text(json.dumps({'source_url': VIDEO, 'duration': 10}))
+    checked = []
+    monkeypatch.setattr(douyin, '_validate_media', lambda path, duration: checked.append((path, duration)))
+    assert douyin.saved_video(tmp_path, VIDEO + '1') is None
+    assert douyin.saved_video(tmp_path, VIDEO) == video
+    assert checked == [(video, 10)]
+
+
+def test_collect_only_complete_player_tracks(tmp_path):
+    responses = [media_segment(0, b'init', 8), media_segment(0, b'sound', 5, 'audio'), media_segment(4, b'data', 8)]
+    page = SimpleNamespace(url=VIDEO, wait_for_timeout=lambda delay: None)
+    player = SimpleNamespace(evaluate=lambda *args: True)
+    paths = douyin._collect_tracks(page, player, video_sources.douyin_source(VIDEO),
+                                   {'src': 'blob:https://www.douyin.com/abc', 'duration': 3}, responses, tmp_path)
+    assert [path.read_bytes() for path in paths] == [b'initdata', b'sound']
+    player.evaluate = lambda *args: False
+    with pytest.raises(ValueError, match='受限'):
+        douyin._check_player(page, player, video_sources.douyin_source(VIDEO), {'src': 'blob:test'})
+
+
+@pytest.mark.parametrize('start,total', [(0, 8), (3, 8), (5, 8), (4, 9), (4, 5)])
+def test_segment_rejects_overlap_gap_and_changed_lengths(tmp_path, start, total):
+    tracks = {}
+    douyin._append_segment(media_segment(0, b'init', 8), tracks, tmp_path)
+    with pytest.raises(ValueError):
+        douyin._append_segment(media_segment(start, b'abc', total), tracks, tmp_path)
+    assert (tmp_path / 'track-0.mp4').read_bytes() == b'init'
+
+
+def test_segment_limit_across_tracks_and_truncated_data(tmp_path, monkeypatch):
+    tracks = {}
+    monkeypatch.setattr(douyin, 'MAX_VIDEO_BYTES', 10)
+    douyin._append_segment(media_segment(0, b'init', 8), tracks, tmp_path)
+    audio = media_segment(0, b'abc', 3, 'audio')
+    audio.body = lambda: pytest.fail('oversized track')
+    with pytest.raises(ValueError, match='超过'):
+        douyin._append_segment(audio, tracks, tmp_path)
+    truncated = media_segment(4, b'data', 8)
+    truncated.body = lambda: b'cut'
+    with pytest.raises(ValueError, match='不完整'):
+        douyin._append_segment(truncated, tracks, tmp_path)
 
 
 def test_douyin_batch_reuses_one_video_and_skips_known_urls(tmp_path, monkeypatch):

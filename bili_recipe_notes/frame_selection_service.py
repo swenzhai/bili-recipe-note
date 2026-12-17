@@ -24,8 +24,9 @@ from fractions import Fraction
 from pathlib import Path
 from typing import Callable
 
-from . import frame_selection
+from . import douyin, frame_selection
 from .data_paths import state_dir
+from .output_layout import source_output_folder
 from .review_policy import fingerprint_review_content, read_review_inputs
 from .storage import atomic_write_bytes, atomic_write_json, file_lock
 
@@ -704,6 +705,8 @@ def generate_frame_candidate(folder: str | Path, *, out_dir: str | Path, options
             atomic_write_json(context_path, _dish_context(inputs), backup=False)
             command.extend(("--dish-context", str(context_path), "--review-uncertain"))
         video = None if pdf_source else _existing_video(folder)
+        if video is None and recipe.get('dish_id') and source_output_folder(folder) != folder:
+            video = douyin.saved_video(_inside(source_output_folder(folder), root), source_url)
         pdf_pages = []
         if video is None:
             if not source_url:

@@ -392,6 +392,34 @@ def test_scoped_extraction_rejects_foreign_or_missing_evidence_and_gaps(scoped_r
         scoped_extract(scoped_recipe_response)
 
 
+def test_douyin_evidence_uses_original_lines_and_absolute_times():
+    transcript = [TranscriptSegment(start=8.43, end=9.22, text='鸡蛋打散'),
+                  TranscriptSegment(start=9.45, end=10.15, text='加一点盐')]
+    answer = {'ingredients': [{'name': '鸡蛋', 'evidence_index': 0}],
+              'seasonings': [{'name': '盐', 'evidence_index': 1}],
+              'steps': [{'title': '打蛋', 'action': '鸡蛋打散加一点盐', 'start_index': 0, 'end_index': 1}]}
+    def extract(ranges):
+        return extract_recipe_with_llm(transcript, {'platform': 'douyin', 'source_url': 'test'},
+                                       target_dish_title='炒蛋', source_time_ranges=ranges,
+                                       completion=lambda prompt: json.dumps(answer))
+
+    scope = [{'start': 8.43, 'end': 10.15}]
+    recipe = extract(scope)
+    assert recipe.ingredients[0].source_time == 8.43
+    assert recipe.seasonings[0].evidence == '加一点盐'
+    assert recipe.steps[0].evidence == '鸡蛋打散加一点盐'
+    assert recipe.steps[0].end_time == 10.15
+    separated = [{'start': 8.43, 'end': 9.22}, {'start': 9.45, 'end': 10.15}]
+    prompt = build_recipe_extraction_prompt(transcript, {'platform': 'douyin', 'source_time_ranges': separated})
+    assert prompt.index('[0] 鸡蛋打散') < prompt.index('片段分界') < prompt.index('[1] 加一点盐')
+    with pytest.raises(ValueError, match='跨越'):
+        extract(separated)
+    for invalid in (-1, 2, True, '1', None):
+        answer['ingredients'][0]['evidence_index'] = invalid
+        with pytest.raises(ValueError, match='行号'):
+            extract(scope)
+
+
 def test_scoped_extraction_rejects_unfiltered_input_before_model_call():
     with pytest.raises(ValueError, match="输入字幕"):
         extract_recipe_with_llm(

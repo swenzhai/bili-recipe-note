@@ -130,7 +130,7 @@ def completed_recipe_folders(folder: str | Path) -> list[Path]:
     return [candidate for candidate in candidates if is_complete_output(candidate)]
 
 
-def scan_history(out_dir: str | Path) -> list[HistoryItem]:
+def scan_history(out_dir: str | Path, *, source_filter: str | None = None) -> list[HistoryItem]:
     """Read library metadata without repairing or rewriting any source report."""
     root = Path(out_dir)
     if not root.exists():
@@ -143,6 +143,11 @@ def scan_history(out_dir: str | Path) -> list[HistoryItem]:
         transcript_path = folder / "transcript.json"
         job_path = folder / "job.json"
         recipe = _read_json(recipe_path) if recipe_path.exists() else {}
+        job = _read_json(job_path) if job_path.exists() else {}
+        source = _read_json(folder / "source.json")
+        source_url = str(recipe.get("source_url") or job.get("source_url") or source.get("source_url") or "")
+        if source_filter is not None and source_url.strip() != source_filter:
+            continue
         ai_review = load_ai_review(folder) if recipe else None
         tags = list(dict.fromkeys(
             tag.strip()
@@ -159,8 +164,6 @@ def scan_history(out_dir: str | Path) -> list[HistoryItem]:
                 normalized_recipe = normalize_recipe_taxonomy(normalized_recipe)
             except Exception:
                 normalized_recipe = None
-        job = _read_json(job_path) if job_path.exists() else {}
-        source = _read_json(folder / "source.json")
         try:
             plan = load_dish_plan(folder)
         except (OSError, ValueError, UnicodeError):
@@ -181,7 +184,6 @@ def scan_history(out_dir: str | Path) -> list[HistoryItem]:
             continue
 
         title = str(recipe.get("title") or job.get("title") or source.get("video_title") or folder.name)
-        source_url = str(recipe.get("source_url") or job.get("source_url") or source.get("source_url") or "")
         status = str(job.get("status") or ("legacy" if note_path.exists() else "unknown"))
         if status == "done" and not is_complete_output(folder):
             status = "incomplete"
@@ -225,7 +227,7 @@ def find_history_by_url(out_dir: str | Path, url: str) -> HistoryItem | None:
     target = url.strip()
     if not target:
         return None
-    for item in scan_history(out_dir):
+    for item in scan_history(out_dir, source_filter=target):
         if (source_output_folder(item.output_folder) == item.output_folder and item.source_url.strip() == target
                 and item.status == "done" and is_complete_output(item.output_folder)):
             return item
@@ -237,7 +239,7 @@ def find_history_record_by_url(out_dir: str | Path, url: str) -> HistoryItem | N
     target = url.strip()
     if not target:
         return None
-    for item in scan_history(out_dir):
+    for item in scan_history(out_dir, source_filter=target):
         if source_output_folder(item.output_folder) == item.output_folder and item.source_url.strip() == target and (
             is_complete_output(item.output_folder) or is_raw_output(item.output_folder)
         ):

@@ -7,6 +7,17 @@ import pytest
 from bili_recipe_notes.history import scan_history
 
 
+def test_url_lookup_does_not_evaluate_other_recipes(tmp_path, monkeypatch):
+    from bili_recipe_notes import history
+
+    folder = tmp_path / 'other'
+    folder.mkdir()
+    (folder / 'recipe.json').write_text(json.dumps({'title': 'other', 'source_url': 'other'}))
+    monkeypatch.setattr(history, 'load_ai_review', lambda path: pytest.fail('unrelated review'))
+    assert history.find_history_by_url(tmp_path, 'new') is None
+    assert history.find_history_record_by_url(tmp_path, 'new') is None
+
+
 @pytest.mark.parametrize("quality", [None, b"{ broken report", b"\xff\xfeoriginal", b'{"score":"invalid"}'])
 def test_library_browsing_never_repairs_or_creates_reports(tmp_path, quality):
     folder = tmp_path / "eggs"

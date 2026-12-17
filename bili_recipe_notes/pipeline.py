@@ -67,6 +67,8 @@ def generate_recipe_from_raw(
             return local_video.stored_path(url)
         if prepared_video is not None and url == options.url:
             return prepared_video
+        if url == options.url and (saved := douyin.saved_video(media_dir.parent, url)):
+            return saved
         return download_lowres_video(url, media_dir, cookies=cookies)
 
     services = pipeline_generation.GenerationServices(

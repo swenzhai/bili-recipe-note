@@ -16,7 +16,7 @@ from .recipe_parsing import (
     JSON_FENCE_RE, _parse_llm_json, _normalize_confidence, _normalize_timestamp,
     _normalize_optional_text, _source_dish_metadata, _validated_source_ranges, _inside_one_range,
     _validate_scoped_transcript, _validate_scoped_payload, _validate_scoped_raw_times,
-    _normalize_recipe_payload,
+    _normalize_recipe_payload, _resolve_segment_indices,
 )
 from .recipe_prompt import build_recipe_extraction_prompt
 
@@ -392,6 +392,8 @@ def extract_recipe_with_llm(
             raise RuntimeError(detail or f"{provider} returned no structured recipe")
         parsed = _parse_llm_json(raw)
         if scope is not None:
+            if metadata.get('platform') == 'douyin':
+                _resolve_segment_indices(parsed, chunk)
             _validate_scoped_raw_times(parsed)
             _validate_scoped_payload(_normalize_recipe_payload(parsed, metadata), chunk, scope)
         payloads.append(parsed)

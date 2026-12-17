@@ -129,6 +129,30 @@ def _validate_scoped_payload(payload: dict, transcript: list[TranscriptSegment],
             raise ValueError("步骤缺少所属菜品字幕范围内的时间与原文证据，或跨越其他菜品片段")
 
 
+def _resolve_segment_indices(payload: dict, transcript: list[TranscriptSegment]) -> None:
+    def index_of(item, field):
+        value = item.get(field)
+        if type(value) is not int or not 0 <= value < len(transcript):
+            raise ValueError(f"菜品证据行号无效：{field}")
+        return value
+
+    for key in ('ingredients', 'seasonings', 'steps'):
+        items = payload.get(key, [])
+        if not isinstance(items, list) or not all(isinstance(item, dict) for item in items):
+            raise ValueError('按菜抽取的结构化内容格式无效')
+        for item in items:
+            if key == 'steps':
+                start = index_of(item, 'start_index')
+                end = index_of(item, 'end_index')
+                if end < start:
+                    raise ValueError('步骤引用的字幕行号顺序错误')
+                item.update(start_time=transcript[start].start, end_time=transcript[end].end,
+                            evidence=''.join(segment.text for segment in transcript[start:end + 1]))
+            else:
+                segment = transcript[index_of(item, 'evidence_index')]
+                item.update(source_time=segment.start, evidence=segment.text)
+
+
 def _validate_scoped_raw_times(payload: dict) -> None:
     # The legacy normalizer tolerates missing/reversed times. An isolated dish
     # must not turn those guesses into apparently verified source boundaries.

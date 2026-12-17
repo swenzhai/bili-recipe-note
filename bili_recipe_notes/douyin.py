@@ -2,14 +2,19 @@ from __future__ import annotations
 
 import math
 import os
+import re
+import struct
+import subprocess
 import sys
 import tempfile
+import time
 from contextlib import contextmanager
 from pathlib import Path
 from urllib.parse import urlsplit
 
 from .automation import resource_slot
 from .data_paths import data_root
+from .storage import read_json
 from .video_sources import douyin_source, resolve_video_url
 
 MAX_VIDEO_BYTES = 96 * 1024 * 1024
@@ -56,11 +61,129 @@ def _validate_media(path: Path, expected_duration: float) -> None:
             raise ValueError("抖音视频无法解码")
 
 
-def _read_player(page, source):
+def saved_video(folder: Path, url: str) -> Path | None:
+    video = folder / 'media' / 'video.mp4'
+    source_path = folder / 'source.json'
+    if (not douyin_source(url) or video.is_symlink() or video.parent.is_symlink() or not video.is_file()
+            or source_path.is_symlink() or not source_path.is_file()):
+        return None
+    source = read_json(source_path, expected_type=dict)
+    if source.get('source_url') != url or not source.get('duration'):
+        return None
+    _validate_media(video, float(source['duration']))
+    return video
+
+
+def _indexed_media_end(header: bytes, total: int) -> int:
+    position = 0
+    while position + 8 <= len(header):
+        length, kind = struct.unpack_from('>I4s', header, position)
+        if length < 8 or position + length > len(header):
+            break
+        position += length
+        if kind != b'sidx':
+            continue
+        index = header[position - length + 8:position]
+        if len(index) < 24 or index[0] not in (0, 1):
+            break
+        entries = 24 if index[0] == 0 else 32
+        if len(index) < entries:
+            break
+        count = int.from_bytes(index[entries - 2:entries], 'big')
+        if not count or entries + count * 12 != len(index):
+            break
+        offset = int.from_bytes(index[16:20] if index[0] == 0 else index[20:28], 'big')
+        sizes = [entry[0] for entry in struct.iter_unpack('>III', index[entries:])]
+        end = position + offset + sum(sizes)
+        if min(sizes) > 0 and max(sizes) < 2**31 and end <= total:
+            return end
+        raise ValueError('抖音分段索引与媒体大小不一致')
+    return total
+
+
+def _append_segment(response, tracks, directory):
+    parsed = urlsplit(response.url)
+    if (parsed.scheme != 'https' or not re.fullmatch(r'[a-z0-9-]+\.douyinvod\.com', parsed.netloc)
+            or response.status != 206 or response.request.resource_type != 'fetch'
+            or response.headers.get('content-type', '').split(';')[0] not in {'video/mp4', 'audio/mp4'}):
+        return
+    match = re.fullmatch(r'bytes (\d+)-(\d+)/(\d+)', response.headers.get('content-range', ''))
+    if not match:
+        raise ValueError('抖音媒体分段缺少有效范围')
+    start, end, total = map(int, match.groups())
+    if not start <= end < total or response.headers.get('content-length') != str(end - start + 1):
+        raise ValueError('抖音媒体分段长度异常')
+    if response.url not in tracks:
+        if len(tracks) >= 2:
+            raise ValueError('无法唯一确认当前抖音视频的音视频轨道')
+        if sum(size for _, size, _ in tracks.values()) + total > MAX_VIDEO_BYTES:
+            raise ValueError('抖音单条视频超过 96 MiB 限制')
+        tracks[response.url] = (directory / f'track-{len(tracks)}.mp4', total, total)
+    path, size, _ = tracks[response.url]
+    if total != size or start != (path.stat().st_size if path.exists() else 0):
+        raise ValueError('抖音媒体分段不连续或总长度不一致')
+    content = response.body()
+    if len(content) != end - start + 1:
+        raise ValueError('抖音媒体分段接收不完整')
+    if not start:
+        tracks[response.url] = (path, size, _indexed_media_end(content, total))
+    with path.open('ab') as stream:
+        stream.write(content)
+
+
+def _check_player(page, player, source, media):
+    if douyin_source(page.url) != source or not player.evaluate('''(video, src) => video.isConnected &&
+        video.currentSrc === src && !video.mediaKeys && !video.controlsList.contains('nodownload')''', media['src']):
+        raise ValueError('抖音页面切换了视频或播放受限，已停止采集')
+
+
+def _collect_tracks(page, player, source, media, responses, directory):
+    tracks = {}
+    page.wait_for_timeout(1500)
+    player.evaluate('video => {video.playbackRate = 2}')
+    deadline = time.monotonic() + min(media['duration'], 600) + 45
+    while time.monotonic() < deadline:
+        _check_player(page, player, source, media)
+        while responses:
+            _append_segment(responses.pop(0), tracks, directory)
+        if len(tracks) == 2 and all(path.stat().st_size in (size, end) for path, size, end in tracks.values()):
+            return [path for path, _, _ in tracks.values()]
+        page.wait_for_timeout(500)
+    raise ValueError('抖音未能完整播放两条媒体轨道')
+
+
+def _merge_tracks(paths, media, destination):
+    import av
+
+    tracks = {}
+    for path in paths:
+        with av.open(str(path), format='mp4') as container:
+            if (len(container.streams) != 1 or not container.duration
+                    or abs(container.duration / av.time_base - media['duration']) > 0.5):
+                raise ValueError('抖音媒体轨道数量或时长与播放器不符')
+            stream = container.streams[0]
+            if stream.type == 'video' and (stream.width, stream.height) != (media['width'], media['height']):
+                raise ValueError('抖音视频分辨率与播放器不符')
+            if next(container.decode(stream), None) is None:
+                raise ValueError('抖音媒体轨道无法解码')
+            tracks[stream.type] = path
+    if tracks.keys() != {'video', 'audio'}:
+        raise ValueError('抖音媒体缺少画面或音频')
+    command = ['ffmpeg', '-nostdin', '-v', 'error']
+    for kind in ('video', 'audio'):
+        command.extend(['-protocol_whitelist', 'file', '-f', 'mov', '-i', str(tracks[kind])])
+    command.extend(['-map', '0:v:0', '-map', '1:a:0', '-c', 'copy', str(destination)])
+    if subprocess.run(command, capture_output=True, timeout=60).returncode:
+        raise ValueError('抖音音视频轨道合并失败')
+    if destination.stat().st_size > MAX_VIDEO_BYTES:
+        raise ValueError('抖音单条视频超过 96 MiB 限制')
+
+
+def _read_player(page, source, destination):
     responses = []
 
     def on_response(response):
-        if response.request.resource_type == "media" and response.ok:
+        if response.request.resource_type in {"media", "fetch"} and response.ok:
             responses.append(response)
 
     page.on("response", on_response)
@@ -71,19 +194,26 @@ def _read_player(page, source):
     media = player.evaluate("""video => {
         const track = Array.from(video.textTracks).find(track =>
             ['subtitles', 'captions'].includes(track.kind) && track.cues?.length);
-        return {src: video.currentSrc, duration: video.duration,
+        return {src: video.currentSrc, duration: video.duration, width: video.videoWidth, height: video.videoHeight,
             restricted: !!video.mediaKeys || video.controlsList.contains('nodownload'),
             cues: Array.from(track?.cues || [], cue => ({start: cue.startTime, end: cue.endTime, text: cue.text}))};
     }""")
-    if media["restricted"] or urlsplit(media["src"]).scheme != "https":
+    segmented = media['src'].startswith('blob:https://www.douyin.com/')
+    if media["restricted"] or (not segmented and urlsplit(media["src"]).scheme != "https"):
         raise ValueError("该视频受限或没有公开的完整视频文件")
-    page.wait_for_function("""video => video.buffered.length &&
-        video.buffered.end(video.buffered.length - 1) >= video.duration - 0.1""", arg=player, timeout=60000)
-    if douyin_source(page.url) != source or player.evaluate("video => video.currentSrc") != media["src"]:
-        raise ValueError("抖音页面切换了视频，已停止采集")
-    response = next((item for item in responses if item.url == media["src"]), None)
-    if response is None:
-        raise ValueError("未获取到当前抖音视频的公开播放内容")
+    if douyin_source(page.url) != source:
+        raise ValueError('抖音页面切换了视频，已停止采集')
+    if segmented:
+        paths = _collect_tracks(page, player, source, media, responses, destination.parent)
+        _merge_tracks(paths, media, destination)
+    else:
+        page.wait_for_function("""video => video.buffered.length &&
+            video.buffered.end(video.buffered.length - 1) >= video.duration - 0.1""", arg=player, timeout=60000)
+        response = next((item for item in responses if item.url == media["src"] and item.request.resource_type == 'media'), None)
+        if response is None:
+            raise ValueError("未获取到当前抖音视频的公开播放内容")
+        destination.write_bytes(_complete_media(response))
+    _check_player(page, player, source, media)
     author = page.evaluate("""() => {
         const link = Array.from(document.querySelectorAll('[data-e2e="video-author-info"] a, [data-e2e="user-info"] a'))
             .find(link => link.pathname?.startsWith('/user/') && link.pathname !== '/user/self' && link.innerText.trim());
@@ -95,7 +225,7 @@ def _read_player(page, source):
         "uploader": (author.get("name") or "").removeprefix("@")[:100] or None,
         "uploader_id": author.get("id"), "captions": media["cues"],
     }
-    return info, _complete_media(response)
+    return info
 
 
 def download(url: str, destination: Path) -> dict:
@@ -107,7 +237,9 @@ def download(url: str, destination: Path) -> dict:
     except ImportError:
         raise RuntimeError(INSTALL_HELP) from None
 
-    with resource_slot("download"), sync_playwright() as playwright:
+    destination.parent.mkdir(parents=True, exist_ok=True)
+    with resource_slot("download"), sync_playwright() as playwright, tempfile.TemporaryDirectory(dir=destination.parent) as staging:
+        video = Path(staging) / "video.mp4"
         try:
             bundled = Path(sys.executable).parent / "chromium"
             executable = os.environ.get("BILI_RECIPE_CHROMIUM") or (str(bundled) if bundled.is_file() else None)
@@ -116,7 +248,7 @@ def download(url: str, destination: Path) -> dict:
             raise RuntimeError(f"无法启动 Chromium。{INSTALL_HELP}") from None
         try:
             page = browser.new_page(locale="zh-CN", accept_downloads=False)
-            info, content = _read_player(page, source)
+            info = _read_player(page, source, video)
         except TimeoutError:
             raise RuntimeError("抖音播放超时，请确认视频可免登录完整播放，稍后重试") from None
         except Error:
@@ -124,10 +256,6 @@ def download(url: str, destination: Path) -> dict:
         finally:
             browser.close()
 
-    destination.parent.mkdir(parents=True, exist_ok=True)
-    with tempfile.TemporaryDirectory(dir=destination.parent) as staging:
-        video = Path(staging) / "video.mp4"
-        video.write_bytes(content)
         _validate_media(video, info["duration"])
         video.replace(destination)
     return info
