@@ -324,11 +324,13 @@ class MobileSyncStore(RecipeIndex, MealOperations, PracticeOperations):
                 connection.execute("UPDATE meal_dish_states SET cook_completed=completed")
             if "served" not in dish_state_columns:
                 connection.execute("ALTER TABLE meal_dish_states ADD COLUMN served INTEGER NOT NULL DEFAULT 0")
-            connection.execute(f"PRAGMA user_version = {DATABASE_SCHEMA_VERSION}")
             connection.execute("INSERT OR IGNORE INTO meta(key, value) VALUES ('revision', '0')")
             connection.execute("INSERT OR IGNORE INTO meta(key, value) VALUES ('server_id', ?)", (str(uuid.uuid4()),))
             connection.execute("INSERT OR IGNORE INTO meta(key, value) VALUES ('self_join_enabled', '1')")
             self._install_recipe_log_compaction(connection)
+            if version < 8:
+                self._deduplicate_recipe_changes(connection)
+            connection.execute(f"PRAGMA user_version = {DATABASE_SCHEMA_VERSION}")
             if not connection.execute("SELECT 1 FROM meta WHERE key='canonical_sources_v1'").fetchone():
                 rows = connection.execute('SELECT source_key,source_url,updated_at FROM video_sources ORDER BY updated_at').fetchall()
                 for row in rows:
@@ -357,6 +359,32 @@ class MobileSyncStore(RecipeIndex, MealOperations, PracticeOperations):
                 SELECT MAX(revision) FROM change_log WHERE entity_type='recipe' GROUP BY entity_id
             )
         """)
+
+    @staticmethod
+    def _deduplicate_recipe_changes(connection: sqlite3.Connection) -> None:
+        revisions = []
+        for row in connection.execute("""
+            SELECT change.revision, change.payload_json, recipe.payload_json AS recipe_json, recipe.recommended
+            FROM change_log AS change JOIN recipes AS recipe
+              ON recipe.id=change.entity_id AND recipe.revision=change.revision
+            WHERE change.entity_type='recipe' AND change.action='upsert'
+              AND recipe.published=1 AND recipe.deleted_at IS NULL
+        """):
+            payload = json.loads(row["recipe_json"])
+            payload.update(published=True, recommended=bool(row["recommended"]))
+            if _canonical_json(payload) == row["payload_json"]:
+                revisions.append((row["revision"],))
+        connection.executemany("UPDATE change_log SET payload_json='null' WHERE revision=?", revisions)
+
+    @staticmethod
+    def _change_payload(row: sqlite3.Row) -> dict[str, Any]:
+        if row["payload_json"] != "null":
+            return json.loads(row["payload_json"])
+        if row["recipe_json"] is None:
+            raise MobileSyncError(f"Missing recipe for change revision {row['revision']}")
+        payload = json.loads(row["recipe_json"])
+        payload.update(published=True, recommended=bool(row["recommended"]))
+        return payload
 
     def _migrate_legacy_meal_plans(self) -> None:
         path = state_dir(self.project_root) / "meal-plans.json"
@@ -413,9 +441,10 @@ class MobileSyncStore(RecipeIndex, MealOperations, PracticeOperations):
         revision = int(connection.execute("SELECT value FROM meta WHERE key='revision'").fetchone()[0]) + 1
         now = utc_now()
         connection.execute("UPDATE meta SET value=? WHERE key='revision'", (str(revision),))
+        reference = entity_type == "recipe" and action == "upsert" and payload.get("published") is True
         connection.execute(
             "INSERT INTO change_log VALUES (?, ?, ?, ?, ?, ?)",
-            (revision, entity_type, entity_id, action, _canonical_json(payload), now),
+            (revision, entity_type, entity_id, action, "null" if reference else _canonical_json(payload), now),
         )
         return revision
 
@@ -753,15 +782,19 @@ class MobileSyncStore(RecipeIndex, MealOperations, PracticeOperations):
             else:
                 placeholders = ",".join("?" for _ in requested)
                 rows = connection.execute(
-                    f"SELECT * FROM change_log WHERE revision>? AND entity_type IN ({placeholders}) "
-                    "ORDER BY revision LIMIT ?",
+                    "SELECT change.*,recipe.payload_json AS recipe_json,recipe.recommended "
+                    "FROM change_log AS change LEFT JOIN recipes AS recipe ON change.payload_json='null' "
+                    "AND change.entity_type='recipe' AND change.action='upsert' AND recipe.id=change.entity_id "
+                    "AND recipe.revision=change.revision AND recipe.published=1 AND recipe.deleted_at IS NULL "
+                    f"WHERE change.revision>? AND change.entity_type IN ({placeholders}) "
+                    "ORDER BY change.revision LIMIT ?",
                     (cursor, *sorted(requested), MAX_SYNC_CHANGES + 1),
                 ).fetchall() if requested else []
                 visible = [
                     {
                         "revision": int(row["revision"]), "entity_type": str(row["entity_type"]),
                         "entity_id": str(row["entity_id"]), "action": str(row["action"]),
-                        "payload": json.loads(str(row["payload_json"])),
+                        "payload": self._change_payload(row),
                     }
                     for row in rows[:MAX_SYNC_CHANGES]
                 ]

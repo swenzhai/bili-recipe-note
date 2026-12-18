@@ -845,6 +845,49 @@ def test_recipe_publication_persists_and_syncs_without_losing_details(tmp_path: 
     assert accepted["operation_results"][0]["status"] == "accepted"
 
 
+def test_v8_references_only_identical_published_changes_and_preserves_offline_sync(tmp_path: Path) -> None:
+    from bili_recipe_notes.database_backup import verify_database
+    from bili_recipe_notes.sync_common import _canonical_json
+
+    folders = [_recipe(tmp_path, f"菜谱{index}", cid=str(index)) for index in range(4)]
+    store = MobileSyncStore(tmp_path)
+    store.index_recipes()
+    device, _ = _paired(store)
+    ids = [json.loads((folder / "sync-meta.json").read_text())["recipe_id"] for folder in folders]
+    store.set_recipe_recommendations({ids[0]: True})
+    store.set_recipe_publications({ids[1]: False})
+    folders[2].rename(tmp_path / "removed")
+    store.index_recipes()
+    before = store.sync(device, 0, [])
+    with sqlite3.connect(store.database_path) as connection:
+        for change in before["changes"]:
+            if change["entity_id"] == ids[3]:
+                change["payload"]["title"] = "不同版本的旧记录"
+            connection.execute("UPDATE change_log SET payload_json=? WHERE revision=?",
+                               (_canonical_json(change["payload"]), change["revision"]))
+        connection.execute("PRAGMA user_version=7")
+
+    upgraded = MobileSyncStore(tmp_path)
+    assert list(store.database_path.parent.glob("mobile-sync.before-v7-to-v8-*.bak"))
+    assert upgraded.sync(device, 0, [])["changes"] == before["changes"]
+    with upgraded._connect() as connection:
+        verify_database(connection)
+        assert [row[0] for row in connection.execute("SELECT entity_id FROM change_log WHERE payload_json='null'")] == [ids[0]]
+    cursor = before["next_cursor"]
+    upgraded.set_recipe_recommendations({ids[0]: False})
+    upgraded.set_recipe_recommendations({ids[0]: True})
+    latest = upgraded.sync(device, cursor, [], ["recipe"])["changes"]
+    assert len(latest) == 1 and latest[0]["payload"]["recommended"] is True
+    assert latest[0]["payload"]["title"] == "菜谱0"
+    folders[0].rename(tmp_path / "gone")
+    upgraded.index_recipes()
+    assert upgraded.sync(device, cursor, [], ["recipe"])["changes"][0]["action"] == "delete"
+    with upgraded._connect() as connection:
+        connection.execute("UPDATE change_log SET payload_json='null' WHERE action='delete'")
+        with pytest.raises(ValueError, match="无效的菜谱引用"):
+            verify_database(connection)
+
+
 def test_database_v2_migration_defaults_existing_recipes_to_published(tmp_path: Path) -> None:
     database = tmp_path / "data" / "state" / "mobile-sync.sqlite3"
     database.parent.mkdir(parents=True)
@@ -863,11 +906,11 @@ def test_database_v2_migration_defaults_existing_recipes_to_published(tmp_path: 
 
     assert migrated.list_indexed_recipes()[0]["published"] is True
     with sqlite3.connect(database) as connection:
-        assert connection.execute("PRAGMA user_version").fetchone()[0] == 7
+        assert connection.execute("PRAGMA user_version").fetchone()[0] == 8
         columns = {row[1] for row in connection.execute("PRAGMA table_info(recipes)")}
         assert {"published", "recommended"} <= columns
         assert connection.execute("SELECT recommended FROM recipes").fetchone()[0] == 0
-    assert list(database.parent.glob("mobile-sync.before-v2-to-v7-*.bak"))
+    assert list(database.parent.glob("mobile-sync.before-v2-to-v8-*.bak"))
 
 
 def test_recipe_recommendation_auto_publishes_and_unpublish_clears_it(tmp_path: Path) -> None:
@@ -1148,13 +1191,13 @@ def test_database_v3_migration_adds_meal_stages(tmp_path: Path) -> None:
         connection.row_factory = sqlite3.Row
         order = connection.execute("SELECT * FROM meal_orders").fetchone()
         state = connection.execute("SELECT * FROM meal_dish_states").fetchone()
-        assert connection.execute("PRAGMA user_version").fetchone()[0] == 7
+        assert connection.execute("PRAGMA user_version").fetchone()[0] == 8
         assert order["phase"] == "ordering"
         assert order["chef_device_id"] is None
         assert state["prep_completed"] == 0
         assert state["cook_completed"] == 1
         assert state["served"] == 0
-    assert list(database.parent.glob("mobile-sync.before-v3-to-v7-*.bak"))
+    assert list(database.parent.glob("mobile-sync.before-v3-to-v8-*.bak"))
 
 
 def test_legacy_capabilities_hide_shared_meal_changes(tmp_path: Path) -> None:

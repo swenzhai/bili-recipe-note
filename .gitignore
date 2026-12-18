@@ -27,6 +27,8 @@ obsidian-vault/
 
 # Track only the canonical video list and manifest for each creator.
 /data/**
+/.data.restore-*/
+/.data.before-restore-*/
 !/data/creators/
 !/data/creators/[0-9]*-*/
 !/data/creators/[0-9]*-*/video_links.txt

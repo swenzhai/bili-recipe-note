@@ -10,14 +10,16 @@ import sqlite3
 import stat
 import tempfile
 import zipfile
+from contextlib import closing, nullcontext
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from io import StringIO
 from pathlib import Path, PurePosixPath
-from typing import Any
+from typing import Any, BinaryIO, Iterator
 from urllib.parse import quote
 
 from .data_paths import creators_dir, data_root, exports_dir, relocate_value, state_dir
+from .database_backup import verify_database
 from .storage import atomic_write_text, backup_path, read_json
 
 
@@ -25,8 +27,9 @@ DEPLOYMENT_FORMAT = "bili-recipe-notes-deployment"
 DEPLOYMENT_VERSION = 3
 DEPLOYMENT_ROOT = "bili-recipe-notes"
 DATA_ROOT = "data"
-MAX_DEPLOYMENT_FILES = 100_000
+MAX_DEPLOYMENT_FILES = 200_000
 MAX_DEPLOYMENT_TOTAL_SIZE = 20 * 1024**3
+MAX_MANIFEST_SIZE = 128 * 1024**2
 
 APP_ROOT_FILES = {
     ".gitignore",
@@ -142,7 +145,9 @@ def _output_files(output_root: Path) -> list[tuple[Path, PurePosixPath]]:
         if not _safe_file(path):
             continue
         relative = path.relative_to(output_root)
-        if relative.parts[:2] == ('.frame-selection', 'tmp'):
+        if relative.parts[:2] == (".frame-selection", "tmp"):
+            continue
+        if relative.parts[:2] == (".frame-selection", "runs") and path.suffix.lower() in {".log", ".json"}:
             continue
         if relative.parts and relative.parts[0] in EXCLUDED_OUTPUT_DIRECTORIES:
             continue
@@ -216,7 +221,7 @@ def _portable_config(path: Path, output_root: Path, project_root: Path) -> bytes
     return _json_bytes(value)
 
 
-def _portable_output_bytes(path: Path, relative: PurePosixPath, output_root: Path, project_root: Path) -> bytes:
+def _portable_output(path: Path, relative: PurePosixPath, output_root: Path, project_root: Path) -> bytes | Path:
     if path.name == "job.json":
         value = _portable_value(_read_object(path), output_root, project_root)
         folder = PurePosixPath(DATA_ROOT) / relative.parent
@@ -241,17 +246,18 @@ def _portable_output_bytes(path: Path, relative: PurePosixPath, output_root: Pat
         return ("\ufeff" + buffer.getvalue()).encode("utf-8")
     if relative.parts[:2] == ("recipes", ".ai-review") and path.suffix == ".json":
         return _json_bytes(_portable_value(_read_object(path), output_root, project_root))
-    return path.read_bytes()
+    return path
 
 
-def _sqlite_snapshot(path: Path, output_root: Path, project_root: Path) -> bytes:
+def _sqlite_snapshot(path: Path, output_root: Path, project_root: Path, *, private: bool) -> bytes:
     # SQLite backup includes committed WAL pages without copying live sidecars.
     with tempfile.TemporaryDirectory(prefix="bili-recipe-snapshot-") as temporary:
         snapshot_path = Path(temporary) / path.name
         uri = "file:" + quote(str(path.resolve()), safe="/") + "?mode=ro"
-        with sqlite3.connect(uri, uri=True, timeout=15) as source:
-            with sqlite3.connect(snapshot_path) as snapshot:
+        with closing(sqlite3.connect(uri, uri=True, timeout=15)) as source:
+            with closing(sqlite3.connect(snapshot_path)) as snapshot:
                 source.backup(snapshot)
+                snapshot.execute("PRAGMA journal_mode=DELETE")
                 tables = {row[0] for row in snapshot.execute("SELECT name FROM sqlite_master WHERE type='table'")}
                 for table in ("recipes", "admin_recipe_cards"):
                     if path.name != "mobile-sync.sqlite3" or table not in tables:
@@ -271,24 +277,31 @@ def _sqlite_snapshot(path: Path, output_root: Path, project_root: Path) -> bytes
                             mapped = _portable_recipe_path(asset, output_root, project_root)
                         snapshot.execute("UPDATE assets SET path=? WHERE sha256=?", (mapped, digest))
                 snapshot.commit()
-                snapshot.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+                if path.name == "mobile-sync.sqlite3":
+                    snapshot.execute("VACUUM")
+                    if private:
+                        verify_database(snapshot)
         return snapshot_path.read_bytes()
 
 
-def _state_files(project_root: Path, output_root: Path) -> list[tuple[str, bytes]]:
+def _state_paths(project_root: Path, *, private: bool) -> list[tuple[Path, Path]]:
     config_root = state_dir(project_root)
-    if not config_root.is_dir():
+    if not private and not config_root.is_dir():
         config_root = project_root / ".bili-recipe-notes"
-    files: list[tuple[str, bytes]] = []
+    files = []
     for path in sorted(config_root.rglob("*")):
         relative = path.relative_to(config_root)
-        if relative.parts[0] in {'database-backups', 'resource-locks'} or path.name.startswith(('automation.json', 'maintenance.json', 'household.json')):
+        if relative.parts[0] in {'database-backups', 'resource-locks'}:
+            continue
+        if path.name.startswith(('automation.json', 'maintenance.json', 'cover-generation.json')):
+            continue
+        if path.name.startswith('household.json') and not private:
             continue
         # Access is initialized separately on the destination. Exporting live
         # sessions or the first-owner setup token would clone server access.
         if path.name.startswith(("access-control.json", "admin-setup-token")):
             continue
-        if "cookies" in relative.parts or path.name.endswith(("-wal", "-shm")):
+        if "cookies" in relative.parts or path.name.endswith(("-wal", "-shm", "-journal", ".run-lock")):
             continue
         # Keep recoverable JSON backups; transient locks and exports are omitted.
         is_backup = (
@@ -298,17 +311,23 @@ def _state_files(project_root: Path, output_root: Path) -> list[tuple[str, bytes
         )
         if not _safe_file(path) and not is_backup:
             continue
+        files.append((path, relative))
+    return files
+
+
+def _state_files(project_root: Path, output_root: Path, *, private: bool = False,
+                 paths: list[tuple[Path, Path]] | None = None) -> Iterator[tuple[str, bytes | Path]]:
+    for path, relative in paths if paths is not None else _state_paths(project_root, private=private):
         name = (PurePosixPath("state") / relative.as_posix()).as_posix()
         if path.name in {"config.json", "config.json.bak"}:
             data = _portable_config(path, output_root, project_root)
         elif relative.parts[0] == "batches" and path.name.endswith((".json", ".json.bak")):
             data = _portable_batch(path, output_root, project_root)
         elif path.suffix.lower() in {".sqlite", ".sqlite3", ".db"}:
-            data = _sqlite_snapshot(path, output_root, project_root)
+            data = _sqlite_snapshot(path, output_root, project_root, private=private and len(relative.parts) == 1)
         else:
-            data = path.read_bytes()
-        files.append((name, data))
-    return files
+            data = path if path.stat().st_size > 1024 * 1024 else path.read_bytes()
+        yield name, data
 
 
 def _support_files(project_root: Path) -> list[tuple[Path, PurePosixPath]]:
@@ -353,7 +372,7 @@ def _archive_info(name: str, executable: bool = False) -> zipfile.ZipInfo:
 def _write_member(
     archive: zipfile.ZipFile,
     relative: PurePosixPath,
-    data: bytes,
+    data: bytes | Path,
     records: list[dict[str, Any]],
     *,
     kind: str,
@@ -364,13 +383,19 @@ def _write_member(
     info = _archive_info(name, executable=executable)
     if stored:
         info.compress_type = zipfile.ZIP_STORED
-    archive.writestr(info, data)
+    if isinstance(data, Path):
+        info.file_size = data.stat().st_size
+        with data.open("rb") as stream, archive.open(info, "w") as output:
+            digest = stream_sha256(stream, output)
+    else:
+        archive.writestr(info, data)
+        digest = hashlib.sha256(data).hexdigest()
     records.append(
         {
             "path": relative.as_posix(),
             "kind": kind,
-            "size": len(data),
-            "sha256": hashlib.sha256(data).hexdigest(),
+            "size": info.file_size,
+            "sha256": digest,
         }
     )
 
@@ -380,6 +405,7 @@ def export_deployment_bundle(
     destination: str | Path | None = None,
     *,
     project_root: str | Path | None = None,
+    private: bool = False,
 ) -> DeploymentBundleResult:
     root = Path(project_root or Path.cwd()).expanduser().resolve()
     output_path = Path(out_dir).expanduser()
@@ -400,7 +426,13 @@ def export_deployment_bundle(
             continue
         output_files.append((path, relative))
         seen[relative] = path
-    state_files = _state_files(root, output_root)
+    state_files = _state_paths(root, private=private)
+    if private and not any(relative == Path("mobile-sync.sqlite3") for _, relative in state_files):
+        raise ValueError("备份清单缺少同步数据库")
+    _check_limits(
+        len(output_files) + len(state_files) + 2,
+        sum(path.stat().st_size for files in (output_files, state_files) for path, _ in files),
+    )
     records: list[dict[str, Any]] = []
     descriptor, temporary_name = tempfile.mkstemp(prefix=f".{target.name}.", suffix=".tmp", dir=target.parent)
     os.close(descriptor)
@@ -411,12 +443,12 @@ def export_deployment_bundle(
                 _write_member(
                     archive,
                     PurePosixPath(DATA_ROOT) / relative,
-                    _portable_output_bytes(path, relative, output_root, root),
+                    _portable_output(path, relative, output_root, root),
                     records,
                     kind="output",
                     stored=path.suffix.lower() in {".jpg", ".jpeg", ".png", ".webp"},
                 )
-            for name, data in state_files:
+            for name, data in _state_files(root, output_root, private=private, paths=state_files):
                 _write_member(archive, PurePosixPath(DATA_ROOT) / PurePosixPath(name), data, records, kind="state")
             _write_member(
                 archive,
@@ -442,14 +474,15 @@ def export_deployment_bundle(
                 _archive_info(f"{DEPLOYMENT_ROOT}/deployment-manifest.json"),
                 _json_bytes(manifest),
             )
+        validate_deployment_bundle(temporary_path)
+        with temporary_path.open("rb") as stream:
+            archive_sha256 = stream_sha256(stream)
         if target.exists():
             shutil.copy2(target, backup_path(target))
         os.replace(temporary_path, target)
-    except Exception:
+    except BaseException:
         temporary_path.unlink(missing_ok=True)
         raise
-    validate_deployment_bundle(target)
-    archive_sha256 = hashlib.sha256(target.read_bytes()).hexdigest()
     checksum_path = target.with_suffix(f"{target.suffix}.sha256")
     atomic_write_text(
         checksum_path,
@@ -469,53 +502,78 @@ def export_deployment_bundle(
     )
 
 
+def stream_sha256(stream: BinaryIO, destination: BinaryIO | None = None) -> str:
+    digest = hashlib.sha256()
+    while chunk := stream.read(1024 * 1024):
+        digest.update(chunk)
+        if destination is not None:
+            destination.write(chunk)
+    return digest.hexdigest()
+
+
+def _check_limits(count: int, size: int) -> None:
+    if count > MAX_DEPLOYMENT_FILES:
+        raise ValueError(f"部署包文件数量超过安全上限（{count} / {MAX_DEPLOYMENT_FILES}）")
+    if size > MAX_DEPLOYMENT_TOTAL_SIZE:
+        raise ValueError(f"部署包解压后大小超过安全上限（{size} / {MAX_DEPLOYMENT_TOTAL_SIZE} 字节）")
+
+
 def _safe_member_name(info: zipfile.ZipInfo) -> str:
     path = PurePosixPath(info.filename)
-    if not info.filename or info.filename.startswith(("/", "\\")) or ".." in path.parts:
+    if (not path.parts or path.is_absolute() or ".." in path.parts or "\\" in info.filename
+            or ":" in info.filename or info.orig_filename != path.as_posix()):
         raise ValueError(f"部署包包含不安全路径：{info.filename!r}")
     mode = (info.external_attr >> 16) & 0xFFFF
-    if mode and stat.S_ISLNK(mode):
-        raise ValueError(f"部署包不允许符号链接：{info.filename!r}")
+    if stat.S_IFMT(mode) not in {0, stat.S_IFREG}:
+        raise ValueError(f"部署包不允许符号链接和特殊文件：{info.filename!r}")
     return path.as_posix()
 
 
-def validate_deployment_bundle(path: str | Path) -> dict[str, Any]:
-    source = Path(path).expanduser()
+def validate_deployment_bundle(path: str | Path | BinaryIO, *, extract_to: Path | None = None) -> dict[str, Any]:
+    source = Path(path).expanduser() if isinstance(path, (str, Path)) else path
     with zipfile.ZipFile(source) as archive:
         infos = archive.infolist()
-        if len(infos) > MAX_DEPLOYMENT_FILES:
-            raise ValueError("部署包文件数量超过安全上限")
+        _check_limits(len(infos), sum(info.file_size for info in infos))
         names = {_safe_member_name(info): info for info in infos}
+        if len(names) != len(infos):
+            raise ValueError("部署包包含重复文件名")
         manifest_name = f"{DEPLOYMENT_ROOT}/deployment-manifest.json"
         if manifest_name not in names:
             raise ValueError("部署包缺少 deployment-manifest.json")
+        if names[manifest_name].file_size > MAX_MANIFEST_SIZE:
+            raise ValueError("部署包清单过大")
         manifest = json.loads(archive.read(manifest_name))
-        if manifest.get("format") != DEPLOYMENT_FORMAT or manifest.get("version") not in {2, DEPLOYMENT_VERSION}:
+        if not isinstance(manifest, dict) or not isinstance(manifest.get("files"), list):
+            raise ValueError("部署包清单格式错误")
+        if manifest.get("format") != DEPLOYMENT_FORMAT or manifest.get("version") not in (2, DEPLOYMENT_VERSION):
             raise ValueError("不支持的部署包格式或版本")
         if manifest.get("data_only") is not True:
             raise ValueError("部署包不是数据迁移包")
         if manifest.get("data_root") != DATA_ROOT:
             raise ValueError("部署包缺少统一 data 数据根目录")
+        if extract_to is not None:
+            extract_to.mkdir(mode=0o700)
         expected_names = {manifest_name}
-        total_size = 0
-        for record in manifest.get("files", []):
+        for record in manifest["files"]:
+            if not isinstance(record, dict):
+                raise ValueError("部署包清单记录格式错误")
             relative = str(record.get("path") or "")
-            name = (PurePosixPath(DEPLOYMENT_ROOT) / PurePosixPath(relative)).as_posix()
+            name = f"{DEPLOYMENT_ROOT}/{relative}"
             if name in expected_names or name not in names:
                 raise ValueError(f"部署包清单不一致：{relative}")
             expected_names.add(name)
-            if record.get("kind") == "app":
+            if record.get("kind") == "app" or not (relative.startswith("data/") or relative == "DATA-MIGRATION.md"):
                 raise ValueError("数据迁移包不应包含应用文件")
-            data = archive.read(name)
-            total_size += len(data)
-            raw_size = record.get("size")
-            expected_size = int(raw_size) if raw_size is not None else -1
-            if len(data) != expected_size:
+            if names[name].file_size != record.get("size"):
                 raise ValueError(f"部署包文件大小校验失败：{relative}")
-            if hashlib.sha256(data).hexdigest() != str(record.get("sha256") or ""):
+            target = None
+            if extract_to is not None and relative.startswith("data/"):
+                target = extract_to / relative.removeprefix("data/")
+                target.parent.mkdir(parents=True, exist_ok=True)
+            with archive.open(name) as stream, (target.open("xb") if target else nullcontext()) as output:
+                digest = stream_sha256(stream, output)
+            if digest != record.get("sha256"):
                 raise ValueError(f"部署包文件哈希校验失败：{relative}")
         if set(names) != expected_names:
             raise ValueError("部署包包含未登记文件")
-        if total_size > MAX_DEPLOYMENT_TOTAL_SIZE:
-            raise ValueError("部署包解压后大小超过安全上限")
         return manifest

@@ -18,16 +18,25 @@ def _folder(project_root: Path) -> Path:
     return path
 
 
-def _verify(connection: sqlite3.Connection) -> None:
-    from .mobile_sync import DATABASE_SCHEMA_VERSION
+def verify_database(connection: sqlite3.Connection) -> None:
+    from .sync_common import DATABASE_SCHEMA_VERSION
 
-    if not 1 <= connection.execute('PRAGMA user_version').fetchone()[0] <= DATABASE_SCHEMA_VERSION:
+    version = connection.execute('PRAGMA user_version').fetchone()[0]
+    if not 1 <= version <= DATABASE_SCHEMA_VERSION:
         raise ValueError('不支持的数据库版本')
     tables = {row[0] for row in connection.execute("SELECT name FROM sqlite_master WHERE type='table'")}
     if not {'recipes', 'meta', 'change_log', 'devices', 'practice_logs'} <= tables:
         raise ValueError('备份缺少同步数据表')
-    if connection.execute('PRAGMA integrity_check').fetchall() != [('ok',)] or connection.execute('PRAGMA foreign_key_check').fetchone():
+    if connection.execute('PRAGMA integrity_check').fetchone()[0] != 'ok' or connection.execute('PRAGMA foreign_key_check').fetchone():
         raise ValueError('数据库完整性检查未通过')
+    if version >= 8 and connection.execute("""
+        SELECT 1 FROM change_log AS change WHERE change.payload_json='null' AND NOT EXISTS (
+            SELECT 1 FROM recipes AS recipe WHERE change.entity_type='recipe' AND change.action='upsert'
+            AND recipe.id=change.entity_id AND recipe.revision=change.revision
+            AND recipe.published=1 AND recipe.deleted_at IS NULL
+        ) LIMIT 1
+    """).fetchone():
+        raise ValueError('同步日志中存在无效的菜谱引用')
 
 
 def backups(project_root: Path) -> list[dict]:
@@ -48,7 +57,8 @@ def backup_database(project_root: Path, database: Path) -> Path:
         with closing(sqlite3.connect(database.as_uri() + '?mode=ro', uri=True)) as source, closing(sqlite3.connect(temporary)) as destination:
             source.backup(destination)
             destination.execute('PRAGMA journal_mode=DELETE')
-            _verify(destination)
+            destination.execute('VACUUM')
+            verify_database(destination)
         temporary.replace(target)
         return target
     finally:
@@ -65,11 +75,11 @@ def restore_database(project_root: Path, name: str) -> Path | None:
         raise ValueError('找不到数据库备份')
     database = state_dir(project_root) / DATABASE_FILE_NAME
     with database_index_lock(database), closing(sqlite3.connect(snapshot.as_uri() + '?mode=ro', uri=True)) as source:
-        _verify(source)
+        verify_database(source)
         previous = backup_database(project_root, database) if database.exists() else None
         with closing(sqlite3.connect(database)) as destination:
             source.backup(destination)
-            _verify(destination)
+            verify_database(destination)
             with destination:
                 destination.execute("INSERT OR REPLACE INTO meta(key,value) VALUES ('restore_epoch',?)", (uuid.uuid4().hex,))
         return previous
