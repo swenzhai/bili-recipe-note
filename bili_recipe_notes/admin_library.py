@@ -6,18 +6,20 @@ import hashlib
 import io
 import uuid
 from dataclasses import asdict
+from functools import lru_cache
 from pathlib import Path
 from typing import Literal
 from urllib.parse import quote
 
 from fastapi import APIRouter, HTTPException, Query
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, Response
 from PIL import Image, ImageOps
 from pydantic import BaseModel, Field
 
 from .admin_common import AdminContext, inside, read_object, revision
 from .cover_policy import MANUALLY_APPROVED_COVER_STATUSES
 from .dish_info import load_dish_info
+from .file_cache import FileFingerprint, file_fingerprint, fingerprint_is_stable
 from .frame_selection_service import load_frame_candidate
 from .markdown_writer import render_markdown
 from .obsidian_archive import archive_recipe_to_obsidian, recipe_archive_status
@@ -97,17 +99,35 @@ def _cover_path(folder: Path, recipe: dict) -> Path | None:
                  if (path := _image_path(folder, step.get("screenshot_path")))), None)
 
 
-def _summary(row: dict) -> dict:
+def _thumbnail(path: Path) -> bytes:
+    with Image.open(path) as source:
+        source.thumbnail((640, 640), Image.Resampling.LANCZOS)
+        image = ImageOps.exif_transpose(source).convert("RGB")
+        buffer = io.BytesIO()
+        image.save(buffer, format="JPEG", quality=82)
+        return buffer.getvalue()
+
+
+@lru_cache(maxsize=256)
+def _cached_thumbnail(path: Path, fingerprint: FileFingerprint) -> bytes:
+    return _thumbnail(path)
+
+
+def _summary(row: dict, root: Path) -> dict:
     recipe = row["payload"]
-    state = row["review_state"]
-    folder = Path(row["output_folder"])
-    try:
-        cover = _cover_path(folder, recipe)
-    except HTTPException:
-        cover = None
+    folder = inside(Path(row["output_folder"]), root)
+    state = row["review_state"] or get_review_state(folder)
+    version = row["cover_version"]
+    if row["cover_image_path"] and recipe.get("cover_image_status") not in {"no_suitable", "unavailable"}:
+        try:
+            cover = _image_path(folder, row["cover_image_path"])
+            if cover:
+                version = str(cover.stat().st_mtime_ns)
+        except (HTTPException, OSError):
+            pass
     return {key: row[key] for key in ("id", "title", "category", "creator_name", "published", "recommended", "hidden", "updated_at")} | {
         "cover_status": recipe.get("cover_image_status") or "unreviewed",
-        "cover_url": media_url(row["id"], "cover", str(cover.stat().st_mtime_ns)) if cover else None,
+        "cover_url": media_url(row["id"], "thumbnail", version) if version else None,
         "review_status": "confirmed" if state["manual_completed"] else "needs_review" if state["needs_confirmation"] else "reviewed",
         "tags": recipe.get("tags", []), "cuisine": recipe.get("cuisine", ""),
         'quality_score': row['quality_score'] if 'quality_score' in row else browsing_quality(folder).score,
@@ -144,37 +164,42 @@ def create_router(ctx: AdminContext) -> APIRouter:
 
     @router.get("/overview")
     def overview():
-        rows = ctx.rows()
-        recent = sorted(rows, key=lambda row: row["updated_at"], reverse=True)[:6]
+        rows = ctx.store.list_management_cards()
+        recent = sorted((row for row in rows if not row["hidden"]), key=lambda row: row["updated_at"], reverse=True)[:6]
         return {"counts": {
             "total": len(rows), "published": sum(row["published"] and not row["hidden"] for row in rows),
             "hidden": sum(row["hidden"] for row in rows),
             "cover_pending": sum(not row["hidden"] and row["payload"].get("cover_image_status") not in COVER_DECIDED for row in rows),
-            "review_pending": sum(row["review_state"]["needs_confirmation"] for row in rows),
-        }, "recent": [_summary(row) for row in recent], "indexing": ctx.indexer.snapshot()}
+            "review_pending": (sum(row["review_state"]["needs_confirmation"] for row in rows)
+                               if all(row["review_state"] for row in rows) else None),
+        }, "recent": [_summary(row, ctx.store.out_dir) for row in recent], "indexing": ctx.indexer.snapshot()}
 
     @router.get("/recipes")
     def recipes(q: str = "", category: str = "", visibility: Literal["visible", "hidden", "all"] = "visible",
                 published: Literal["all", "true", "false"] = "all", page: int = Query(1, ge=1),
                 page_size: int = Query(24, ge=1, le=100), review_status: str = "", cover_status: str = "",
                 quality: Literal['', 'high', 'medium', 'low'] = ''):
-        rows = ctx.rows()
+        rows = ctx.store.list_management_cards()
         categories = sorted({row["category"] for row in rows if row["category"]})
         terms = q.casefold().split()
         rows = [row for row in rows if (visibility == "all" or row["hidden"] == (visibility == "hidden"))
                 and (not category or row["category"] == category)
                 and (published == "all" or row["published"] == (published == "true"))
-                and (not review_status or row["review_state"]["manual_completed"] == (review_status == "confirmed"))
                 and (not cover_status or (row["payload"].get("cover_image_status") in COVER_DECIDED) == (cover_status == "confirmed"))
                 and all(term in " ".join([row["title"], row["creator_name"], row["category"], str(row["payload"].get("tags", [])),
-                                          str(row["payload"].get("ingredients", []))]).casefold() for term in terms)]
+                                          row["ingredients"]]).casefold() for term in terms)]
+        if review_status:
+            for row in rows:
+                if row["review_state"] is None:
+                    row["review_state"] = get_review_state(inside(Path(row["output_folder"]), ctx.store.out_dir))
+            rows = [row for row in rows if row["review_state"]["manual_completed"] == (review_status == "confirmed")]
         if quality:
             lower, upper = {'low': (0, 64), 'medium': (65, 84), 'high': (85, 100)}[quality]
             rows = [dict(row, quality_score=score) for row in rows
-                    if lower <= (score := browsing_quality(row['output_folder']).score) <= upper]
+                    if lower <= (score := browsing_quality(inside(Path(row['output_folder']), ctx.store.out_dir)).score) <= upper]
         rows.sort(key=lambda row: (row["title"], row["id"]))
         start = (page - 1) * page_size
-        return {"items": [_summary(row) for row in rows[start:start + page_size]], "total": len(rows),
+        return {"items": [_summary(row, ctx.store.out_dir) for row in rows[start:start + page_size]], "total": len(rows),
                 "page": page, "page_size": page_size, "categories": categories, "indexing": ctx.indexer.snapshot()}
 
     @router.post("/recipes/publication")
@@ -223,7 +248,7 @@ def create_router(ctx: AdminContext) -> APIRouter:
         folder = ctx.folder(recipe_id)
         recipe = read_object(folder / "recipe.json")
         path = None
-        if kind == "cover":
+        if kind in {"cover", "thumbnail"}:
             path = _cover_path(folder, recipe)
         elif kind.startswith("step-") and kind[5:].isdigit():
             index = int(kind[5:])
@@ -238,7 +263,16 @@ def create_router(ctx: AdminContext) -> APIRouter:
             path = _candidate_root(ctx, folder) / f"{kind[10:]}.jpg"
         if path is None or not path.is_file():
             raise HTTPException(404, "图片不存在或候选已失效")
-        return FileResponse(inside(path, ctx.root), headers={"Cache-Control": "private, no-cache", "X-Content-Type-Options": "nosniff"})
+        path = inside(path, ctx.root)
+        headers = {"Cache-Control": "private, no-cache", "X-Content-Type-Options": "nosniff"}
+        if kind == "thumbnail":
+            stamp = file_fingerprint(path)
+            try:
+                content = _cached_thumbnail(path, stamp) if stamp and fingerprint_is_stable(stamp) else _thumbnail(path)
+            except (OSError, ValueError, Image.DecompressionBombError) as exc:
+                raise HTTPException(404, "封面暂不可用") from exc
+            return Response(content, media_type="image/jpeg", headers=headers)
+        return FileResponse(path, headers=headers)
 
     @router.put("/recipes/{recipe_id}")
     def edit(recipe_id: str, body: EditRecipe):

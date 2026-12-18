@@ -35,6 +35,56 @@ def _sha256_file(path: Path) -> str:
     return file_sha256(path)
 
 
+def _recipe_card(recipe_id: str, payload: dict, review: dict | None) -> dict:
+    cover = payload.get("cover_image_sha256")
+    if not cover and payload.get("cover_image_status") not in {"no_suitable", "unavailable"}:
+        cover = next((
+            step["image_sha256"] for step in reversed(payload.get("steps") or [])
+            if isinstance(step, dict) and step.get("image_sha256")
+        ), None)
+    return {
+        "title": str(payload.get("title") or recipe_id), "category": str(payload.get("category") or ""),
+        "creator_name": str(payload.get("creator_name") or payload.get("uploader") or ""),
+        "payload": {key: payload[key] for key in ("tags", "cuisine", "cover_image_status") if key in payload},
+        "ingredients": str(payload.get("ingredients", [])),
+        "cover_version": cover, "cover_image_path": payload.get("cover_image_path") if not payload.get("cover_image_sha256") else None,
+        "review_state": {key: review[key] for key in ("manual_completed", "needs_confirmation")} if review else None,
+    }
+
+
+def _index_recipe_cards(connection, latest, chosen, retained_ids):
+    previous = {row["id"]: row for row in connection.execute("SELECT * FROM admin_recipe_cards")}
+    changes = []
+    for recipe_id, candidate in latest.items():
+        if recipe_id in retained_ids:
+            continue
+        card = _canonical_json(_recipe_card(recipe_id, candidate.payload, candidate.review_state))
+        folder = str(candidate.folder)
+        hidden = recipe_id not in chosen
+        old = previous.get(recipe_id)
+        if not old or (old["output_folder"], old["hidden"], old["card_json"]) != (folder, hidden, card):
+            changes.append((recipe_id, folder, hidden, card))
+    for recipe_id in retained_ids:
+        row = connection.execute("SELECT * FROM recipes WHERE id=?", (recipe_id,)).fetchone()
+        if row is None:
+            continue
+        hidden = row["deleted_at"] is not None
+        old = previous.get(recipe_id)
+        if old is None:
+            review = get_review_state(row["output_folder"])
+            card = _recipe_card(recipe_id, json.loads(row["payload_json"]), review)
+            changes.append((recipe_id, row["output_folder"], hidden, _canonical_json(card)))
+        elif old["hidden"] != hidden:
+            changes.append((recipe_id, old["output_folder"], hidden, old["card_json"]))
+    connection.executemany(
+        "INSERT OR REPLACE INTO admin_recipe_cards(id,output_folder,hidden,card_json) VALUES (?,?,?,?)", changes,
+    )
+    connection.executemany(
+        "DELETE FROM admin_recipe_cards WHERE id=?",
+        ((recipe_id,) for recipe_id in previous.keys() - latest.keys() - retained_ids),
+    )
+
+
 class RecipeIndex:
     def _source_identity(self, recipe: dict[str, Any], job: dict[str, Any]) -> str | None:
         identity = self._video_identity(recipe, job)
@@ -258,7 +308,8 @@ class RecipeIndex:
             )
             # A broken recipe must not erase its last good payload, but an
             # explicit human hide still applies to that retained payload.
-            for recipe_id in tuple(protected_ids):
+            retained_cards = protected_ids.copy()
+            for recipe_id in retained_cards:
                 previous = existing.get(recipe_id)
                 if previous is not None:
                     folder = Path(previous["output_folder"])
@@ -325,6 +376,7 @@ class RecipeIndex:
                     (now, now, revision, recipe_id),
                 )
                 deleted += 1
+            _index_recipe_cards(connection, latest, chosen, retained_cards)
         retained = sum(row["deleted_at"] is None for recipe_id, row in existing.items() if recipe_id in protected_ids)
         return {
             "indexed": len(chosen.keys() - protected_ids) + retained, "changed": changed, "deleted": deleted, "duplicates": duplicates,
@@ -439,8 +491,42 @@ class RecipeIndex:
         if candidates:
             return max(candidates, key=lambda candidate: candidate.modified_ns).folder
         with self._connect() as connection:
-            row = connection.execute("SELECT output_folder FROM recipes WHERE id=?", (recipe_id,)).fetchone()
+            row = connection.execute(
+                "SELECT output_folder FROM admin_recipe_cards WHERE id=? UNION ALL "
+                "SELECT output_folder FROM recipes WHERE id=? LIMIT 1", (recipe_id, recipe_id),
+            ).fetchone()
         return Path(row["output_folder"]) if row else None
+
+    def list_management_cards(self) -> list[dict[str, Any]]:
+        """Read one committed browse snapshot, including hidden-only candidates and live menu flags."""
+        with self._connect() as connection:
+            records = connection.execute(
+                "SELECT card.id,card.output_folder,card.hidden,card.card_json,"
+                "COALESCE(recipe.published,1) AS published,COALESCE(recipe.recommended,0) AS recommended,"
+                "COALESCE(recipe.updated_at,'') AS updated_at FROM admin_recipe_cards AS card "
+                "LEFT JOIN recipes AS recipe ON recipe.id=card.id"
+            ).fetchall()
+            legacy = not records
+            if legacy:
+                records = connection.execute(
+                    "SELECT id,output_folder,deleted_at IS NOT NULL AS hidden,payload_json,published,recommended,updated_at "
+                    "FROM recipes"
+                ).fetchall()
+        result = []
+        for row in records:
+            folder = Path(row["output_folder"])
+            if not folder.is_relative_to(self.out_dir) or ".." in folder.parts:
+                continue
+            if legacy:
+                if row["hidden"] and not (folder / "recipe.json").is_file():
+                    continue
+                card = _recipe_card(row["id"], json.loads(row["payload_json"]), None)
+            else:
+                card = json.loads(row["card_json"])
+            result.append({**card, "id": row["id"], "output_folder": str(folder), "updated_at": row["updated_at"],
+                           "published": bool(row["published"]), "recommended": bool(row["recommended"]),
+                           "hidden": bool(row["hidden"])})
+        return result
 
     def list_management_recipes(self) -> list[dict[str, Any]]:
         """Read the existing index, including hidden candidates, without scanning.

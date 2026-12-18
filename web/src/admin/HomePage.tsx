@@ -2,7 +2,7 @@ import { useEffect, useState } from "react";
 import { api, errorMessage, taskPath } from "./api";
 import type { PageProps, RecipeSummary, TaskSummary } from "./types";
 
-type Overview = { counts: { total: number; published: number; hidden: number; cover_pending: number; review_pending: number }; recent: RecipeSummary[]; indexing?: { status?: string; last_error?: string; last_success?: string } };
+type Overview = { counts: { total: number; published: number; hidden: number; cover_pending: number; review_pending: number | null }; recent: RecipeSummary[]; indexing?: { status?: string; last_error?: string; last_success?: string } };
 
 export function RecipeCard({ recipe, navigate, selected, onSelect }: { recipe: RecipeSummary; navigate: PageProps["navigate"]; selected?: boolean; onSelect?: () => void }) {
   const [imageFailed, setImageFailed] = useState(false);
@@ -29,10 +29,33 @@ export default function HomePage({ navigate }: PageProps) {
       .then(state => setWarnings([...(state.warnings || []), ...(state.error ? [state.error] : [])]))
       .catch(reason => { if (!controller.signal.aborted) setWarnings([errorMessage(reason)]); });
     setError("");
-    api<Overview>("/overview", { signal: controller.signal }).then(setOverview).catch(error => { if (!controller.signal.aborted) setError(errorMessage(error)); });
-    const loadTasks = () => api<{ items: TaskSummary[] }>("/tasks", { signal: controller.signal }).then(data => { setTasks(data.items); setTaskError(""); }).catch(error => { if (!controller.signal.aborted) setTaskError(errorMessage(error)); });
+    let refreshOverview = true;
+    const loadOverview = async () => {
+      if (!refreshOverview) return;
+      refreshOverview = false;
+      try {
+        const value = await api<Overview>("/overview", { signal: controller.signal });
+        setOverview(value);
+        refreshOverview = value.indexing?.status === "starting";
+      } catch (reason) {
+        if (!controller.signal.aborted) setError(errorMessage(reason));
+      }
+    };
+    let loadingTasks = false;
+    const loadTasks = async () => {
+      if (loadingTasks) return;
+      loadingTasks = true;
+      try {
+        const data = await api<{ items: TaskSummary[] }>("/tasks", { signal: controller.signal });
+        setTasks(data.items);
+        setTaskError("");
+      } catch (reason) {
+        if (!controller.signal.aborted) setTaskError(errorMessage(reason));
+      } finally { loadingTasks = false; }
+    };
+    void loadOverview();
     void loadTasks();
-    const timer = window.setInterval(() => { if (!document.hidden) void loadTasks(); }, 5000);
+    const timer = window.setInterval(() => { if (!document.hidden) { void loadOverview(); void loadTasks(); } }, 5000);
     return () => { controller.abort(); window.clearInterval(timer); };
   }, [revision]);
   const running = tasks.filter(task => ["running", "queued", "pausing", "stopping", "starting"].includes(task.status));
@@ -51,7 +74,7 @@ export default function HomePage({ navigate }: PageProps) {
     <div className="adm-stat-grid" aria-label="厨房概况">{[
       { label: "珍藏菜谱", value: counts?.total, caption: "一道一道，慢慢积累", path: "/library", icon: "▤" },
       { label: "已上架菜单", value: counts?.published, caption: "今天可以点的好味道", path: "/library?published=true", icon: "✳" },
-      { label: "待审核菜谱", value: counts?.review_pending, caption: "核对来源，让做法更安心", path: "/review", icon: "✓" },
+      { label: "待审核菜谱", value: counts?.review_pending ?? undefined, caption: "核对来源，让做法更安心", path: "/review", icon: "✓" },
       { label: "待确认封面", value: counts?.cover_pending, caption: "为菜品挑一张好看的照片", path: "/review?tab=cover", icon: "▧" },
     ].map(stat => <button className="adm-stat-card" key={stat.label} onClick={() => navigate(stat.path)}><div className="adm-stat-top"><span>{stat.label}</span><i aria-hidden="true">{stat.icon}</i></div><strong>{stat.value === undefined ? "—" : stat.value.toLocaleString()}</strong><small>{stat.caption}</small></button>)}</div>
     {overview?.indexing?.status === "starting" && <p className="adm-notice" role="status">正在后台更新菜谱索引，你可以继续浏览。</p>}

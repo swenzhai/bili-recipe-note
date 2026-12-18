@@ -4,7 +4,9 @@ import base64
 import hashlib
 import io
 import json
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
+from threading import Event
 
 import pytest
 from fastapi.testclient import TestClient
@@ -74,6 +76,68 @@ def test_browse_is_readonly_uses_index_and_renders_safe_media(library, monkeypat
     assert {path.relative_to(folder): path.read_bytes() for path in folder.rglob("*") if path.is_file()} == before
 
 
+def test_cold_browse_uses_committed_cards_while_new_scan_is_blocked(library, monkeypatch):
+    app, client, folder, recipe_id = library
+    store = app.state.store
+    store._recipe_candidates.clear()
+    store.set_recipe_publications({recipe_id: False})
+    started, release = Event(), Event()
+    build = store._candidate_for_folder
+
+    def paused(path):
+        started.set()
+        assert release.wait(10)
+        return build(path)
+
+    def unexpected(*args, **kwargs):
+        pytest.fail("Card requests must not rebuild the catalog, review evidence or decode images")
+
+    monkeypatch.setattr(store, "_candidate_for_folder", paused)
+    monkeypatch.setattr(store, "list_management_recipes", unexpected)
+    monkeypatch.setattr("bili_recipe_notes.admin_library.get_review_state", unexpected)
+    monkeypatch.setattr("bili_recipe_notes.admin_library._cover_path", unexpected)
+    set_ai_review_visibility(folder, "hidden")
+    with ThreadPoolExecutor() as pool:
+        scan = pool.submit(store.index_recipes)
+        try:
+            assert started.wait(5)
+            overview = client.get(ROOT + "/overview").json()
+            assert overview["counts"]["published"] == 0
+            assert overview["counts"]["review_pending"] == 1
+            page = client.get(ROOT + "/recipes?q=鸡蛋&published=false&review_status=pending").json()
+            assert page["items"] == overview["recent"]
+            assert page["items"][0]["id"] == recipe_id
+            assert page["items"][0]["cover_url"]
+        finally:
+            release.set()
+        assert not scan.result()["errors"]
+    assert not client.get(ROOT + "/overview").json()["recent"]
+    assert client.get(ROOT + "/recipes").json()["total"] == 0
+    assert client.get(ROOT + "/recipes?visibility=hidden").json()["items"][0]["id"] == recipe_id
+
+
+def test_legacy_menu_checks_only_the_requested_page_before_first_card_scan(library, monkeypatch):
+    app, client, _, _ = library
+    store = app.state.store
+    make_recipe(store.out_dir, "另一道菜", "BV1xx411c7mD")
+    assert store.index_recipes()["indexed"] == 2
+    with store._write_connection() as connection:
+        connection.execute("DELETE FROM admin_recipe_cards")
+    store._recipe_candidates.clear()
+    calls = []
+
+    def review(folder):
+        calls.append(folder)
+        return {"manual_completed": False, "needs_confirmation": True}
+
+    monkeypatch.setattr("bili_recipe_notes.admin_library.get_review_state", review)
+    page = client.get(ROOT + "/recipes?page_size=1&page=2").json()
+    assert page["total"] == 2 and len(page["items"]) == len(calls) == 1
+    assert client.get(ROOT + "/overview").json()["counts"]["review_pending"] is None
+    assert store.index_recipes()["changed"] == 0
+    assert client.get(ROOT + "/overview").json()["counts"]["review_pending"] == 2
+
+
 def test_quality_filter_recomputes_corrupt_report_read_only(library):
     _, client, folder, recipe_id = library
     path = folder / 'quality.json'
@@ -98,6 +162,7 @@ def test_hidden_on_first_scan_can_be_found_and_restored_without_publishing(tmp_p
     with TestClient(app) as client:
         authorize_client(client)
         client.headers.update(HEADERS)
+        app.state.store._recipe_candidates.clear()
         assert not client.get(ROOT + "/recipes").json()["items"]
         hidden = client.get(ROOT + "/recipes?visibility=hidden").json()["items"]
         assert len(hidden) == 1
@@ -204,6 +269,23 @@ def test_video_capture_rejects_source_changes_during_download(library, monkeypat
     response = client.post(ROOT + f"/recipes/{recipe_id}/cover-candidates", json={"timestamp": 2})
     assert response.status_code == 409
     assert not list(app.state.store.out_dir.glob(".admin/cover-candidates/**/*.jpg"))
+
+
+def test_card_thumbnail_preserves_original_and_invalidates_after_replacement(library, monkeypatch):
+    _, client, folder, recipe_id = library
+    path = folder / "images" / "step.jpg"
+    original = path.read_bytes()
+    monkeypatch.setattr("bili_recipe_notes.admin_library.fingerprint_is_stable", lambda stamp: True)
+    url = client.get(ROOT + "/recipes").json()["items"][0]["cover_url"]
+    assert url == client.get(ROOT + "/overview").json()["recent"][0]["cover_url"]
+    thumbnail = client.get(url, headers={"X-Admin-Request": ""})
+    assert thumbnail.headers["content-type"] == "image/jpeg"
+    assert Image.open(io.BytesIO(thumbnail.content)).size == (640, 480)
+    assert client.get(ROOT + f"/recipes/{recipe_id}/media/cover").content == path.read_bytes() == original
+    Image.new("RGB", (800, 600), "green").save(path)
+    assert client.get(url).content != thumbnail.content
+    path.write_bytes(b"invalid image")
+    assert client.get(url).status_code == 404
 
 
 def test_media_lookup_does_not_materialize_whole_catalog(library, monkeypatch):

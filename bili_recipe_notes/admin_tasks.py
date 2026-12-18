@@ -19,6 +19,7 @@ from . import frame_selection_runner as frames
 from . import local_video
 from .batch_queue import create_batch_state, list_batch_states, load_batch_state, save_batch_state, selectable_items
 from .data_paths import creators_dir, resolve_stored_path, state_dir
+from .file_cache import file_fingerprint, fingerprint_is_stable
 from .mobile_sync import normalize_source_url
 from .pipeline import BatchJobOptions
 from .storage import read_json
@@ -268,11 +269,27 @@ def _history_version(task):
     return [task["status"], task.get("updated_at")]
 
 
+def _frame_summaries(ctx) -> list[dict]:
+    root = ctx.root
+    files = sorted(frames._tasks(root).glob("frame-*.json"))
+    signature = tuple((path, file_fingerprint(frames._path(root, path.stem))) for path in files)
+    cached = ctx.frame_history
+    if cached and cached[0] == signature:
+        return cached[1]
+    states = frames.list_frame_selection_batches(root)
+    summaries = [summarize("frames", state) for state in states]
+    if (signature and all(fingerprint_is_stable(stamp) for _, stamp in signature)
+            and not any(state.get("active") for state in states)):
+        ctx.frame_history = (signature, summaries)
+    return summaries
+
+
 def list_tasks(ctx) -> list[dict]:
     from .admin_creator_worker import list_creator_tasks
     from .admin_settings import list_settings_operations
     result = [_generation_state(ctx, state) for state in _generation_batches(ctx)]
-    for kind in ("review", "frames", "dish-info"):
+    result.extend(_frame_summaries(ctx))
+    for kind in ("review", "dish-info"):
         result.extend(summarize(kind, state) for state in _ai_states(kind, ctx.config().out_dir))
     from .admin_full_refresh import list_tasks as list_full_refresh_tasks
     result.extend(_full_refresh_summary(state) for state in list_full_refresh_tasks(ctx.store.project_root))

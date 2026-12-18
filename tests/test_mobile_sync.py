@@ -305,6 +305,7 @@ def test_manual_hide_survives_stale_ai_review_and_recipe_read_failure(tmp_path: 
     result = store.index_recipes()
     assert result["errors"]
     assert store.list_recipes() == []
+    assert store.list_management_cards()[0]["hidden"] is True
 
 
 def test_visibility_reader_does_not_initialize_database_or_modify_reports(tmp_path: Path) -> None:
@@ -464,6 +465,7 @@ def test_unreadable_latest_duplicate_does_not_fall_back_to_older_content(tmp_pat
     assert result["changed"] == result["deleted"] == 0
     assert result["errors"]
     assert store.list_recipes()[0]["title"] == "最新可用副本"
+    assert store.list_management_cards()[0]["title"] == "最新可用副本"
     path.write_bytes(original)
     assert store.index_recipes()["errors"] == []
 
@@ -478,10 +480,12 @@ def test_legacy_classification_changes_apply_even_when_candidate_is_cached(tmp_p
     hidden = store.index_recipes()
     assert hidden["cache_hits"] == 1
     assert hidden["indexed"] == 0
+    assert store.list_management_cards()[0]["hidden"] is True
     store.set_video_classifications([source], "recipe")
     restored = store.index_recipes()
     assert restored["cache_hits"] == 1
     assert restored["indexed"] == 1
+    assert store.list_management_cards()[0]["hidden"] is False
 
 
 def test_missing_empty_library_root_is_created_for_first_service_start(tmp_path: Path) -> None:

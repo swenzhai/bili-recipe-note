@@ -310,6 +310,30 @@ def test_real_frame_selection_scope_respects_visibility_and_manual_covers(setup,
     assert setup.client.post("/api/admin/v1/tasks", json={"kind": "frames", "recipe_ids": ["../../outside"]}).status_code == 404
 
 
+def test_frame_summary_poll_reuses_history_and_invalidates_on_change(setup, monkeypatch):
+    state = {"batch_id": "frame-1234567890abcdef", "out_dir": str(setup.root), "status": "completed",
+             "items": [{"folder": "up/a", "status": "completed"}]}
+    tasks.frames._write(setup.root, state)
+    monkeypatch.setattr(tasks, "fingerprint_is_stable", lambda stamp: True)
+    reads = []
+    original = tasks.frames._read
+
+    def read(root, batch_id):
+        reads.append(batch_id)
+        return original(root, batch_id)
+
+    monkeypatch.setattr(tasks.frames, "_read", read)
+    for _ in range(2):
+        assert setup.client.get("/api/admin/v1/tasks").json()["items"][0]["completed"] == 1
+    assert len(reads) == 1
+    state["items"][0]["status"] = "failed"
+    tasks.frames._write(setup.root, state)
+    assert setup.client.get("/api/admin/v1/tasks").json()["items"][0]["failed"] == 1
+    assert len(reads) == 2
+    tasks.frames._path(setup.root, state["batch_id"]).unlink()
+    assert not setup.client.get("/api/admin/v1/tasks").json()["items"]
+
+
 def test_frame_no_match_counts_once_and_runtime_progress_is_exposed(setup, monkeypatch):
     state = {"batch_id": "frame-1234567890abcdef", "status": "running", "active": True, "current_folder": "up/b",
              "current_progress": {"phase": "fine", "current": 2, "total": 8}, "completed": 2, "not_found": 1,

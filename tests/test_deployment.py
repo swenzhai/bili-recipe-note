@@ -192,11 +192,13 @@ def test_consolidated_bundle_preserves_creator_hierarchy_and_live_database(tmp_p
             PRAGMA journal_mode=WAL;
             PRAGMA wal_autocheckpoint=0;
             CREATE TABLE recipes(id TEXT PRIMARY KEY, output_folder TEXT, published INTEGER);
+            CREATE TABLE admin_recipe_cards(id TEXT PRIMARY KEY, output_folder TEXT);
             CREATE TABLE assets(sha256 TEXT PRIMARY KEY, path TEXT);
             CREATE TABLE meal_plans(id TEXT PRIMARY KEY, name TEXT);
             CREATE TABLE devices(id TEXT PRIMARY KEY, token_hash TEXT);
         """)
         connection.execute("INSERT INTO recipes VALUES (?, ?, ?)", ("r1", str(folder), 0))
+        connection.execute("INSERT INTO admin_recipe_cards VALUES (?, ?)", ("r1", str(folder)))
         connection.execute("INSERT INTO assets VALUES (?, ?)", ("a1", str(photo)))
         connection.execute("INSERT INTO meal_plans VALUES (?, ?)", ("family", "家庭餐"))
         connection.execute("INSERT INTO devices VALUES (?, ?)", ("phone", "token-hash"))
@@ -222,6 +224,7 @@ def test_consolidated_bundle_preserves_creator_hierarchy_and_live_database(tmp_p
     with sqlite3.connect(snapshot) as restored:
         assert restored.execute("PRAGMA integrity_check").fetchone() == ("ok",)
         assert restored.execute("SELECT output_folder,published FROM recipes").fetchone() == ("data/recipes/123-厨师/鸡丁--BV1demo", 0)
+        assert restored.execute("SELECT output_folder FROM admin_recipe_cards").fetchone() == ("data/recipes/123-厨师/鸡丁--BV1demo",)
         assert restored.execute("SELECT path FROM assets").fetchone() == ("data/state/mobile-media/practice.jpg",)
         assert restored.execute("SELECT name FROM meal_plans").fetchone() == ("家庭餐",)
         assert restored.execute("SELECT token_hash FROM devices").fetchone() == ("token-hash",)

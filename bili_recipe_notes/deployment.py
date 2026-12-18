@@ -253,10 +253,12 @@ def _sqlite_snapshot(path: Path, output_root: Path, project_root: Path) -> bytes
             with sqlite3.connect(snapshot_path) as snapshot:
                 source.backup(snapshot)
                 tables = {row[0] for row in snapshot.execute("SELECT name FROM sqlite_master WHERE type='table'")}
-                if path.name == "mobile-sync.sqlite3" and "recipes" in tables:
-                    for recipe_id, folder in snapshot.execute("SELECT id,output_folder FROM recipes").fetchall():
+                for table in ("recipes", "admin_recipe_cards"):
+                    if path.name != "mobile-sync.sqlite3" or table not in tables:
+                        continue
+                    for recipe_id, folder in snapshot.execute(f"SELECT id,output_folder FROM {table}").fetchall():
                         snapshot.execute(
-                            "UPDATE recipes SET output_folder=? WHERE id=?",
+                            f"UPDATE {table} SET output_folder=? WHERE id=?",
                             (_portable_recipe_path(folder, output_root, project_root), recipe_id),
                         )
                 if path.name == "mobile-sync.sqlite3" and "assets" in tables:

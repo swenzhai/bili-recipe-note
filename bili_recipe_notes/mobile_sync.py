@@ -187,7 +187,7 @@ class MobileSyncStore(RecipeIndex, MealOperations, PracticeOperations):
     def _relocate_database_paths(self) -> None:
         """Keep practice photos and unpublished items usable after moving data."""
         with self._write_connection() as connection:
-            for table, column in (("recipes", "output_folder"), ("assets", "path")):
+            for table, column in (("recipes", "output_folder"), ("admin_recipe_cards", "output_folder"), ("assets", "path")):
                 rows = connection.execute(f"SELECT rowid,{column} FROM {table}").fetchall()
                 values = relocate_value([value for _, value in rows], self.project_root)
                 for (rowid, value), updated in zip(rows, values):
@@ -234,6 +234,9 @@ class MobileSyncStore(RecipeIndex, MealOperations, PracticeOperations):
                     id TEXT PRIMARY KEY, output_folder TEXT NOT NULL, payload_json TEXT NOT NULL,
                     content_hash TEXT NOT NULL, updated_at TEXT NOT NULL, deleted_at TEXT, revision INTEGER NOT NULL,
                     published INTEGER NOT NULL DEFAULT 1, recommended INTEGER NOT NULL DEFAULT 0
+                );
+                CREATE TABLE IF NOT EXISTS admin_recipe_cards (
+                    id TEXT PRIMARY KEY, output_folder TEXT NOT NULL, hidden INTEGER NOT NULL, card_json TEXT NOT NULL
                 );
                 CREATE TABLE IF NOT EXISTS video_sources (
                     source_key TEXT PRIMARY KEY, source_url TEXT NOT NULL,
