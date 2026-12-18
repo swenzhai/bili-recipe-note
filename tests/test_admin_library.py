@@ -59,6 +59,38 @@ def test_browser_requests_require_same_origin_and_cannot_fall_through_to_spa(lib
     assert client.get(ROOT + "/not-a-route").status_code == 404
 
 
+def test_reading_detail_uses_same_indexed_version_as_menu_and_preserves_original(library, monkeypatch):
+    from bili_recipe_notes import ai_review, reading_review
+    from test_ai_review import answer, mock_answer
+    from test_reading_review import suggestion
+
+    app, client, folder, recipe_id = library
+    store = app.state.store
+    store.set_recipe_publications({recipe_id: False})
+    original = (folder / 'recipe.json').read_bytes()
+    audit = answer()
+    audit['item_checks'].pop(1)
+    mock_answer(monkeypatch, audit)
+    ai_review.review_recipe(folder)
+    content = {**suggestion(), 'seasonings': [], 'steps': [['炒制', '中火炒熟。', [0]]]}
+    monkeypatch.setattr(reading_review, 'complete_markdown_prompt', lambda *args, **options: json.dumps(content))
+    reading_review.suggest_reading(folder, provider='local')
+    assert store.index_recipes()['changed'] == 1
+    assert store.index_recipes()['changed'] == 0
+    assert store.list_management_cards()[0]['title'] == '炒鸡蛋'
+    assert store.list_indexed_recipes()[0]['title'] == '炒鸡蛋'
+    assert store.list_recipe_cover_reviews()[0]['steps'][0]['title'] == '翻炒'
+    detail = client.get(ROOT + f'/recipes/{recipe_id}').json()
+    assert detail['recipe']['title'] == '番茄炒蛋'
+    assert detail['reading_recipe']['title'] == '炒鸡蛋'
+    assert (folder / 'recipe.json').read_bytes() == original
+    (folder / 'transcript.json').write_text('[]')
+    assert store.index_recipes()['changed'] == 1
+    assert store.list_management_cards()[0]['title'] == '番茄炒蛋'
+    assert not store.list_indexed_recipes()[0]['published']
+    assert client.get(ROOT + f'/recipes/{recipe_id}').json()['reading_recipe'] is None
+
+
 def test_browse_is_readonly_uses_index_and_renders_safe_media(library, monkeypatch):
     app, client, folder, recipe_id = library
     before = {path.relative_to(folder): path.read_bytes() for path in folder.rglob("*") if path.is_file()}

@@ -608,6 +608,10 @@ class RecipeIndex:
         reviews = []
         for row in rows:
             payload = json.loads(str(row["payload_json"]))
+            if payload.get('reading_suggestion'):
+                folder = Path(row['output_folder'])
+                if folder.is_relative_to(self.out_dir) and '..' not in folder.parts:
+                    payload['steps'] = _read_object(folder / 'recipe.json').get('steps', [])
             status = str(payload.get("cover_image_status") or "").strip()
             reviews.append(
                 {

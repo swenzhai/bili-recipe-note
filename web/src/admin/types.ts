@@ -51,7 +51,7 @@ export type TaskSummary = {
 };
 
 export type RecipeIngredient = { name: string; amount?: string | null; note?: string | null; evidence?: string | null; source_time?: number | null };
-export type RecipeStep = { title?: string; action: string; heat?: string | null; duration?: string | null; tips?: string | null; start_time?: number; evidence?: string | null };
+export type RecipeStep = { title?: string; action: string; heat?: string | null; duration?: string | null; tips?: string | null; start_time?: number; evidence?: string | null; original_step_index?: number };
 export type DishInfo = {
   summary?: string;
   method?: string;
@@ -88,6 +88,7 @@ export type RecipeDetail = {
   sync_warning?: string | null;
   id: string;
   recipe: RecipeDocument;
+  reading_recipe?: RecipeDocument | null;
   revision: string;
   review?: Record<string, unknown> | null;
   visibility?: { hidden?: boolean; published?: boolean; reason?: string; [key: string]: unknown };

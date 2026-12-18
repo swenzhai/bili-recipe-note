@@ -22,6 +22,8 @@ export type Recipe = {
   seasonings?: { name?: string; amount?: string }[];
   tools?: string[];
   summary_tips?: string[];
+  reading_suggestion?: boolean;
+  uncertain_points?: string[];
   dish_info?: {
     summary?: string; method?: string; background?: string | null; origin?: string | null;
     sources?: { title?: string; url?: string; excerpt?: string; match_status?: string }[];

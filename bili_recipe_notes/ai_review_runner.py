@@ -1,4 +1,4 @@
-"""Durable, sequential AI-review batches independent of the UI process."""
+"""Durable AI-review batches independent of the UI process."""
 
 from __future__ import annotations
 
@@ -12,6 +12,7 @@ import subprocess
 import sys
 import time
 import uuid
+from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 from pathlib import Path
 from typing import Any, Callable
 
@@ -20,6 +21,7 @@ from .batch_runner import _pid_is_alive, _process_start_id
 from .data_paths import DATA_DIR_ENV, data_root
 from .llm import SUPPORTED_LLM_PROVIDERS
 from .review_policy import load_ai_review
+from .reading_review import load_reading, suggest_reading
 from .storage import atomic_write_json, file_lock
 
 _ACTIVE = {"queued", "running"}
@@ -265,12 +267,18 @@ def start_ai_review_batch(
     only_pending: bool = True,
     retry_failed: bool = False,
     folders: list[str | Path] | None = None,
+    reading: bool = False,
+    workers: int = 1,
     max_attempts: int = 3,
     consecutive_failure_limit: int = 5,
     retry_base_seconds: float = 1.0,
     **llm_options: Any,
 ) -> dict:
     root = _root(out_dir)
+    if type(reading) is not bool or type(workers) is not int or not 1 <= workers <= (8 if reading else 1):
+        raise ValueError('仅整理建议支持 1 到 8 个并发任务')
+    if reading and folders is None:
+        raise ValueError('请指定需要整理的菜谱')
     if provider not in SUPPORTED_LLM_PROVIDERS - {"none"}:
         raise ValueError("请先选择可用的 AI 服务")
     if limit is not None and (type(limit) is not int or limit <= 0):
@@ -299,17 +307,21 @@ def start_ai_review_batch(
         if retry_failed:
             latest: dict[str, str] = {}
             for batch in batches:
+                if batch.get('reading', False) != reading:
+                    continue
                 for item in batch["items"]:
                     latest.setdefault(item["folder"], item["status"])
             candidates = [path for path in candidates if latest.get(path.relative_to(root).as_posix()) == "failed"]
             only_pending = False
         if only_pending:
-            candidates = [path for path in candidates if load_ai_review(path) is None]
+            existing = load_reading if reading else load_ai_review
+            candidates = [path for path in candidates if existing(path) is None]
         if limit is not None:
             candidates = candidates[:limit]
         state = {
             "schema_version": 1, "batch_id": "audit-" + uuid.uuid4().hex[:16], "out_dir": str(root),
             "created_at": _now(), "status": "completed", "provider": provider,
+            "reading": reading, "workers": workers,
             "llm_options": llm_options, "only_pending": only_pending, "stop_requested": False,
             "max_attempts": max_attempts, "consecutive_failure_limit": consecutive_failure_limit,
             "retry_base_seconds": retry_base_seconds, "consecutive_failures": 0,
@@ -403,21 +415,11 @@ def run_ai_review_batch(out_dir: str | Path, batch_id: str, run_token: str) -> d
             current.update(status="running", pid=os.getpid(), process_start_id=_identity(os.getpid()))
         _update(root, batch_id, begin)
 
-    while True:
-        state = _read(root, batch_id)
-        if state.get("run_token") != run_token:
-            return state
-        pending = next((index for index, item in enumerate(state["items"]) if item["status"] == "pending"), None)
-        limit_reached = (state.get("run_limit", 0) > 0 and
-                         state.get("run_processed", 0) >= state["run_limit"])
-        if pending is None or state.get("stop_requested") or limit_reached:
-            def finish(current: dict) -> None:
-                current.update(status=("paused" if pending is not None else
-                                       "completed_with_errors" if current["failed"] else "completed"),
-                               current_folder=None, finished_at=_now(),
-                               pause_reason=("requested" if current.get("stop_requested") else "batch_limit")
-                               if pending is not None else None)
-            return _update(root, batch_id, finish)
+    reading = state.get('reading', False)
+    existing = load_reading if reading else load_ai_review
+    process = suggest_reading if reading else review_recipe
+
+    def run_item(pending: int, state: dict) -> None:
         name = state["items"][pending]["folder"]
         def starting(current: dict) -> None:
             current["items"][pending].update(status="running", started_at=_now(), error=None)
@@ -425,7 +427,7 @@ def run_ai_review_batch(out_dir: str | Path, batch_id: str, run_token: str) -> d
         _update(root, batch_id, starting)
         try:
             folder = _folder(root, name)
-            if state["only_pending"] and load_ai_review(folder) is not None:
+            if state["only_pending"] and existing(folder) is not None:
                 result = {"status": "skipped", "error": None, "error_kind": None}
             else:
                 for retry_index in range(state.get("max_attempts", 3)):
@@ -436,14 +438,14 @@ def run_ai_review_batch(out_dir: str | Path, batch_id: str, run_token: str) -> d
                                          "run_token": run_token})
                     _update(root, batch_id, attempt_start)
                     try:
-                        review = review_recipe(folder, provider=state["provider"], only_pending=state["only_pending"], **state["llm_options"])
+                        review = process(folder, provider=state["provider"], only_pending=state["only_pending"], **state["llm_options"])
                     except Exception as exc:
                         kind = _error_kind(exc)
                         result = {"status": "failed", "error": f"{type(exc).__name__}: {exc}"[:2000], "error_kind": kind}
                         def attempt_failed(current: dict) -> None:
                             current["items"][pending]["attempts"][-1].update(result, finished_at=_now())
                         _update(root, batch_id, attempt_failed)
-                        if kind != "transient" or retry_index + 1 >= state.get("max_attempts", 3):
+                        if (kind != 'transient' and not (reading and kind == 'validation')) or retry_index + 1 >= state.get('max_attempts', 3):
                             break
                         delay = min(30.0, state.get("retry_base_seconds", 1.0) * 2 ** retry_index)
                         def retrying(current: dict) -> None:
@@ -465,14 +467,42 @@ def run_ai_review_batch(out_dir: str | Path, batch_id: str, run_token: str) -> d
                 raise RuntimeError("审核 worker 标识已过期")
             current["items"][pending].update(result, finished_at=_now())
             current["run_processed"] = current.get("run_processed", 0) + 1
-            current["current_folder"] = None
+            current['current_folder'] = next((item['folder'] for item in current['items'] if item['status'] == 'running'), None)
             current["consecutive_failures"] = current.get("consecutive_failures", 0) + 1 if result["status"] == "failed" else 0
             if (result.get("error_kind") == "configuration" or
                     current["consecutive_failures"] >= current.get("consecutive_failure_limit", 5)):
-                current.update(status="paused", pause_reason=("configuration" if result.get("error_kind") == "configuration" else "consecutive_failures"),
+                current.update(stop_requested=True, pause_reason=("configuration" if result.get("error_kind") == "configuration" else "consecutive_failures"),
                                error=("模型配置错误，请修正配置后重试" if result.get("error_kind") == "configuration" else "连续失败已达到阈值，自动暂停以避免重复消耗"),
                                finished_at=_now())
-        updated = _update(root, batch_id, finished)
+        _update(root, batch_id, finished)
         print(f"{_now()} {name}: {result['status']}", flush=True)
-        if updated["status"] == "paused":
-            return updated
+
+    def finish(current: dict) -> None:
+        paused = current['pending'] or current.get('pause_reason') in ('configuration', 'consecutive_failures')
+        current.update(status='paused' if paused else 'completed_with_errors' if current['failed'] else 'completed',
+                       current_folder=None, finished_at=_now())
+        if paused and not current.get('pause_reason'):
+            current['pause_reason'] = 'requested' if current.get('stop_requested') else 'batch_limit'
+
+    workers = state.get('workers', 1)
+    running = {}
+    with ThreadPoolExecutor(max_workers=workers) as pool:
+        while True:
+            state = _read(root, batch_id)
+            if state.get('run_token') != run_token:
+                return state
+            slots = workers - len(running)
+            if state.get('run_limit'):
+                in_progress = sum(state['items'][index]['status'] in ('pending', 'running') for index in running.values())
+                slots = min(slots, state['run_limit'] - state['run_processed'] - in_progress)
+            if not state.get('stop_requested') and slots > 0:
+                pending = [index for index, item in enumerate(state['items'])
+                           if item['status'] == 'pending' and index not in running.values()]
+                for index in pending[:slots]:
+                    running[pool.submit(run_item, index, state)] = index
+            if not running:
+                return _update(root, batch_id, finish)
+            done, _ = wait(running, return_when=FIRST_COMPLETED)
+            for future in done:
+                running.pop(future)
+                future.result()

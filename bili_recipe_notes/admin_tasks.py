@@ -22,6 +22,7 @@ from .data_paths import creators_dir, resolve_stored_path, state_dir
 from .file_cache import file_fingerprint, fingerprint_is_stable
 from .mobile_sync import normalize_source_url
 from .pipeline import BatchJobOptions
+from .reading_review import reading_candidates
 from .storage import read_json
 
 KINDS = {"full-refresh": "完整更新数据库", "generation": "采集与生成", "review": "AI 菜谱审核", "frames": "AI 菜品选图", "dish-info": "菜品介绍", "creators": "UP 主链接更新", "settings": "数据与知识库"}
@@ -131,7 +132,8 @@ def summarize(kind: str, state: dict, *, detail: bool = False, log: str = "") ->
         eta = remaining * (sum(durations)/len(durations) if durations else 90)
     resumable = any(item.get("status") in {"pending", "running"}
                     and not (scoped_retry and item.get("folder") in state.get("run_targets", [])) for item in items)
-    result = {"id": state["batch_id"], "kind": kind, "title": "AI 生成示意封面" if kind == "frames" and options.get("backend") == "flux" else KINDS[kind], "status": status,
+    title = 'AI 整理口播稿' if state.get('reading') else KINDS[kind]
+    result = {"id": state["batch_id"], "kind": kind, "title": "AI 生成示意封面" if kind == "frames" and options.get("backend") == "flux" else title, "status": status,
               "total": total, "processed": processed, "completed": completed, "failed": failed,
               "skipped": skipped, "not_found": not_found, "needs_review": needs_review,
               "pending": pending, "run_limit": run_limit, "run_processed": run_processed,
@@ -521,9 +523,11 @@ def _start(ctx, body: StartTask):
     if body.kind == "frames":
         state = frames.start_frame_selection_batch(config.out_dir, **common, cookies=config.cookies, **options)
     else:
-        extra = {"web_search"} if body.kind == "dish-info" else {"max_attempts", "consecutive_failure_limit", "retry_base_seconds"}
+        extra = {"web_search"} if body.kind == "dish-info" else {"max_attempts", "consecutive_failure_limit", "retry_base_seconds", "reading"}
         if set(options) - LLM_KEYS - extra:
             raise ValueError("未知模型参数")
+        if options.get('reading') and folders is None:
+            common['folders'] = reading_candidates(ctx.store)
         merged = {**_llm_options(config), **options}
         function = reviews.start_ai_review_batch if body.kind == "review" else introductions.start_dish_info_batch
         state = function(config.out_dir, **common, **merged)

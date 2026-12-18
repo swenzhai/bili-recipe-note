@@ -1,0 +1,90 @@
+import json
+
+import pytest
+
+from bili_recipe_notes import ai_review, ai_review_runner, reading_review
+from bili_recipe_notes.review_policy import get_review_state, list_review_history, load_ai_review, set_ai_review_visibility
+from test_ai_review import answer, mock_answer, write_recipe
+from test_ai_review_runner import launch_without_worker
+
+
+def suggestion():
+    return {'title': '炒鸡蛋', 'ingredients': [['鸡蛋', '两个', [0]]], 'seasonings': [['盐', '少许', [0]]],
+            'steps': [['炒制', '加少许盐，中火炒熟。', [0]]], 'questions': []}
+
+
+def test_reading_batch_resumes_without_replacing_reviews(monkeypatch, tmp_path, launch_without_worker):
+    mock_answer(monkeypatch, answer())
+    folders = [write_recipe(tmp_path, str(index)) for index in range(4)]
+    originals = {path: path.read_bytes() for folder in folders for path in folder.iterdir()}
+    for folder in folders:
+        ai_review.review_recipe(folder)
+    set_ai_review_visibility(folders[0], 'visible')
+    previous = load_ai_review(folders[0])
+    monkeypatch.setattr(reading_review, 'complete_markdown_prompt', lambda *args, **options: json.dumps(suggestion()))
+    batch = ai_review_runner.start_ai_review_batch(tmp_path, folders=folders, reading=True, workers=3, run_limit=2)
+    paused = ai_review_runner.run_ai_review_batch(tmp_path, batch['batch_id'], batch['run_token'])
+    assert paused['completed'] == 2 and paused['status'] == 'paused'
+    resumed = ai_review_runner.resume_ai_review_batch(tmp_path, batch['batch_id'])
+    done = ai_review_runner.run_ai_review_batch(tmp_path, batch['batch_id'], resumed['run_token'])
+    assert done['completed'] == 4 and done['status'] == 'completed'
+    assert ai_review_runner.start_ai_review_batch(tmp_path, folders=folders, reading=True)['total'] == 0
+    assert all(path.read_bytes() == original for path, original in originals.items())
+    assert list_review_history(folders[0])[0]['review'] == previous
+    current = load_ai_review(folders[0])
+    assert current.pop('reading_suggestion')['content'] == suggestion()
+    assert current == previous
+
+
+def test_reading_requires_matching_archive_and_current_transcript(monkeypatch, tmp_path):
+    folder = write_recipe(tmp_path)
+    alternate = write_recipe(tmp_path, 'archive')
+    (folder / 'transcript.json').unlink()
+    mock_answer(monkeypatch, answer('uncertain'))
+    ai_review.review_recipe(folder)
+    for path in (folder, alternate):
+        (path / 'sync-meta.json').write_text(json.dumps({'recipe_id': 'same', 'source_identity': path.name}))
+    with pytest.raises(ValueError, match='同源'):
+        reading_review.suggest_reading(folder, provider='local')
+    (alternate / 'sync-meta.json').write_bytes((folder / 'sync-meta.json').read_bytes())
+    monkeypatch.setattr(reading_review, 'complete_markdown_prompt', lambda *args, **options: json.dumps(suggestion()))
+    reading_review.suggest_reading(folder, provider='local')
+    assert reading_review.load_reading(folder)['title'] == '炒鸡蛋'
+    (alternate / 'transcript.json').write_text('[]')
+    assert reading_review.load_reading(folder) is None
+    assert load_ai_review(folder)['classification'] == 'uncertain'
+
+
+def test_reject_unsupported_parameters_and_bad_source_rows():
+    data = suggestion()
+    data['steps'][0][1] = '大火炒10分钟'
+    with pytest.raises(ValueError, match='参数'):
+        reading_review._validate(data, [{'text': '中火炒熟'}])
+    with pytest.raises(ValueError, match='参数'):
+        reading_review._validate(data, [{'text': '大火炒10秒'}])
+    assert reading_review._validate(data, [{'text': '大火炒10分鐘'}])['steps'] == data['steps']
+    data['steps'][0][2] = [-1]
+    with pytest.raises(ValueError, match='字幕引用'):
+        reading_review._validate(data, [{'text': '中火炒熟'}])
+
+
+def test_frame_subtitles_refine_suggestion_only(monkeypatch, tmp_path):
+    folder = write_recipe(tmp_path)
+    recipe = json.loads((folder / 'recipe.json').read_text())
+    recipe['steps'][0]['screenshot_path'] = 'step.jpg'
+    (folder / 'recipe.json').write_text(json.dumps(recipe))
+    (folder / 'step.jpg').write_bytes(b'original-frame')
+    mock_answer(monkeypatch, answer())
+    ai_review.review_recipe(folder)
+    monkeypatch.setattr(reading_review, 'complete_markdown_prompt', lambda *args, **options: json.dumps(suggestion()))
+    first = reading_review.suggest_reading(folder, provider='local')
+    caption = {'step': 0, 'line': 0, 'text': '两个鸡蛋，加少许盐，中火炒熟。'}
+    reading_review.revise_reading(folder, suggestion(), generated_at=first['reading_suggestion']['generated_at'],
+                                  captions=[caption])
+    result = reading_review.reading_document(folder, recipe, get_review_state(folder))
+    assert result['steps'][0]['original_step_index'] == 0
+    assert result['steps'][0]['evidence'] == '画面字幕：' + caption['text']
+    assert list_review_history(folder)[0]['review'] == first
+    (folder / 'step.jpg').write_bytes(b'changed-frame')
+    assert reading_review.load_reading(folder) is None
+    assert load_ai_review(folder)['status'] == 'completed'

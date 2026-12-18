@@ -13,6 +13,15 @@ const compiled = ts.transpileModule(source, {
 const { RecipeContent, safeSourceUrl } = await import(`data:text/javascript;base64,${Buffer.from(compiled).toString("base64")}`);
 const render = recipe => renderToStaticMarkup(React.createElement(RecipeContent, { recipe, renderImage: (digest, alt) => React.createElement("img", { src: `/test/${digest}`, alt }) }));
 
+test('menu distinguishes suggestions from confirmed instructions and stale introductions', () => {
+  const html = render({title: '炒蛋', reading_suggestion: true, uncertain_points: ['油量待确认'],
+    dish_info: {method: '原稿错误'}, steps: [{ title: '翻炒', action: '炒匀' }]});
+  assert.match(html, /AI 整理建议/);
+  assert.match(html, /油量待确认/);
+  assert.match(html, /炒匀/);
+  assert.doesNotMatch(html, /原稿错误/);
+});
+
 test("the dish detail renders cached ingredients, seasoning and actual cooking instructions", () => {
   const html = render({
     id: "egg", title: "炒鸡蛋", creator_name: "家常厨房", source_url: "https://www.bilibili.com/video/BVdemo",

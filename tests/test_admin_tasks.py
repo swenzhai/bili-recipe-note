@@ -48,6 +48,20 @@ def test_video_links_are_deduplicated_and_multi_part_identity_is_retained():
     ]) == ["https://www.bilibili.com/video/BV13p411d7oQ", "https://www.bilibili.com/video/BV13p411d7oQ?p=2", "https://b23.tv/AbCd1"]
 
 
+def test_reading_queue_selects_only_visible_drafts_and_preserves_source(setup):
+    for folder in (setup.first, setup.second):
+        recipe_path = folder / 'recipe.json'
+        document = json.loads(recipe_path.read_text())
+        document['steps'] = [{'title': '步骤1', 'action': '咱们来炒菜'}]
+        atomic_write_json(recipe_path, document)
+    set_ai_review_visibility(setup.second, 'hidden')
+    setup.ctx.store.index_recipes()
+    batch = tasks._start(setup.ctx, tasks.StartTask(kind='review', create_only=True, options={'reading': True}))
+    assert batch['title'] == 'AI 整理口播稿'
+    assert [item['folder'] for item in batch['items']] == ['up/a']
+    assert batch['status'] == 'pending'
+
+
 def test_upload_mp4_and_create_mixed_generation_queue(setup, monkeypatch):
     import av
     import io

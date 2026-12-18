@@ -27,6 +27,7 @@ from .pipeline import (capture_recipe_cover_candidate, mark_recipe_cover_unavail
                        save_recipe_cover_content, suggest_recipe_cover_screenshots)
 from .recipe_extractor import Recipe
 from .quality import browsing_quality
+from .reading_review import reading_document
 from .review_policy import get_review_state, review_content_fingerprint
 from .screenshot import crop_screenshot_box_content
 from .storage import atomic_write_bytes, atomic_write_json, atomic_write_text, file_lock
@@ -231,6 +232,7 @@ def create_router(ctx: AdminContext) -> APIRouter:
                 candidate["candidate_revision"] = _frame_revision(image, image_path.read_bytes())
         note_path = inside(folder / "note.md", folder)
         result = {"id": recipe_id, "recipe": recipe, "revision": version, "review": state,
+                'reading_recipe': reading_document(folder, recipe, state),
                 'quality': asdict(browsing_quality(folder)),
                 "visibility": policy, "note": note_path.read_text(encoding="utf-8") if note_path.is_file() else "",
                 "source": read_object(inside(folder / "source.json", folder), {}),

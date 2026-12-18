@@ -8,12 +8,17 @@ export function safeSourceUrl(value?: string): string | undefined {
 }
 
 export function RecipeContent({ recipe, renderImage }: { recipe: Recipe; renderImage?: (digest: string, alt: string) => ReactNode }) {
-  const info = recipe.dish_info;
+  const info = recipe.reading_suggestion ? undefined : recipe.dish_info;
   const names = (recipe.ingredients || []).map(item => item.name).filter(Boolean);
   const summary = info?.summary || recipe.summary || (names.length ? `主要用料：${names.join("、")}。` : "这道菜暂时没有单独的介绍，可查看下方做法。");
   const method = info?.method || (recipe.steps || []).map(step => step.title || step.action).filter(Boolean).slice(0, 4).join(" → ");
   const source = safeSourceUrl(recipe.source_url);
   return <>
+    {recipe.reading_suggestion && <section className="dishTips">
+      <strong>AI 整理建议 · 待核对</strong>
+      {recipe.uncertain_points?.length ? <details open={!recipe.steps?.length}><summary>需对照原视频确认的内容（{recipe.uncertain_points.length}）</summary>
+        <ul>{recipe.uncertain_points.map((point, index) => <li key={index}>{point}</li>)}</ul></details> : null}
+    </section>}
     <section className="dishIntroduction" aria-labelledby="dish-introduction-heading">
       <h2 id="dish-introduction-heading">菜品简介</h2><p>{summary}</p>
       {method && <><h3>做法概览</h3><p>{method}</p></>}

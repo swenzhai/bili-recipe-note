@@ -80,6 +80,7 @@ export default function TasksPage({ navigate, search = window.location.search }:
   const [nextRun, setNextRun] = useState<{ key: string; value: number } | null>(null);
   const [itemFilter, setItemFilter] = useState('all');
   const [onlyPending, setOnlyPending] = useState(true);
+  const [reading, setReading] = useState(query.get('mode') === 'reading');
   const [webSearch, setWebSearch] = useState(false);
   const [provider, setProvider] = useState('');
   const [model, setModel] = useState('');
@@ -201,6 +202,7 @@ export default function TasksPage({ navigate, search = window.location.search }:
         ? generateCover ? { backend: 'flux', generation_prompt: generationPrompt, generation_reference: generationReference, generation_auto_reference: generationReference, skip_confirmed: false, published_only: false } : { requirement, device, threads, coarse_limit: coarse, fine_limit: fine, keep_video: keepVideo, skip_confirmed: skipConfirmed,
             ...(frameModel.trim() ? { model: frameModel.trim() } : {}), ...(python.trim() ? { python_executable: python.trim() } : {}) }
         : { ...(provider ? { provider } : {}), ...(kind === 'dish-info' ? { web_search: webSearch } : {}),
+            ...(kind === 'review' && reading ? { reading: true } : {}),
             ...(model.trim() && ['codex', 'openai'].includes(provider) ? { [provider === 'codex' ? 'codex_model' : 'openai_model']: model.trim() } : {}) };
       const task = await post<Task>('/tasks', { kind, ...queueOptions(kind, limit, runLimit, createOnly), only_pending: onlyPending, options, ...(recipeIds.length ? { recipe_ids: recipeIds } : {}) });
       setShowCreate(false); setDetail(task); setRevision(value => value + 1);
@@ -228,6 +230,8 @@ export default function TasksPage({ navigate, search = window.location.search }:
         <label className="adm-field">本批执行数量（0 表示全部）<input type="number" min="0" max="10000" value={runLimit} onChange={event => setRunLimit(Number(event.target.value))} /></label></div>
       <p className="adm-muted">默认将当前范围全部加入列表，先执行 10 条；达到本批数量后自动暂停，其余条目保留待执行。可在任务详情调整下一批数量并继续。</p>
       <label className="adm-task-check"><input type="checkbox" checked={onlyPending} onChange={event => setOnlyPending(event.target.checked)} />跳过已有有效结果</label>
+      {kind === 'review' && <><label className="adm-task-check"><input type="checkbox" checked={reading} onChange={event => setReading(event.target.checked)} />整理口播稿</label>
+        {reading && <p className="adm-muted">从字幕提炼标题、用料与步骤，保留原稿和已有审核。{recipeIds.length ? '处理已选的菜谱。' : '自动筛选可见的口播稿和沿用视频标题的待确认内容。'}需先完成基础审核。</p>}</>}
       {kind === 'frames' ? <><label className="adm-field">封面任务模式<select value={generateCover ? 'generate' : 'select'} onChange={event => setGenerateCover(event.target.value === 'generate')}><option value="select">从视频或 PDF 选图</option><option value="generate">AI 生成示意封面</option></select></label>{generateCover ? <><label className="adm-field">画面风格与补充要求<textarea value={generationPrompt} maxLength={2000} required onChange={event => setGenerationPrompt(event.target.value)} /></label><label className="adm-task-check"><input type="checkbox" checked={generationReference} onChange={event => setGenerationReference(event.target.checked)} />优先使用当前封面作为参考图，无图时按提示词生成</label><p className="adm-notice">每道菜生成 1 张 1024×1024 示意图，自动结合菜名、食材和做法；为所有可展示菜品生成独立候选，保留人工确认的封面。结果需在封面审核中确认，不是实拍照片。</p><p className="adm-muted">A30 单次实测约 40–90 秒/道（含加载，仅供参考）。预计本批：{duration((runLimit || limit || recipeIds.length) * 90 || null)}；启动后按实际完成耗时更新剩余时间。</p></> : <><label className="adm-field">想选取什么画面<textarea value={requirement} required rows={2} onChange={event => setRequirement(event.target.value)} /></label>
         <label className="adm-task-check"><input type="checkbox" checked={skipConfirmed} onChange={event => setSkipConfirmed(event.target.checked)} />保留已人工确认的封面</label>
         <p className="adm-muted">生成的候选图会等待人工裁剪与确认；“无匹配画面”会单独记录。</p>

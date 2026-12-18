@@ -23,6 +23,7 @@ from .cover_policy import has_manually_approved_cover
 from .dish_info import DISH_INFO_FILE_NAME, load_dish_info
 from .file_cache import file_fingerprint, fingerprint_is_stable, read_json_cached
 from .review_policy import AI_REVIEW_FILE_NAME, get_review_state, resolve_recipe_visibility
+from .reading_review import reading_dependencies, reading_document
 from .sync_common import (
     SCHEMA_VERSION, DATABASE_SCHEMA_VERSION, PROTOCOL_VERSION, MAX_SYNC_OPERATIONS, MAX_SYNC_CHANGES,
     MAX_PRACTICE_PHOTO_BYTES, PAIRING_TTL_MINUTES, DEVICE_SEEN_INTERVAL_SECONDS, DATABASE_FILE_NAME,
@@ -554,6 +555,9 @@ class MobileSyncStore(RecipeIndex, MealOperations, PracticeOperations):
             "recipe.json", "source.json", "job.json", AI_REVIEW_FILE_NAME,
             "transcript.json", "note.md", SYNC_META_FILE_NAME, DISH_INFO_FILE_NAME,
         )]
+        input_fingerprint = tuple(file_fingerprint(path) for path in dependencies)
+        review_state = get_review_state(folder)
+        dependencies.extend(reading_dependencies(folder, review_state))
         dependencies.append(source_output_folder(folder) / DISH_PLAN_FILE_NAME)
         from .cover_policy import automatic_cover_dependencies
         dependencies.extend(automatic_cover_dependencies(folder, self.out_dir))
@@ -569,11 +573,11 @@ class MobileSyncStore(RecipeIndex, MealOperations, PracticeOperations):
                 dependencies.append(path)
         dependencies = list(dict.fromkeys(dependencies))
         fingerprint = tuple(file_fingerprint(path) for path in dependencies)
-        if fingerprint[0] != recipe_fingerprint:
+        if fingerprint[0] != recipe_fingerprint or fingerprint[:len(input_fingerprint)] != input_fingerprint:
             raise OSError("菜谱在索引期间发生变化，保留上次可用版本")
-        review_state = get_review_state(folder)
         review = review_state["ai_review"]
-        payload = {**recipe, "id": recipe_id, "schema_version": SCHEMA_VERSION}
+        reading = reading_document(folder, recipe, review_state)
+        payload = {**(reading or recipe), "id": recipe_id, "schema_version": SCHEMA_VERSION}
         payload.pop("dish_info", None)
         dish_info = load_dish_info(folder)
         if dish_info:
@@ -584,7 +588,7 @@ class MobileSyncStore(RecipeIndex, MealOperations, PracticeOperations):
                 ) if key in dish_info
             }
         if review:
-            original_tags = recipe.get("tags") if isinstance(recipe.get("tags"), list) else []
+            original_tags = payload.get("tags") if isinstance(payload.get("tags"), list) else []
             payload["tags"] = list(dict.fromkeys(
                 tag.strip() for tag in [*original_tags, *review["tags"]]
                 if isinstance(tag, str) and tag.strip()

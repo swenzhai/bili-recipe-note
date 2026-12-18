@@ -219,6 +219,8 @@ def review_recipe(
                     payload[key] = current[key]
         if isinstance(current.get("manual_review"), dict):
             payload["manual_review"] = current["manual_review"]
+        if isinstance(current.get('reading_suggestion'), dict) and current.get('input_fingerprint') == fingerprint:
+            payload['reading_suggestion'] = current['reading_suggestion']
         archive_review(folder, current or None, event="ai_rereview")
         atomic_write_json(target, payload, backup=False)
     return payload
