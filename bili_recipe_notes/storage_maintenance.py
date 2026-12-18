@@ -22,6 +22,7 @@ class Retention(BaseModel):
     model_config = ConfigDict(extra='forbid', strict=True)
     automatic: bool = False
     backups: bool = False
+    volumes: bool = False
     failed_days: int = Field(default=14, ge=7, le=30)
     trash_days: int = Field(default=30, ge=7, le=365)
     export_days: int = Field(default=30, ge=7, le=365)
@@ -42,7 +43,19 @@ def _load(store) -> dict:
 
 
 def settings(store) -> dict:
-    return {**_load(store), 'snapshots': backups(store.project_root)}
+    from .catalog import has_search
+    with store._connect() as connection:
+        page_size = connection.execute('PRAGMA page_size').fetchone()[0]
+        health = {
+            'version': connection.execute('PRAGMA user_version').fetchone()[0],
+            'size': page_size * connection.execute('PRAGMA page_count').fetchone()[0],
+            'reusable': page_size * connection.execute('PRAGMA freelist_count').fetchone()[0],
+            'available': shutil.disk_usage(store.database_path.parent).free,
+            'indexed': connection.execute('SELECT count(*) FROM admin_recipe_cards').fetchone()[0],
+            'queued': connection.execute('SELECT count(*) FROM index_queue').fetchone()[0],
+            'fts': has_search(connection),
+        }
+    return {**_load(store), 'snapshots': backups(store.project_root), 'database': health}
 
 
 def configure(store, policy: Retention) -> dict:
@@ -197,14 +210,25 @@ def _plan(store, state, now):
 def maintain(store, *, revision: str | None = None, scheduled=False, now=None) -> dict:
     now = now or datetime.now(timezone.utc)
     path = _state(store)
-    with file_lock(path, stale_after=3600):
+    with file_lock(path, stale_after=86400):
         state = _load(store)
         policy = state['policy']
         if scheduled:
-            if state.get('last_day') == now.date().isoformat() or not (policy['automatic'] or policy['backups']):
+            if state.get('last_day') == now.date().isoformat() or not (policy['automatic'] or policy['backups'] or policy['volumes']):
                 return {}
-            if policy['backups']:
+            if policy['backups'] or policy['volumes']:
                 backup_database(store.project_root, store.database_path)
+            if policy['volumes']:
+                from .data_backup import backup
+                if store.out_dir != state_dir(store.project_root).parent / 'recipes':
+                    raise ValueError('定时分卷备份需要使用数据根目录下的 recipes')
+                full = _age_days(state.get('last_full'), now) not in range(7)
+                result = backup(store.project_root, exports_dir(store.project_root) / 'backups', 14,
+                                incremental=not full, volume_mib=4096)
+                if full:
+                    state['last_full'] = now.isoformat()
+                state['last_volume'] = {'name': result.path.name, 'bytes': result.archive_size_bytes,
+                                        'files': result.file_count, 'time': now.isoformat()}
         if not scheduled or policy['automatic']:
             from .frame_selection_runner import _tasks
             with store.index_lock(), file_lock(_tasks(store.out_dir) / 'control', stale_after=3600):

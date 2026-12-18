@@ -4,7 +4,7 @@ import asyncio
 import json
 from contextlib import asynccontextmanager, suppress
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 
 from fastapi import Depends, FastAPI, Header, HTTPException, Request, Response, status
 from fastapi.middleware.gzip import GZipMiddleware
@@ -51,6 +51,10 @@ class DetailRequest(BaseModel):
     ids: list[str] = Field(min_length=1, max_length=40)
 
 
+class ScreeningRequest(BaseModel):
+    avoid: str = Field(min_length=1, max_length=7600)
+
+
 class SyncRequest(BaseModel):
     schema_version: int = SCHEMA_VERSION
     cursor: int = Field(default=0, ge=0)
@@ -58,6 +62,7 @@ class SyncRequest(BaseModel):
     capabilities: list[str] | None = None
     menu_page: MenuPage | None = None
     restore_epoch: str | None = Field(default=None, max_length=64)
+    prefer_summaries: bool = False
 
 
 def create_app(
@@ -209,13 +214,27 @@ def create_app(
             if page and set(page) != {'revision', 'after', 'section'}:
                 raise ValidationError('菜单分页参数不完整')
             return JSONResponse(store.sync(device['id'], payload.cursor, payload.operations, payload.capabilities,
-                                           menu_page=page, restore_epoch=payload.restore_epoch))
+                                           menu_page=page, restore_epoch=payload.restore_epoch,
+                                           prefer_summaries=payload.prefer_summaries))
         except ValidationError as exc:
             raise HTTPException(status_code=422, detail=str(exc)) from exc
 
     @app.post('/api/v1/recipes/details')
     def recipe_details(payload: DetailRequest, device: dict[str, Any] = Depends(authenticated_device)) -> JSONResponse:
         return JSONResponse({'items': store.recipe_details(payload.ids)})
+
+    @app.post('/api/v1/recipes/screen')
+    def screen(payload: ScreeningRequest, device: dict[str, Any] = Depends(authenticated_device)):
+        import re
+        from .catalog import normalize
+        avoid = set(re.split(r'[、，,；;\s]+', normalize(payload.avoid))) - {''}
+        if not avoid or len(avoid) > 128:
+            raise HTTPException(422, '请填写 1 至 128 个忌口词')
+        with store._connect() as connection:
+            rows = connection.execute('''SELECT card.id,recipe.revision,card.search_text FROM admin_recipe_cards card
+                JOIN recipes recipe ON recipe.id=card.id WHERE card.hidden=0 AND recipe.published=1
+                AND recipe.deleted_at IS NULL AND card.search_text IS NOT NULL AND card.source_hash=recipe.content_hash''')
+            return JSONResponse({'items': [[row[0], row[1]] for row in rows if not any(term in row[2] for term in avoid)]})
 
     @app.get("/api/v1/events")
     async def events(
@@ -291,12 +310,20 @@ def create_app(
             raise HTTPException(status_code=413 if "5 MiB" in str(exc) else 422, detail=str(exc)) from exc
 
     @app.get("/api/v1/assets/{digest}")
-    def download_asset(digest: str, device: dict[str, Any] = Depends(authenticated_device)):
+    def download_asset(digest: str, device: dict[str, Any] = Depends(authenticated_device),
+                       size: Literal['320', '800'] | None = None):
         del device
         found = store.asset_path(digest)
         if not found:
             raise HTTPException(status_code=404, detail="Asset not found")
         path, mime_type = found
+        if size:
+            from .image_variants import variant
+            try:
+                return Response(variant(store.project_root, path, digest, int(size)), media_type='image/webp',
+                                headers={'Cache-Control': 'private, max-age=86400'})
+            except (OSError, ValueError) as error:
+                raise HTTPException(404, '图片不可用') from error
         return FileResponse(path, media_type=mime_type, filename=path.name)
 
     from .admin_api import create_admin_router

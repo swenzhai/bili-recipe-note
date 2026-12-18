@@ -3,6 +3,7 @@
 export type Recipe = {
   id: string;
   menu_revision?: number;
+  viewed_at?: number;
   summary_only?: boolean;
   cover_source_kind?: string;
   cover_source_label?: string;
@@ -149,12 +150,37 @@ export function menuRecipes(recipes: Recipe[]): Recipe[] {
     .sort((first, second) => Number(Boolean(second.recommended)) - Number(Boolean(first.recommended)) || recipeTitleCollator.compare(first.title, second.title));
 }
 
-export function detailBatch(recipes: Recipe[], selected: string | null, meal: Meal | null) {
+export function detailBatch(recipes: Recipe[], selected: string | null, meal: Meal | null, pinned: string[] = []) {
   const priority = new Set(meal?.selections.map(item => item.recipe_id));
-  const missing = recipes.filter(item => item.summary_only && item.published !== false);
-  if (selected && missing.some(item => item.id === selected)) return [selected];
-  return missing.sort((first, second) => Number(priority.has(second.id)) - Number(priority.has(first.id)))
-    .slice(0, 40).map(item => item.id);
+  const missing = new Set(recipes.filter(item => item.summary_only && item.published !== false).map(item => item.id));
+  if (selected && missing.has(selected)) return [selected];
+  pinned.forEach(id => priority.add(id));
+  return [...priority].filter(id => missing.has(id)).slice(0, 40);
+}
+
+export function frequentDishes(practices: Practice[]) {
+  const counts = new Map<string, number>();
+  for (const log of practices) counts.set(log.recipe_id, (counts.get(log.recipe_id) || 0) + 1);
+  return [...counts].filter(([, count]) => count >= 2).sort((first, second) => second[1] - first[1])
+    .slice(0, 30).map(([id]) => id);
+}
+
+export function retainDetails(recipes: Recipe[], pinned: string[], meal: Meal | null, selected: string | null, limit = 100) {
+  const keep = new Set([...pinned, ...(meal?.selections.map(item => item.recipe_id) || []), selected]);
+  const ordinary = recipes.filter(item => item.menu_revision && !item.summary_only && !keep.has(item.id));
+  if (ordinary.length <= limit) return recipes;
+  const evict = new Set(ordinary.sort((first, second) => (second.viewed_at || 0) - (first.viewed_at || 0)).slice(limit));
+  return recipes.map(item => {
+    if (!evict.has(item)) return item;
+    const { id, menu_revision, title, category, total_time, tags, creator_name, uploader, cuisine, summary, ingredients,
+      seasonings, cover_image_sha256, cover_image_status, cover_source_kind, cover_source_label, source_url, difficulty,
+      servings, recommended, published, dish_info } = item;
+    const compact = (items: Recipe['ingredients']) => items?.map(({ name, amount }) => ({ name, amount }));
+    return { id, menu_revision, title, category, total_time, tags, creator_name, uploader, cuisine, summary,
+      ingredients: compact(ingredients), seasonings: compact(seasonings), cover_image_sha256, cover_image_status,
+      cover_source_kind, cover_source_label, source_url, difficulty, servings, recommended, published,
+      dish_info: dish_info?.summary ? { summary: dish_info.summary } : undefined, summary_only: true };
+  });
 }
 
 export function fillDetails(recipes: Recipe[], details: Recipe[]) {

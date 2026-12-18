@@ -1,6 +1,15 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { createSnapshotWriter } from "../src/persistence.ts";
+import { createSnapshotWriter, recordDelta } from "../src/persistence.ts";
+
+test('incremental recipe records preserve unchanged IDs and remove tombstones', () => {
+  const keep = { id: 'keep' };
+  const previous = new Map([['keep', keep], ['gone', {id: 'gone'}]]);
+  const result = recordDelta(previous, [keep, { id: 'new' }]);
+  assert.deepEqual(result.puts, [{ id: 'new' }]);
+  assert.deepEqual(result.deletes, ['gone']);
+  assert.ok(previous.has('gone'));
+});
 
 test("cached recipe data and its cursor commit together and unrelated updates skip recipes", async () => {
   const writes = [];

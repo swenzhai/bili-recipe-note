@@ -47,7 +47,7 @@ def automatic_cover(folder, root=None):
     return None
 
 
-def automatic_cover_dependencies(folder, root):
+def automatic_cover_inputs(folder, root):
     from .frame_selection_service import _locations
     _, _, selection, key = _locations(root, folder)
     directory = selection/'runs'/key
@@ -59,4 +59,4 @@ def automatic_cover_dependencies(folder, root):
     if candidate:
         from pathlib import Path
         paths.append(Path(candidate['image_path']))
-    return paths
+    return paths, candidate

@@ -122,7 +122,10 @@ def atomic_write_text(
 
 def atomic_write_json(path: str | Path, value: Any, *, backup: bool = True) -> Path:
     text = json.dumps(value, ensure_ascii=False, indent=2) + "\n"
-    return atomic_write_text(path, text, backup=backup)
+    target = atomic_write_text(path, text, backup=backup)
+    from .index_queue import notify
+    notify(target, value)
+    return target
 
 
 def read_json(path: str | Path, *, expected_type: type | tuple[type, ...] | None = None) -> Any:

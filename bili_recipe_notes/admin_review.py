@@ -46,7 +46,7 @@ def create_router(ctx: AdminContext) -> APIRouter:
                                            evidence=body.evidence, expected_content_fingerprint=body.content_fingerprint)
             else:
                 complete_manual_ai_review(folder, expected_content_fingerprint=body.content_fingerprint)
-        warning = ctx.index_after_save()
+        warning = ctx.index_after_save(folder)
         return {"review": get_review_state(folder), "sync_warning": warning,
                 "visibility": ctx.store.recipe_visibility_states([folder]).get(str(folder), {})}
 

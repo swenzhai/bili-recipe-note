@@ -5,8 +5,10 @@ type Usage = { total: number; errors: number; groups: { name: string; bytes: num
 type Links = { reasons: string[]; records: Record<string, { description?: string; reason?: string }>; recycled: { id: string; url: string; description: string; status: string; created_at: string }[] };
 type Preview = Omit<Usage, 'errors'> & { revision: string; count: number };
 const limits = { failed_days: ['失败任务保留天数', 7, 30], trash_days: ['回收站保留天数', 7, 365], export_days: ['导出保留天数', 7, 365], log_days: ['日志保留天数', 7, 365], versions: ['每类封面保留份数', 1, 20] } as const;
-type Policy = Record<keyof typeof limits, number> & { automatic: boolean; backups: boolean };
-type Maintenance = { policy: Policy; history: (Preview & { time: string; errors: string[]; scheduled: boolean })[]; snapshots: { name: string; bytes: number }[] };
+type Policy = Record<keyof typeof limits, number> & { automatic: boolean; backups: boolean; volumes: boolean };
+type Maintenance = { policy: Policy; history: (Preview & { time: string; errors: string[]; scheduled: boolean })[]; snapshots: { name: string; bytes: number }[];
+  database: { version: number; size: number; reusable: number; available: number; indexed: number; queued: number; fts: boolean };
+  last_volume?: { name: string; bytes: number; files: number; time: string } };
 
 function size(bytes: number) {
   if (bytes < 1024) return `${bytes} B`;
@@ -80,14 +82,22 @@ export default function StorageSettings() {
       <p>到期后执行清理才会永久删除。还原时会同时恢复采集，原位置已有文件时停止。</p>
       {links.recycled.map(item => <p key={item.id}><strong>{item.description}</strong> · {new Date(item.created_at).toLocaleDateString()} · <a href={item.url} target="_blank" rel="noreferrer">原视频</a> {item.status !== 'stored' && '操作中断'} <button className="adm-btn small" disabled={busy} onClick={() => void perform(`recycle/${item.id}/restore`, {}, '已还原原始文件')}>还原</button></p>)}
     </section>}
+    {maintenance?.database && <section className="adm-panel"><h2>SQLite v{maintenance.database.version} · 数据库状态</h2>
+      <p>已索引 {maintenance.database.indexed} 道 · 待更新 {maintenance.database.queued} 项 · {maintenance.database.fts ? 'FTS5 全文搜索' : '普通搜索'}</p>
+      <p>数据库 {size(maintenance.database.size)} · 可复用 {size(maintenance.database.reusable)} · 磁盘剩余 {size(maintenance.database.available)}</p>
+      {maintenance.database.available < Math.max(5 * 1024 ** 3, maintenance.database.size * 3) && <p role="alert">磁盘空间偏低，请检查备份盘和临时文件。</p>}
+      <button className="adm-btn" disabled={busy} onClick={() => void perform('maintenance/reindex', {}, '已加入全量索引队列')}>全量检查并更新索引</button>
+    </section>}
     {maintenance && <section className="adm-panel"><h2>保留与清理</h2>
       <form key={JSON.stringify(maintenance.policy)} onChange={() => setPreview(undefined)} onSubmit={event => {
         event.preventDefault(); const values = new FormData(event.currentTarget);
-        void perform('maintenance/policy', { ...Object.fromEntries(Object.keys(limits).map(key => [key, Number(values.get(key))])), automatic: values.has('automatic'), backups: values.has('backups') }, '保留规则已保存');
+        void perform('maintenance/policy', { ...Object.fromEntries(Object.keys(limits).map(key => [key, Number(values.get(key))])), automatic: values.has('automatic'), backups: values.has('backups'), volumes: values.has('volumes') }, '保留规则已保存');
       }}>
         <div className="adm-form-grid">{(Object.keys(limits) as (keyof typeof limits)[]).map(key => <label className="adm-field" key={key}>{limits[key][0]}<input name={key} type="number" required min={limits[key][1]} max={limits[key][2]} defaultValue={maintenance.policy[key]} /></label>)}</div>
         <p><label><input type="checkbox" name="automatic" defaultChecked={maintenance.policy.automatic} /> 每日自动清理到期文件，包括回收站</label></p>
         <p><label><input type="checkbox" name="backups" defaultChecked={maintenance.policy.backups} /> 每日备份同步数据库</label></p>
+        <p><label><input type="checkbox" name="volumes" defaultChecked={maintenance.policy.volumes} /> 每日单库快照和分卷增量备份，每 7 天全量，保留最近 14 个分卷恢复点</label></p>
+        {maintenance.last_volume && <p>最近备份 {new Date(maintenance.last_volume.time).toLocaleString()} · {maintenance.last_volume.files} 项 · 新写入 {size(maintenance.last_volume.bytes)}</p>}
         <button className="adm-btn" disabled={busy}>保存规则</button>
       </form>
       <p>预览使用已保存的规则。运行中、等待续跑、已指定保留的视频和正在使用的封面不清理。</p>

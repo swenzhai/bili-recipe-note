@@ -97,10 +97,14 @@ class AdminContext:
         if not expected or revision(folder) != expected:
             raise HTTPException(409, "菜谱已发生变化，请刷新后重新确认；本次修改未保存")
 
-    def index_after_save(self) -> str | None:
+    def index_after_save(self, folder: Path) -> str | None:
         """A committed edit must not look failed when its derived index fails."""
         try:
-            result = self.store.index_recipes()
+            from .index_queue import enqueue
+            relative = folder.relative_to(self.store.out_dir).as_posix()
+            with self.store._write_connection() as connection:
+                enqueue(connection, relative)
+            result = self.store.index_recipes(pending_only=True, priority_folder=relative)
             if result.get("errors"):
                 return "内容已保存；部分菜单索引暂未更新，后台将自动重试。"
         except Exception:

@@ -6,15 +6,21 @@ export type Household = {
   members: Member[]; start: string; days: string[][];
 };
 
+export function standardName(value: string) {
+  return value.trim().toLowerCase().replaceAll('西红柿', '番茄').replace(/洋芋|马铃薯/g, '土豆')
+    .replaceAll('青葱', '小葱').replaceAll('芫荽', '香菜').replace(/包菜|圆白菜/g, '卷心菜')
+    .replaceAll('花椰菜', '菜花').replaceAll('凤梨','菠萝');
+}
+
 function words(...values: string[]) {
-  return [...new Set(values.join(' ').toLowerCase().split(/[、，,；;\s]+/).filter(Boolean))];
+  return [...new Set(standardName(values.join(' ')).split(/[、，,；;\s]+/).filter(Boolean))];
 }
 
 function supplies(recipe: Recipe) {
   return [...(recipe.ingredients || []), ...(recipe.seasonings || [])].filter(item => item.name?.trim());
 }
 
-export function suggest(recipes: Recipe[], plan: Household, history: Meal[], categories: (recipe: Recipe) => readonly string[]) {
+export function suggest(recipes: Recipe[], plan: Household, history: Meal[], categories: (recipe: Recipe) => readonly string[], checked = new Map<string, number>()) {
   const members = plan.members.filter(member => member.attending);
   const avoid = words(plan.avoid, ...members.map(member => member.avoid));
   const likes = words(plan.tastes, ...members.map(member => member.likes));
@@ -24,10 +30,11 @@ export function suggest(recipes: Recipe[], plan: Household, history: Meal[], cat
   return recipes.flatMap(recipe => {
     if (recipe.published === false) return [];
     const names = [...new Set(supplies(recipe).map(item => item.name!.trim()))];
-    const text = [recipe.title, recipe.summary, recipe.cuisine, ...(recipe.tags || []), ...names,
-      ...(recipe.steps || []).map(step => step.action)].join(' ').toLowerCase();
-    if (avoid.length && (recipe.summary_only || !names.length || avoid.some(word => text.includes(word)))) return [];
-    const missing = names.filter(name => !pantry.has(name.toLowerCase()));
+    const text = standardName([recipe.title, recipe.summary, recipe.cuisine, ...(recipe.tags || []), ...names,
+      ...(recipe.steps || []).map(step => step.action)].join(' '));
+    const unverified = recipe.summary_only && (!recipe.menu_revision || checked.get(recipe.id) !== recipe.menu_revision);
+    if (avoid.length && (unverified || !names.length || avoid.some(word => text.includes(word)))) return [];
+    const missing = names.filter(name => !pantry.has(standardName(name)));
     const stock = names.length ? 1 - missing.length / names.length : 0;
     const liked = likes.filter(word => text.includes(word));
     const disliked = dislikes.some(word => text.includes(word));
@@ -70,7 +77,7 @@ export function shoppingList(days: string[][], recipes: Recipe[], pantry: string
     const recipe = byId.get(id);
     if (!recipe) continue;
     for (const item of supplies(recipe)) {
-      const name = item.name!.trim();
+      const name = standardName(item.name!);
       const amount = item.amount?.trim() || '未注明';
       const match = amount.match(/^(\d+(?:\.\d+)?)\s*([a-zA-Z\u4e00-\u9fff]+)$/);
       const key = match ? `+${match[2]}` : `~${amount}`;

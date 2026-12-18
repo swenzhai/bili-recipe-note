@@ -308,6 +308,13 @@ def create_router(ctx) -> APIRouter:
         _call(backup_database, root, ctx.store.database_path)
         return maintenance.settings(ctx.store)
 
+    @router.post('/settings/maintenance/reindex')
+    def rebuild_catalog():
+        from .index_queue import enqueue
+        with ctx.store._write_connection() as connection:
+            enqueue(connection, '*')
+        return {'queued': True}
+
     @router.get('/settings/link-only')
     def link_records():
         from .link_only import records, REASONS

@@ -56,6 +56,89 @@ def test_browser_requests_require_same_origin_and_cannot_fall_through_to_spa(lib
     assert client.get(ROOT + "/recipes", headers={"Sec-Fetch-Site": "cross-site"}).status_code == 403
     assert client.get(ROOT + "/overview", headers={"Origin": "http://testserver"}).status_code == 200
     assert client.get(ROOT + "/recipes/missing").status_code == 404
+
+
+def test_sql_search_incremental_retry_and_shared_assets(library, monkeypatch):
+    from bili_recipe_notes.storage import atomic_write_json
+
+    app, client, folder, identity = library
+    store = app.state.store
+    other = make_recipe(store.out_dir, '土豆炒肉', 'BV1xx411c7mD')
+    path = other / 'recipe.json'
+    payload = json.loads(path.read_text())
+    payload.update(ingredients=[{'name': '土豆'}], total_time='25分钟')
+    atomic_write_json(path, payload)
+    assert store.index_recipes(pending_only=True)['rebuilt'] == 1
+    assert store.index_recipes(pending_only=True)['idle']
+    monkeypatch.setattr(store, 'list_management_cards', lambda: pytest.fail('must use SQL'))
+    assert client.get(ROOT + '/overview').json()['counts']['total'] == 2
+    for query in ('西红柿 鸡蛋 -土豆', '食材:洋芋 30分钟以内', '作者:测试厨房 马铃薯', '中火炒熟 -番茄'):
+        assert client.get(ROOT + '/recipes', params={'q': query}).json()['total'] == 1
+    store.set_recipe_publications({identity: False})
+    digest = hashlib.sha256((folder / 'images/step.jpg').read_bytes()).hexdigest()
+    set_ai_review_visibility(folder, 'hidden')
+    assert store.index_recipes(pending_only=True)['deleted'] == 1
+    assert store.asset_path(digest)[0] == other / 'images/step.jpg'
+    assert client.get(ROOT + '/overview').json()['counts']['hidden'] == 1
+    set_ai_review_visibility(folder, 'visible')
+    store.index_recipes(pending_only=True)
+    assert client.get(ROOT + '/recipes?published=false').json()['items'][0]['id'] == identity
+    atomic_write_json(path, {})
+    assert store.index_recipes(pending_only=True)['errors']
+    assert client.get(ROOT + '/recipes?q=土豆').json()['total'] == 1
+    path.write_text(json.dumps({**payload, 'title': '青椒肉丝'}))
+    assert store.index_recipes(pending_only=True)['changed'] == 1
+    assert client.get(ROOT + '/recipes?q=青椒').json()['total'] == 1
+
+
+def test_catalog_search_after_compaction_and_rebuild(library):
+    from bili_recipe_notes.catalog import has_search
+
+    app, client, folder, _ = library
+    store = app.state.store
+    make_recipe(store.out_dir, '南瓜粥', 'BV1xx411c7mD')
+    store.index_recipes()
+    (folder / 'recipe.json').unlink()
+    assert store.index_recipes()['deleted'] == 1
+    with store._connect() as connection:
+        connection.execute('VACUUM')
+        assert client.get(ROOT + '/recipes?q=南瓜').json()['total'] == 1
+        assert client.get(ROOT + '/recipes', params={'q': '条件 ' * 33}).status_code == 422
+        if not has_search(connection):
+            return
+        connection.execute('DELETE FROM recipe_search')
+    assert client.get(ROOT + '/recipes?q=南瓜').json()['total'] == 0
+    assert client.post(ROOT + '/settings/maintenance/reindex').json()['queued']
+    assert store.index_recipes(pending_only=True)['changed'] == 0
+    assert client.get(ROOT + '/recipes?q=南瓜').json()['total'] == 1
+
+
+def test_mobile_variants_summary_delta_and_screening(library):
+    app, client, folder, identity = library
+    store = app.state.store
+    credential = store.issue_pairing_credential('http://192.168.1.2:8765')
+    device = store.pair_device(credential.pairing_token, 'phone')
+    headers = {'Authorization': f"Bearer {device['access_token']}"}
+    cursor = store.current_revision()
+    store.set_recipe_recommendations({identity: True})
+    result = store.sync(device['device_id'], cursor, [], ['recipe'], prefer_summaries=True)
+    payload = result['changes'][0]['payload']
+    assert payload['summary_only'] and 'steps' not in payload
+    assert payload['menu_revision'] == store.recipe_details([identity])[0]['menu_revision']
+    assert store.sync(device['device_id'], cursor, [], ['recipe'])['changes'][0]['payload']['steps']
+    original = (folder / 'images/step.jpg').read_bytes()
+    url = '/api/v1/assets/' + hashlib.sha256(original).hexdigest()
+    for size in (320, 800):
+        response = client.get(url, params={'size': size}, headers=headers)
+        assert response.status_code == 200, response.text
+        assert Image.open(io.BytesIO(response.content)).width == size
+    assert client.get(url, headers=headers).content == original
+    assert client.get(url + '?size=999', headers=headers).status_code == 422
+    route = '/api/v1/recipes/screen'
+    assert client.post(route, json={'avoid': '西红柿'}, headers=headers).json()['items'] == []
+    assert client.post(route, json={'avoid': '牛奶'}, headers=headers).json()['items'] == [[identity, payload['menu_revision']]]
+    store.set_recipe_publications({identity: False})
+    assert client.post(route, json={'avoid': '牛奶'}, headers=headers).json()['items'] == []
     assert client.get(ROOT + "/not-a-route").status_code == 404
 
 

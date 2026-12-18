@@ -67,6 +67,8 @@ corepack pnpm@12.6.0 dev
 
 Web 首次同步传入 `menu_page`，服务端按 ID 分页返回摘要，每页最多 40 条。`next_page` 与已合并数据一起写入 IndexedDB。末页返回首批读取时的同步修订，随后补拉期间的增量。`POST /api/v1/recipes/details` 按需获取已上架详情，过期响应不覆盖新修订。未传 `menu_page` 的客户端保持原协议。取消心得冲突处理会保留本机操作，稍后可以从点餐页重新处理。
 
+网页增量请求使用 `prefer_summaries`，只为选中、本餐、星标和常做菜谱加载详情。IndexedDB v5 将旧菜单数组迁移到按 ID 存储的 `recipes`，仅提交变动记录，保留最近查看的 100 道普通菜谱详情。星标保存在本机，清除站点数据后无法从服务器恢复。缩略图和详情图分别用 320、800 像素版本，浏览器按摘要和尺寸区分缓存。家庭推荐有忌口时通过 `POST /api/v1/recipes/screen` 核对摘要修订，旧修订和未核对的摘要不参与推荐。
+
 服务器默认使用 `data/recipes/` 和 `data/state/mobile-sync.sqlite3`，管理任务等附加数据同样归属于服务器数据根目录。迁移时使用一致的 `BILI_RECIPE_DATA_DIR`；浏览器缓存仍归当前设备管理。完整目录与迁移命令见 [项目 README](../README.md#数据目录与迁移)。
 
 ## 验证

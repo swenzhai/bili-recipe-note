@@ -32,6 +32,15 @@ test('planner excludes avoided seasonings, unpublished dishes and unverified sum
   assert.deepEqual(away.find(item => item.recipe.id === 'fish').missing, ['花生油']);
 });
 
+test('inventory aliases match, and summary screening is valid only at the checked revision', () => {
+  const dish = { id: 'tomato', title: '番茄', ingredients: [{ name: '番茄' }], menu_revision: 7, summary_only: true };
+  const plan = { ...family, pantry: '西红柿' };
+  const ranked = revision => suggest([dish], plan, [], recipeOrderCategories, new Map([['tomato', revision]]));
+  assert.equal(ranked(6).length, 0);
+  assert.equal(ranked(7)[0].ready, true);
+  assert.deepEqual(suggest([{ ...dish, summary_only: false }], { ...plan, avoid: '西红柿' }, [], recipeOrderCategories), []);
+});
+
 test('week plan rotates dishes, balances available roles and keeps unlike units separate', () => {
   const ranked = suggest(recipes, { ...family, members: [] }, [], recipeOrderCategories);
   const days = planWeek(ranked, 2);

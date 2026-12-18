@@ -3,6 +3,9 @@
 .recipe{display:grid;grid-template-columns:88px minmax(0,1fr) 42px;gap:12px;padding:10px}
 .recipeInfo{min-width:0}
 .recipe .dishPreview{padding:0;background:none;border:0;text-align:inherit}
+.recipe{position:relative}
+.recipe .dishStar{position:absolute;left:4px;top:4px;z-index:1;min-width:32px;min-height:32px;padding:2px;color:#593711;background:#fff9efed;border-radius:50%;font-size:20px;line-height:1}
+.recipe .dishStar[aria-pressed=true]{color:#a94512}
 .recipe .dishPreview:focus-visible,.recipeInfo:focus-visible{outline:2px solid var(--red);outline-offset:4px}
 .detailLink{color:var(--red)}
 .loadMore{padding:14px;border:1px solid var(--line);background:#fffaf1;color:var(--deep);font-weight:700}

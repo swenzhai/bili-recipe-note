@@ -17,6 +17,7 @@ from PIL import Image, ImageOps
 from pydantic import BaseModel, Field
 
 from .admin_common import AdminContext, inside, read_object, revision
+from . import catalog
 from .cover_policy import MANUALLY_APPROVED_COVER_STATUSES
 from .dish_info import load_dish_info
 from .file_cache import FileFingerprint, file_fingerprint, fingerprint_is_stable
@@ -165,6 +166,11 @@ def create_router(ctx: AdminContext) -> APIRouter:
 
     @router.get("/overview")
     def overview():
+        indexed = catalog.overview(ctx.store)
+        if indexed is not None:
+            counts, recent = indexed
+            return {"counts": counts, "recent": [_summary(row, ctx.store.out_dir) for row in recent],
+                    "indexing": ctx.indexer.snapshot()}
         rows = ctx.store.list_management_cards()
         recent = sorted((row for row in rows if not row["hidden"]), key=lambda row: row["updated_at"], reverse=True)[:6]
         return {"counts": {
@@ -180,6 +186,14 @@ def create_router(ctx: AdminContext) -> APIRouter:
                 published: Literal["all", "true", "false"] = "all", page: int = Query(1, ge=1),
                 page_size: int = Query(24, ge=1, le=100), review_status: str = "", cover_status: str = "",
                 quality: Literal['', 'high', 'medium', 'low'] = ''):
+        if len(q) > 512 or len(q.split()) > 32:
+            raise HTTPException(422, '请将搜索内容限制在 512 字、32 项以内')
+        indexed = catalog.browse(ctx.store, q, category, visibility, published, page, page_size,
+                                 review_status, cover_status, quality)
+        if indexed is not None:
+            rows, total, categories = indexed
+            return {"items": [_summary(row, ctx.store.out_dir) for row in rows], "total": total, "page": page,
+                    "page_size": page_size, "categories": categories, "indexing": ctx.indexer.snapshot()}
         rows = ctx.store.list_management_cards()
         categories = sorted({row["category"] for row in rows if row["category"]})
         terms = q.casefold().split()
@@ -294,7 +308,7 @@ def create_router(ctx: AdminContext) -> APIRouter:
             atomic_write_json(folder / "recipe.json", merged)
             if body.regenerate_note or body.note is not None:
                 atomic_write_text(inside(folder / "note.md", folder), render_markdown(model) if body.regenerate_note else body.note)
-        warning = ctx.index_after_save()
+        warning = ctx.index_after_save(folder)
         return {**detail(recipe_id), "sync_warning": warning}
 
     @router.post("/recipes/{recipe_id}/archive")
@@ -403,7 +417,7 @@ def create_router(ctx: AdminContext) -> APIRouter:
                 save_recipe_cover_content(folder, content, timestamp=timestamp, status="manual_crop",
                                           source_kind=source_kind, source_label=label, source_url=None if source_kind == "ai_generated" else recipe.get("source_url"),
                                           source_step_index=step_index, original_size={"width": width, "height": height}, crop_box=crop)
-        warning = ctx.index_after_save()
+        warning = ctx.index_after_save(folder)
         return {**detail(recipe_id), "sync_warning": warning}
 
     return router

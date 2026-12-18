@@ -4,7 +4,7 @@ import test from "node:test";
 import React from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import ts from "typescript";
-import { recipeOrderCategories, recipeSearchText } from "../src/menu.ts";
+import { createMenuIndex, recipeOrderCategories, recipeSearchText } from "../src/menu.ts";
 
 const source = await readFile(new URL("../src/RecipeContent.tsx", import.meta.url), "utf8");
 const compiled = ts.transpileModule(source, {
@@ -67,4 +67,9 @@ test("menu indexing searches dish facts without scanning the entire recipe docum
   assert.ok(!recipeSearchText(recipe).includes("与检索无关"));
   assert.ok(recipeOrderCategories(recipe).includes("面条"));
   assert.ok(recipeOrderCategories(recipe).includes("海鲜"));
+  const index = createMenuIndex(text => text);
+  assert.equal(index(recipe), index(recipe));
+  const changed = index({ ...recipe, title: '葱油面', ingredients: [] });
+  assert.ok(!changed.categories.includes('海鲜'));
+  assert.ok(changed.search.includes('葱油面'));
 });

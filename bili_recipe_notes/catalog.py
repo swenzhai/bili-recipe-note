@@ -1,0 +1,206 @@
+from __future__ import annotations
+
+import json
+import re
+import sqlite3
+
+from .cover_policy import MANUALLY_APPROVED_COVER_STATUSES
+from .file_cache import file_fingerprint
+from .quality import browsing_quality
+
+
+COVER_DECIDED = MANUALLY_APPROVED_COVER_STATUSES | {'no_suitable', 'unavailable'}
+ALIASES = {'西红柿': '番茄', '洋芋': '土豆', '马铃薯': '土豆', '青葱': '小葱', '芫荽': '香菜',
+           '包菜': '卷心菜', '圆白菜': '卷心菜', '花椰菜': '菜花', '凤梨': '菠萝'}
+
+
+def initialize(connection: sqlite3.Connection) -> None:
+    existing = {row[1] for row in connection.execute('PRAGMA table_info(admin_recipe_cards)')}
+    for name, kind in {'title': 'TEXT', 'category': 'TEXT', 'creator': 'TEXT', 'confirmed': 'INTEGER',
+                       'pending': 'INTEGER', 'covered': 'INTEGER', 'score': 'INTEGER', 'minutes': 'INTEGER',
+                       'search_text': 'TEXT', 'updated': 'TEXT', 'published': 'INTEGER', 'source_hash': 'TEXT'}.items():
+        if name not in existing:
+            connection.execute(f'ALTER TABLE admin_recipe_cards ADD COLUMN {name} {kind}')
+    connection.executescript('''
+        CREATE INDEX IF NOT EXISTS cards_title ON admin_recipe_cards(hidden,title,id);
+        CREATE INDEX IF NOT EXISTS cards_category ON admin_recipe_cards(category,hidden,title,id);
+        CREATE INDEX IF NOT EXISTS cards_recent ON admin_recipe_cards(hidden,updated DESC,id);
+        CREATE INDEX IF NOT EXISTS cards_review ON admin_recipe_cards(hidden,confirmed,title,id);
+        CREATE INDEX IF NOT EXISTS cards_coverage ON admin_recipe_cards(hidden,covered,published,pending);
+        CREATE INDEX IF NOT EXISTS cards_quality ON admin_recipe_cards(hidden,score);
+        CREATE INDEX IF NOT EXISTS cards_author ON admin_recipe_cards(creator,hidden,title,id);
+        CREATE INDEX IF NOT EXISTS cards_ready ON admin_recipe_cards(title);
+        CREATE INDEX IF NOT EXISTS cards_folder ON admin_recipe_cards(output_folder);
+        CREATE INDEX IF NOT EXISTS recipes_folder ON recipes(output_folder);
+        CREATE INDEX IF NOT EXISTS assets_owner ON assets(recipe_id);
+        CREATE TABLE IF NOT EXISTS ingredients(name TEXT PRIMARY KEY);
+        CREATE TABLE IF NOT EXISTS recipe_ingredients(
+            recipe_id TEXT REFERENCES admin_recipe_cards(id) ON DELETE CASCADE,
+            name TEXT REFERENCES ingredients(name), PRIMARY KEY(recipe_id,name));
+        CREATE INDEX IF NOT EXISTS ingredient_dishes ON recipe_ingredients(name,recipe_id);
+        CREATE TABLE IF NOT EXISTS recipe_search_keys(
+            search_id INTEGER PRIMARY KEY, recipe_id TEXT UNIQUE NOT NULL REFERENCES admin_recipe_cards(id) ON DELETE CASCADE);
+        CREATE TABLE IF NOT EXISTS index_queue(folder TEXT PRIMARY KEY,token TEXT NOT NULL);
+        CREATE TABLE IF NOT EXISTS index_folders(folder TEXT PRIMARY KEY,recipe_id TEXT NOT NULL);
+        CREATE INDEX IF NOT EXISTS folders_by_recipe ON index_folders(recipe_id);
+        CREATE TABLE IF NOT EXISTS index_images(recipe_id TEXT,digest TEXT,path TEXT,kind TEXT,mime TEXT,bytes INTEGER,
+            PRIMARY KEY(recipe_id,digest));
+        CREATE INDEX IF NOT EXISTS shared_images ON index_images(digest);
+        CREATE TRIGGER IF NOT EXISTS update_card_menu AFTER UPDATE OF published,updated_at ON recipes
+        BEGIN
+            UPDATE admin_recipe_cards SET published=NEW.published,updated=NEW.updated_at WHERE id=NEW.id;
+        END;
+    ''')
+    if not any(row[0] == 'fts5' for row in connection.execute('PRAGMA module_list')):
+        connection.execute("INSERT OR REPLACE INTO meta VALUES('search_disabled','1')")
+        return
+    disabled = connection.execute("DELETE FROM meta WHERE key='search_disabled'").rowcount
+    if disabled or not has_search(connection):
+        connection.execute('DROP TABLE IF EXISTS recipe_search')
+        connection.execute('CREATE VIRTUAL TABLE recipe_search USING fts5(terms,detail=none,columnsize=0)')
+        for identity, text in connection.execute('SELECT id,search_text FROM admin_recipe_cards WHERE search_text IS NOT NULL'):
+            _index_text(connection, identity, text)
+
+
+def has_search(connection):
+    return bool(connection.execute("SELECT 1 FROM sqlite_master WHERE name='recipe_search' AND NOT EXISTS "
+                                   "(SELECT 1 FROM meta WHERE key='search_disabled')").fetchone())
+
+
+def normalize(value: str) -> str:
+    value = value.strip().casefold()
+    for alias, standard in ALIASES.items():
+        value = value.replace(alias, standard)
+    return value
+
+
+def _tokens(value: str) -> set[str]:
+    return {word[index:index+2] for word in re.findall(r'[a-z0-9\u3400-\u9fff]+', value)
+            for index in range(len(word) - 1)}
+
+
+def _minutes(value) -> int | None:
+    match = re.fullmatch(r'约?\s*(?:(\d{1,4})\s*小时)?\s*(?:(\d{1,4})\s*分(?:钟)?)?', str(value or '').strip())
+    if match and any(match.groups()):
+        return int(match[1] or 0) * 60 + int(match[2] or 0)
+    return None
+
+
+def _index_text(connection, identity, text):
+    connection.execute('INSERT OR IGNORE INTO recipe_search_keys(recipe_id) VALUES(?)', (identity,))
+    connection.execute('INSERT OR REPLACE INTO recipe_search(rowid,terms) SELECT search_id,? FROM recipe_search_keys WHERE recipe_id=?',
+                       (' '.join(sorted(_tokens(text))), identity))
+
+
+def update_card(connection, identity, folder, hidden, document, payload, score, content_hash, use_fts):
+    card = json.loads(document)
+    review = card['review_state'] or {}
+    ingredients = {normalize(str(item.get('name') or '')) for field in ('ingredients', 'seasonings')
+                   for item in payload.get(field) or [] if isinstance(item, dict) and item.get('name')}
+    steps = [str(step.get('action') or '') for step in payload.get('steps') or [] if isinstance(step, dict)]
+    text = normalize(' '.join([card['title'], card['creator_name'], card['category'], card['ingredients'],
+                               str(payload.get('summary', '')), str(payload.get('seasonings', [])),
+                               str(card['payload'].get('tags', [])), str(payload.get('cuisine', '')),
+                               *sorted(ingredients), *steps]))
+    connection.execute('''
+        INSERT INTO admin_recipe_cards(id,output_folder,hidden,card_json,title,category,creator,confirmed,
+            pending,covered,score,minutes,search_text,source_hash,updated,published)
+        VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,COALESCE((SELECT updated_at FROM recipes WHERE id=?),''),
+            COALESCE((SELECT published FROM recipes WHERE id=?),1))
+        ON CONFLICT(id) DO UPDATE SET output_folder=excluded.output_folder,hidden=excluded.hidden,
+            card_json=excluded.card_json,title=excluded.title,category=excluded.category,creator=excluded.creator,
+            confirmed=excluded.confirmed,pending=excluded.pending,covered=excluded.covered,score=excluded.score,
+            minutes=excluded.minutes,search_text=excluded.search_text,source_hash=excluded.source_hash,
+            updated=excluded.updated,published=excluded.published
+    ''', (identity, folder, hidden, document, card['title'], card['category'], card['creator_name'],
+          review.get('manual_completed'), review.get('needs_confirmation'),
+          card['payload'].get('cover_image_status') in COVER_DECIDED, score, _minutes(payload.get('total_time')),
+          text, content_hash, identity, identity))
+    connection.execute('DELETE FROM recipe_ingredients WHERE recipe_id=?', (identity,))
+    connection.executemany('INSERT OR IGNORE INTO ingredients VALUES(?)', ((name,) for name in ingredients))
+    connection.executemany('INSERT INTO recipe_ingredients VALUES(?,?)', ((identity, name) for name in ingredients))
+    if use_fts:
+        _index_text(connection, identity, text)
+
+
+def _rows(connection, where, params, order, limit, offset=0):
+    rows = connection.execute(f'''SELECT card.id,card.output_folder,card.hidden,card.card_json,card.published,
+        card.updated AS updated_at,COALESCE(recipe.recommended,0) AS recommended,card.score
+        FROM admin_recipe_cards AS card LEFT JOIN recipes AS recipe ON recipe.id=card.id
+        WHERE {where} ORDER BY {order} LIMIT ? OFFSET ?''', (*params, limit, offset))
+    return [{**json.loads(row['card_json']), 'id': row['id'], 'output_folder': row['output_folder'],
+             'published': bool(row['published']), 'hidden': bool(row['hidden']), 'recommended': bool(row['recommended']),
+             'updated_at': row['updated_at'], 'quality_score': row['score']} for row in rows]
+
+
+def _ready(connection):
+    connection.execute('BEGIN')
+    return (connection.execute('SELECT 1 FROM admin_recipe_cards LIMIT 1').fetchone() is not None
+            and not connection.execute('SELECT 1 FROM admin_recipe_cards WHERE title IS NULL LIMIT 1').fetchone())
+
+
+def overview(store):
+    with store._connect() as connection:
+        if not _ready(connection):
+            return None
+        counts = connection.execute('''SELECT count(*) AS total,sum(hidden) AS hidden,
+            sum(published AND NOT hidden) AS published,sum(NOT hidden AND NOT covered) AS cover_pending,
+            CASE WHEN count(pending)=count(*) THEN sum(pending) END AS review_pending FROM admin_recipe_cards''').fetchone()
+        return dict(counts), _rows(connection, 'card.hidden=0', [], 'card.updated DESC,card.id', 6)
+
+
+def browse(store, query, category, visibility, published, page, page_size, review_status, cover_status, quality):
+    with store._connect() as connection:
+        if not _ready(connection):
+            return None
+        clauses = ['1']
+        params = []
+        for column, value in [('hidden', None if visibility == 'all' else visibility == 'hidden'),
+                              ('category', category or None), ('published', None if published == 'all' else published == 'true'),
+                              ('confirmed', review_status == 'confirmed' if review_status else None),
+                              ('covered', cover_status == 'confirmed' if cover_status else None)]:
+            if value is not None:
+                clauses.append(f'card.{column}=?')
+                params.append(value)
+        tokens = set()
+        for term in normalize(query).split():
+            minutes = re.fullmatch(r'(\d{1,4})分钟以内', term)
+            if minutes:
+                clauses.append('card.minutes<=?')
+                params.append(int(minutes[1]))
+            elif term.startswith('作者:'):
+                clauses.append('card.creator=?')
+                params.append(term[3:])
+            elif term.startswith('食材:'):
+                clauses.append('card.id IN (SELECT recipe_id FROM recipe_ingredients WHERE name=?)')
+                params.append(term[3:])
+            elif term.startswith('-') and len(term) > 1:
+                clauses.append('instr(card.search_text,?)=0')
+                params.append(term[1:])
+            else:
+                clauses.append('instr(card.search_text,?)>0')
+                params.append(term)
+                tokens.update(_tokens(term))
+        if tokens and has_search(connection):
+            clauses.append('card.id IN (SELECT recipe_id FROM recipe_search JOIN recipe_search_keys '
+                           'ON search_id=recipe_search.rowid WHERE recipe_search MATCH ?)')
+            params.append(' AND '.join(f'"{token}"' for token in sorted(tokens)[:32]))
+        if quality:
+            lower, upper = {'low': (0, 64), 'medium': (65, 84), 'high': (85, 100)}[quality]
+            overrides = {}
+            for folder, candidate in list(store._recipe_candidates.items()):
+                if any(file_fingerprint(path) != stamp for path, stamp in zip(candidate.dependencies, candidate.fingerprint)
+                       if path.name in {'quality.json', 'transcript.json'}):
+                    overrides[str(folder)] = browsing_quality(folder).score
+            if overrides:
+                connection.create_function('live_score', 2, lambda folder, score: overrides.get(folder, score))
+            clauses.append(('live_score(card.output_folder,card.score)' if overrides else 'card.score') + ' BETWEEN ? AND ?')
+            params.extend([lower, upper])
+        where = ' AND '.join(clauses)
+        total = connection.execute(f'SELECT count(*) FROM admin_recipe_cards AS card WHERE {where}', params).fetchone()[0]
+        rows = _rows(connection, where, params, 'card.title,card.id', page_size, (page-1)*page_size)
+        if quality:
+            for row in rows:
+                row['quality_score'] = overrides.get(row['output_folder'], row['quality_score'])
+        categories = [row[0] for row in connection.execute("SELECT DISTINCT category FROM admin_recipe_cards WHERE category<>'' ORDER BY category")]
+        return rows, total, categories

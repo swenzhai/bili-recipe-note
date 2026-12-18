@@ -1,14 +1,15 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   menuRecipes, mergeChanges, optimisticallyAddQuantity, optimisticallySetDishStage,
-  pendingActionKey, synchronizeBatch, detailBatch, fillDetails, type MenuPage,
+  pendingActionKey, synchronizeBatch, detailBatch, fillDetails, frequentDishes, retainDetails, type MenuPage,
 } from "./sync";
-import { MENU_PAGE_SIZE, ORDER_CATEGORIES, recipeOrderCategories, recipeSearchText } from "./menu";
+import { MENU_PAGE_SIZE, ORDER_CATEGORIES, createMenuIndex } from "./menu";
 import type { OrderCategory } from "./menu";
 import { RecipeContent } from "./RecipeContent";
 import Planner from './Planner';
+import { standardName } from './planning';
 import KitchenTimers from './KitchenTimers';
-import { createSnapshotWriter } from "./persistence";
+import { createSnapshotWriter, recordDelta } from "./persistence";
 import { cacheImage, readImage, trimOnOpen, upgradeImages } from "./imageCache";
 import { accessRequest, notifyAccessChanged } from "./access";
 import type { Recipe, Selection, MealPhase, Meal, Practice, Plan, Pair, Device, Branding, Operation, QueuedOperation, SyncPayload } from "./sync";
@@ -17,6 +18,7 @@ const DB_NAME = "bili-recipe-lan";
 const OUTBOX_STORE = "outbox_v3";
 const CAPABILITIES = ["recipe", "practice_log", "meal_plan", "meal_order", "meal_selection", "meal_dish_state"];
 const CAPABILITY_KEY = CAPABILITIES.slice().sort().join(",");
+const menuIndex = createMenuIndex(standardName);
 let databasePromise: Promise<IDBDatabase> | undefined;
 
 async function kitchenFetch(input: RequestInfo | URL, init?: RequestInit): Promise<Response> {
@@ -45,10 +47,19 @@ function newUuid(): string {
 function openDb(): Promise<IDBDatabase> {
   if (databasePromise) return databasePromise;
   databasePromise = new Promise<IDBDatabase>((resolve, reject) => {
-    const request = indexedDB.open(DB_NAME, 4);
+    const request = indexedDB.open(DB_NAME, 5);
     request.onupgradeneeded = () => {
       const database = request.result;
       if (!database.objectStoreNames.contains("state")) database.createObjectStore("state");
+      if (!database.objectStoreNames.contains('recipes')) {
+        const recipes = database.createObjectStore('recipes', { keyPath: 'id' });
+        const state = request.transaction!.objectStore('state');
+        const legacy = state.get('recipes');
+        legacy.onsuccess = () => {
+          for (const recipe of legacy.result || []) recipes.put(recipe);
+          state.delete('recipes');
+        };
+      }
       if (!database.objectStoreNames.contains("assets")) database.createObjectStore("assets");
       if (!database.objectStoreNames.contains(OUTBOX_STORE)) {
         const outbox = database.createObjectStore(OUTBOX_STORE, { keyPath: "sequence", autoIncrement: true });
@@ -93,14 +104,39 @@ async function writeState(key: string, value: unknown): Promise<void> {
   });
 }
 
+let savedById = new Map<string, Recipe>();
+
+async function readRecipes(): Promise<Recipe[]> {
+  const database = await openDb();
+  return new Promise((resolve, reject) => {
+    const request = database.transaction('recipes').objectStore('recipes').getAll();
+    request.onsuccess = () => {
+      savedById = new Map(request.result.map(recipe => [recipe.id, recipe]));
+      resolve(request.result);
+    };
+    request.onerror = () => reject(request.error);
+  });
+}
+
 async function writeSnapshot(entries: [string, unknown][]): Promise<void> {
   const database = await openDb();
   return new Promise((resolve, reject) => {
-    const transaction = database.transaction("state", "readwrite");
-    transaction.oncomplete = () => resolve();
+    const transaction = database.transaction(['state', 'recipes'], 'readwrite');
+    let next = savedById;
+    transaction.oncomplete = () => { savedById = next; resolve(); };
     transaction.onerror = () => reject(transaction.error);
     transaction.onabort = () => reject(transaction.error || new Error("缓存写入已中断"));
-    try { for (const [key, value] of entries) transaction.objectStore("state").put(value, key); }
+    try {
+      for (const [key, value] of entries) {
+        if (key === 'recipes') {
+          const changes = recordDelta(savedById, value as Recipe[]);
+          const records = transaction.objectStore('recipes');
+          for (const item of changes.puts) records.put(item);
+          for (const id of changes.deletes) records.delete(id);
+          next = changes.next;
+        } else transaction.objectStore('state').put(value, key);
+      }
+    }
     catch (error) { transaction.abort(); reject(error); }
   });
 }
@@ -157,17 +193,19 @@ async function cachedAsset(digest: string): Promise<Blob | undefined> {
 }
 
 const pendingAssets = new Map<string, Promise<Blob | undefined>>();
-function loadAsset(digest: string, server: string, token: string): Promise<Blob | undefined> {
-  const key = `${server}:${token}:${digest}`;
+function loadAsset(digest: string, server: string, token: string, size: number): Promise<Blob | undefined> {
+  const cacheKey = `${digest}:${size}`;
+  const key = `${server}:${token}:${cacheKey}`;
   const existing = pendingAssets.get(key);
   if (existing) return existing;
   const request = (async () => {
-    const cached = await cachedAsset(digest).catch(() => undefined);
-    if (cached || !navigator.onLine) return cached;
-    const response = await kitchenFetch(`${server}/api/v1/assets/${digest}`, { headers: { Authorization: `Bearer ${token}` } });
+    const cached = await cachedAsset(cacheKey).catch(() => undefined);
+    if (cached) return cached;
+    if (!navigator.onLine) return await cachedAsset(digest) || await cachedAsset(`${digest}:${size === 320 ? 800 : 320}`);
+    const response = await kitchenFetch(`${server}/api/v1/assets/${digest}?size=${size}`, { headers: { Authorization: `Bearer ${token}` } });
     if (!response.ok) return undefined;
     const blob = await response.blob();
-    void cacheAsset(digest, blob).catch(() => undefined);
+    void cacheAsset(cacheKey, blob).catch(() => undefined);
     return blob;
   })().finally(() => pendingAssets.delete(key));
   pendingAssets.set(key, request);
@@ -190,6 +228,8 @@ export default function App() {
   const [device, setDevice] = useState<Device | null>(null);
   const [pair, setPair] = useState<Pair | null>(null);
   const [recipes, setRecipes] = useState<Recipe[]>([]);
+  const [favorites, setFavorites] = useState<string[]>([]);
+  const [onlyFavorites, setOnlyFavorites] = useState(false);
   const [meal, setMeal] = useState<Meal | null>(null);
   const [practices, setPractices] = useState<Practice[]>([]);
   const [plans, setPlans] = useState<Plan[]>([]);
@@ -235,11 +275,12 @@ export default function App() {
     const encoded = new URLSearchParams(location.search).get("pairing");
     if (encoded) { try { setPair(JSON.parse(decodeURIComponent(encoded)) as Pair); } catch { flash("配对链接无效"); } }
     void Promise.all([
-      readState<Pair | null>("pair", null), readState<Device | null>("device", null), readState<Recipe[]>("recipes", []),
+      readState<Pair | null>("pair", null), readState<Device | null>("device", null), readRecipes(),
       readState<Meal | null>("meal", null), readState<Practice[]>("practices", []), readState<Plan[]>("plans", []),
       readState<number>("cursor", 0), readState<string>("capability_key", ""), readState<MenuPage | undefined>("menu_page", undefined),
-      readState<string>('restore_epoch', ''),
-    ]).then(([savedPair, savedDevice, savedRecipes, savedMeal, savedPractices, savedPlans, savedCursor, key, savedPage, savedEpoch]) => {
+      readState<string>('restore_epoch', ''), readState<string[]>('favorites', []),
+    ]).then(([savedPair, savedDevice, savedRecipes, savedMeal, savedPractices, savedPlans, savedCursor, key, savedPage, savedEpoch, savedFavorites]) => {
+      setFavorites(savedFavorites);
       restoreEpoch.current = savedEpoch;
       if (savedPair) setPair(savedPair); if (savedDevice) setDevice(savedDevice);
       setRecipes(savedRecipes); mealRef.current = savedMeal; setMeal(savedMeal); setPractices(savedPractices); setPlans(savedPlans);
@@ -259,9 +300,9 @@ export default function App() {
   useEffect(() => { if (device) void writeState("device", device); }, [device]);
   useEffect(() => {
     if (!hydrated) return;
-    void persistSnapshot.current({ recipes, meal, practices, plans, cursor, menu_page: page, capability_key: CAPABILITY_KEY, restore_epoch: restoreEpoch.current })
+    void persistSnapshot.current({ recipes, favorites, meal, practices, plans, cursor, menu_page: page, capability_key: CAPABILITY_KEY, restore_epoch: restoreEpoch.current })
       .catch(() => flash("本机缓存暂时无法保存，重新打开后将再次同步"));
-  }, [recipes, meal, practices, plans, cursor, page, hydrated]);
+  }, [recipes, favorites, meal, practices, plans, cursor, page, hydrated]);
 
   const markPending = useCallback((operation: Partial<Operation>, pending: boolean) => {
     const key = pendingActionKey(operation);
@@ -302,7 +343,7 @@ export default function App() {
           }
         },
         requestPage: async (nextCursor, operations, continuation) => {
-          const response = await kitchenFetch(`${server}/api/v1/sync`, { method: "POST", headers: { Authorization: `Bearer ${device.token}`, "Content-Type": "application/json" }, body: JSON.stringify({ cursor: nextCursor, operations, capabilities: CAPABILITIES, restore_epoch: restoreEpoch.current, menu_page: nextCursor ? undefined : continuation || {} }) });
+          const response = await kitchenFetch(`${server}/api/v1/sync`, { method: "POST", headers: { Authorization: `Bearer ${device.token}`, "Content-Type": "application/json" }, body: JSON.stringify({ cursor: nextCursor, operations, capabilities: CAPABILITIES, prefer_summaries: true, restore_epoch: restoreEpoch.current, menu_page: nextCursor ? undefined : continuation || {} }) });
           if (response.status === 422 && continuation) { pageRef.current = undefined; setPage(undefined); resync = true; }
           if (response.status === 401) { await deleteState("device"); setDevice(null); throw new Error("设备已被撤销，请重新加入"); }
           if (!response.ok) throw new Error("同步失败");
@@ -337,7 +378,17 @@ export default function App() {
 
   const [detailRetry, setDetailRetry] = useState(0);
   const [detailError, setDetailError] = useState(false);
-  const detailIds = useMemo(() => detailBatch(recipes, selectedId, meal).join(','), [recipes, selectedId, meal]);
+  const pinned = useMemo(() => [...favorites, ...frequentDishes(practices)], [favorites, practices]);
+  useEffect(() => {
+    if (!selectedId || !selected || selected.summary_only) return;
+    const now = Date.now();
+    setRecipes(current => current.map(item => item.id === selectedId ? { ...item, viewed_at: now } : item));
+  }, [selectedId, selected?.menu_revision, selected?.summary_only]);
+  useEffect(() => {
+    const trimmed = retainDetails(recipes, pinned, meal, selectedId);
+    if (trimmed !== recipes) setRecipes(current => current === recipes ? trimmed : current);
+  }, [recipes, pinned, meal, selectedId]);
+  const detailIds = useMemo(() => detailBatch(recipes, selectedId, meal, pinned).join(','), [recipes, selectedId, meal, pinned]);
   useEffect(() => {
     if (!device || !detailIds || !online) return;
     const controller = new AbortController();
@@ -452,23 +503,22 @@ export default function App() {
   }
 
   const availableRecipes = useMemo(() => menuRecipes(recipes), [recipes]);
-  const recipeIndex = useMemo(() => new Map(availableRecipes.map(recipe => [recipe.id, {
-    categories: recipeOrderCategories(recipe), search: recipeSearchText(recipe),
-  }])), [availableRecipes]);
+  const favoriteIds = useMemo(() => new Set(favorites), [favorites]);
   const categoryCounts = useMemo(() => {
     const counts = new Map<OrderCategory, number>([["全部", availableRecipes.length]]);
     for (const recipe of availableRecipes) {
-      for (const category of recipeIndex.get(recipe.id)?.categories || []) counts.set(category, (counts.get(category) || 0) + 1);
+      for (const category of menuIndex(recipe).categories) counts.set(category, (counts.get(category) || 0) + 1);
     }
     return counts;
-  }, [availableRecipes, recipeIndex]);
+  }, [availableRecipes]);
+  const terms = useMemo(() => standardName(query).split(/\s+/).filter(Boolean), [query]);
   const filtered = useMemo(() => availableRecipes.filter(recipe => {
-    const index = recipeIndex.get(recipe.id)!;
+    const index = menuIndex(recipe);
     const categoryMatches = selectedCategory === "全部" || index.categories.includes(selectedCategory);
-    const queryMatches = !query.trim() || index.search.includes(query.trim().toLocaleLowerCase());
-    return categoryMatches && queryMatches;
-  }), [availableRecipes, query, selectedCategory, recipeIndex]);
-  useEffect(() => { setVisibleCount(MENU_PAGE_SIZE); }, [query, selectedCategory]);
+    const queryMatches = terms.every(term => term.startsWith('-') ? !index.search.includes(term.slice(1)) : index.search.includes(term));
+    return categoryMatches && queryMatches && (!onlyFavorites || favoriteIds.has(recipe.id));
+  }), [availableRecipes, terms, selectedCategory, onlyFavorites, favoriteIds]);
+  useEffect(() => { setVisibleCount(MENU_PAGE_SIZE); }, [query, selectedCategory, onlyFavorites]);
   const totalQuantity = (recipeId: string) => meal?.selections.filter(item => item.recipe_id === recipeId).reduce((sum, item) => sum + item.quantity, 0) || 0;
   const isOrdering = !meal?.order.phase || meal.order.phase === "ordering";
   const isChef = Boolean(meal?.order.chef_device_id && meal.order.chef_device_id === device?.id);
@@ -489,6 +539,7 @@ export default function App() {
       dirty={dirtyPlan} setDirty={setDirtyPlan} canOrder={isOrdering && !!meal} open={setSelectedId}
       order={id => void enqueue(mealOp('add_quantity', meal, { recipe_id: id, quantity: 1 }))}/> : tab === "menu" ? <>
       <input className="search" value={query} onChange={event => setQuery(event.target.value)} placeholder="搜索当前分类中的菜名、食材…" />
+      <button aria-pressed={onlyFavorites} onClick={() => setOnlyFavorites(!onlyFavorites)}>{onlyFavorites ? '显示全部' : '只看本机收藏'}</button>
       <div className="categoryBar" role="tablist" aria-label="菜品分类">
         {ORDER_CATEGORIES.filter(category => category === "全部" || categoryCounts.get(category)).map(category => <button role="tab" aria-selected={selectedCategory === category} className={selectedCategory === category ? "active" : ""} key={category} onClick={() => setSelectedCategory(category)}><span>{category}</span><small>{categoryCounts.get(category) || 0}</small></button>)}
       </div>
@@ -497,11 +548,12 @@ export default function App() {
       {syncStatus === "loading" && <p className="syncHint" role="status">{recipes.length ? "可以先选菜，其余菜单正在加载…" : "正在载入菜单…"}</p>}
       {syncStatus === "error" && <div className="syncHint" role="status">{recipes.length ? "当前显示已缓存菜单。" : "菜单暂时未能载入。"}<button onClick={() => void sync()}>重试同步</button></div>}
       {filtered.slice(0, visibleCount).map(recipe => <article className={`recipe ${recipe.recommended ? "recommendedDish" : ""}`} key={recipe.id}>
+        <button className="dishStar" aria-label={`收藏${recipe.title}`} aria-pressed={favorites.includes(recipe.id)} onClick={() => setFavorites(current => current.includes(recipe.id) ? current.filter(id => id !== recipe.id) : [...current, recipe.id])}>{favorites.includes(recipe.id) ? '★' : '☆'}</button>
         <button className="dishPreview" aria-label={`查看${recipe.title}详情`} onClick={() => setSelectedId(recipe.id)}><DishThumbnail recipe={recipe} server={server} token={device.token} /></button>
         <button className="recipeInfo" onClick={() => setSelectedId(recipe.id)} aria-label={`查看${recipe.title}的介绍和做法`}>
           <div className="recipeTitle"><b>{recipe.title}</b>{recipe.recommended && <span>Chef Zhai 推荐</span>}</div>
           {recipe.cover_source_kind === 'ai_generated' && <small>AI 生成示意图 · 非实拍</small>}
-          <small>{[recipe.category, recipeIndex.get(recipe.id)?.categories.filter(item => item !== recipe.category && item !== "主厨推荐").slice(0, 2).join(" · "), recipe.total_time].filter(Boolean).join(" · ")}</small>
+          <small>{[recipe.category, menuIndex(recipe).categories.filter(item => item !== recipe.category && item !== "主厨推荐").slice(0, 2).join(" · "), recipe.total_time].filter(Boolean).join(" · ")}</small>
           <small>整桌已点 {totalQuantity(recipe.id).toFixed(1)} 份 · <span className="detailLink">介绍与做法 ›</span></small>
         </button>
         <button disabled={!isOrdering} aria-label={`添加${recipe.title}`} onClick={() => void enqueue(mealOp("add_quantity", meal, { recipe_id: recipe.id, quantity: 1 }))}>＋</button>
@@ -699,20 +751,20 @@ function DishThumbnail({ recipe, server, token }: { recipe?: Recipe; server: str
     if (root.current) observer.observe(root.current);
     return () => observer.disconnect();
   }, [digest]);
-  return <div className={`dishThumbnail ${digest ? "" : "placeholder"}`} ref={root}>{digest && visible ? <AuthenticatedImage digest={digest} server={server} token={token} alt={recipe?.title || "菜品图片"} /> : !digest && <span aria-label="暂无人工确认封面">待选图</span>}</div>;
+  return <div className={`dishThumbnail ${digest ? "" : "placeholder"}`} ref={root}>{digest && visible ? <AuthenticatedImage digest={digest} server={server} token={token} size={320} alt={recipe?.title || "菜品图片"} /> : !digest && <span aria-label="暂无人工确认封面">待选图</span>}</div>;
 }
 
-function AuthenticatedImage({ digest, server, token, alt = "实践照片" }: { digest: string; server: string; token: string; alt?: string }) {
+function AuthenticatedImage({ digest, server, token, alt = "实践照片", size = 800 }: { digest: string; server: string; token: string; alt?: string; size?: number }) {
   const [url, setUrl] = useState("");
   useEffect(() => {
     let active = true; let objectUrl = "";
     setUrl("");
     void (async () => {
-      const blob = await loadAsset(digest, server, token);
+      const blob = await loadAsset(digest, server, token, size);
       if (blob && active) { objectUrl = URL.createObjectURL(blob); setUrl(objectUrl); }
     })().catch(() => undefined);
     return () => { active = false; if (objectUrl) URL.revokeObjectURL(objectUrl); };
-  }, [digest, server, token]);
+  }, [digest, server, token, size]);
   return url ? <img src={url} alt={alt} decoding="async" /> : null;
 }
 

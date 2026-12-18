@@ -80,6 +80,7 @@ class _RecipeCandidate:
     fingerprint: tuple[Any, ...]
     review_state: dict[str, Any]
     modified_ns: int
+    score: int
 
 
 def _visibility_states(
@@ -324,6 +325,8 @@ class MobileSyncStore(RecipeIndex, MealOperations, PracticeOperations):
                 connection.execute("UPDATE meal_dish_states SET cook_completed=completed")
             if "served" not in dish_state_columns:
                 connection.execute("ALTER TABLE meal_dish_states ADD COLUMN served INTEGER NOT NULL DEFAULT 0")
+            from .catalog import initialize
+            initialize(connection)
             connection.execute("INSERT OR IGNORE INTO meta(key, value) VALUES ('revision', '0')")
             connection.execute("INSERT OR IGNORE INTO meta(key, value) VALUES ('server_id', ?)", (str(uuid.uuid4()),))
             connection.execute("INSERT OR IGNORE INTO meta(key, value) VALUES ('self_join_enabled', '1')")
@@ -582,14 +585,15 @@ class MobileSyncStore(RecipeIndex, MealOperations, PracticeOperations):
         recipe_id = self._recipe_id(folder, recipe, job)
         dependencies = [folder / name for name in (
             "recipe.json", "source.json", "job.json", AI_REVIEW_FILE_NAME,
-            "transcript.json", "note.md", SYNC_META_FILE_NAME, DISH_INFO_FILE_NAME,
+            "transcript.json", "note.md", SYNC_META_FILE_NAME, DISH_INFO_FILE_NAME, "quality.json",
         )]
         input_fingerprint = tuple(file_fingerprint(path) for path in dependencies)
         review_state = get_review_state(folder)
         dependencies.extend(reading_dependencies(folder, review_state))
         dependencies.append(source_output_folder(folder) / DISH_PLAN_FILE_NAME)
-        from .cover_policy import automatic_cover_dependencies
-        dependencies.extend(automatic_cover_dependencies(folder, self.out_dir))
+        from .cover_policy import automatic_cover_inputs
+        cover_paths, automatic = automatic_cover_inputs(folder, self.out_dir)
+        dependencies.extend(cover_paths)
         images = [step.get("screenshot_path") for step in recipe["steps"] if isinstance(step, dict)]
         if has_manually_approved_cover(recipe):
             images.append(recipe.get("cover_image_path"))
@@ -622,7 +626,9 @@ class MobileSyncStore(RecipeIndex, MealOperations, PracticeOperations):
                 tag.strip() for tag in [*original_tags, *review["tags"]]
                 if isinstance(tag, str) and tag.strip()
             ))
-        assets = self._assets_for_recipe(folder, payload, recipe_id)
+        assets = self._assets_for_recipe(folder, payload, recipe_id, automatic=automatic)
+        from .quality import browsing_quality
+        score = browsing_quality(folder).score
         payload["assets"] = [{key: value for key, value in item.items() if key != "_path"} for item in assets]
         if tuple(file_fingerprint(path) for path in dependencies) != fingerprint:
             raise OSError("菜谱或配图在索引期间发生变化，保留上次可用版本")
@@ -631,6 +637,7 @@ class MobileSyncStore(RecipeIndex, MealOperations, PracticeOperations):
             content_hash=hashlib.sha256(_canonical_json(payload).encode()).hexdigest(),
             dependencies=tuple(dependencies), fingerprint=fingerprint, review_state=review_state,
             modified_ns=recipe_fingerprint[3],
+            score=score,
         )
         self._recipe_candidates[folder] = candidate
         return candidate, False
@@ -714,7 +721,7 @@ class MobileSyncStore(RecipeIndex, MealOperations, PracticeOperations):
         cursor: int,
         operations: Iterable[dict[str, Any]],
         capabilities: Iterable[str] | None = None,
-        *, menu_page: dict | None = None, restore_epoch: str | None = None,
+        *, menu_page: dict | None = None, restore_epoch: str | None = None, prefer_summaries: bool = False,
     ) -> dict[str, Any]:
         operation_list = list(operations)
         if len(operation_list) > MAX_SYNC_OPERATIONS:
@@ -799,6 +806,14 @@ class MobileSyncStore(RecipeIndex, MealOperations, PracticeOperations):
                     for row in rows[:MAX_SYNC_CHANGES]
                 ]
                 has_more = len(rows) > MAX_SYNC_CHANGES
+                if prefer_summaries:
+                    from .sync_snapshot import summary
+                    for change in visible:
+                        if change['entity_type'] == 'recipe' and change['action'] == 'upsert':
+                            payload = change['payload']
+                            change['payload'] = {**summary(payload), 'published': payload.get('published', True),
+                                                 'recommended': payload.get('recommended', False),
+                                                 'menu_revision': change['revision']}
                 next_cursor = int(visible[-1]["revision"]) if visible else int(
                     connection.execute("SELECT value FROM meta WHERE key='revision'").fetchone()[0]
                 )

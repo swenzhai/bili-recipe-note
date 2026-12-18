@@ -9,7 +9,7 @@ from pathlib import Path
 from typing import Any, Iterable
 from urllib.parse import parse_qs, urlparse
 
-from . import link_only
+from . import catalog, index_queue, link_only
 from .video_sources import platform_identity
 from .cover_policy import has_manually_approved_cover
 from .file_cache import file_fingerprint, file_sha256, read_json_cached
@@ -21,6 +21,9 @@ from .sync_common import (
     SCHEMA_VERSION, SYNC_META_FILE_NAME, RECIPE_NAMESPACE, ValidationError, utc_now, _canonical_json,
     normalize_source_url,
 )
+
+
+_UNCHECKED = object()
 
 
 def _read_object(path: Path) -> dict[str, Any]:
@@ -52,8 +55,8 @@ def _recipe_card(recipe_id: str, payload: dict, review: dict | None) -> dict:
     }
 
 
-def _index_recipe_cards(connection, latest, chosen, retained_ids):
-    previous = {row["id"]: row for row in connection.execute("SELECT * FROM admin_recipe_cards")}
+def _index_recipe_cards(connection, latest, chosen, retained_ids, scope='', rebuild=False):
+    previous = {row["id"]: row for row in connection.execute("SELECT id,output_folder,hidden,card_json,score,source_hash FROM admin_recipe_cards" + scope)}
     changes = []
     for recipe_id, candidate in latest.items():
         if recipe_id in retained_ids:
@@ -62,8 +65,8 @@ def _index_recipe_cards(connection, latest, chosen, retained_ids):
         folder = str(candidate.folder)
         hidden = recipe_id not in chosen
         old = previous.get(recipe_id)
-        if not old or (old["output_folder"], old["hidden"], old["card_json"]) != (folder, hidden, card):
-            changes.append((recipe_id, folder, hidden, card))
+        if rebuild or not old or tuple(old)[1:] != (folder, hidden, card, candidate.score, candidate.content_hash):
+            changes.append((recipe_id, folder, hidden, card, candidate.payload, candidate.score, candidate.content_hash))
     for recipe_id in retained_ids:
         row = connection.execute("SELECT * FROM recipes WHERE id=?", (recipe_id,)).fetchone()
         if row is None:
@@ -73,15 +76,19 @@ def _index_recipe_cards(connection, latest, chosen, retained_ids):
         if old is None:
             review = get_review_state(row["output_folder"])
             card = _recipe_card(recipe_id, json.loads(row["payload_json"]), review)
-            changes.append((recipe_id, row["output_folder"], hidden, _canonical_json(card)))
+            changes.append((recipe_id, row["output_folder"], hidden, _canonical_json(card), json.loads(row['payload_json']), 0, ''))
         elif old["hidden"] != hidden:
-            changes.append((recipe_id, old["output_folder"], hidden, old["card_json"]))
-    connection.executemany(
-        "INSERT OR REPLACE INTO admin_recipe_cards(id,output_folder,hidden,card_json) VALUES (?,?,?,?)", changes,
-    )
+            connection.execute('UPDATE admin_recipe_cards SET hidden=? WHERE id=?', (hidden, recipe_id))
+    use_fts = catalog.has_search(connection)
+    for change in changes:
+        catalog.update_card(connection, *change, use_fts)
+    removed = previous.keys() - latest.keys() - retained_ids
+    if use_fts:
+        connection.executemany('DELETE FROM recipe_search WHERE rowid=(SELECT search_id FROM recipe_search_keys WHERE recipe_id=?)',
+                               ((recipe_id,) for recipe_id in removed))
     connection.executemany(
         "DELETE FROM admin_recipe_cards WHERE id=?",
-        ((recipe_id,) for recipe_id in previous.keys() - latest.keys() - retained_ids),
+        ((recipe_id,) for recipe_id in removed),
     )
 
 
@@ -146,7 +153,7 @@ class RecipeIndex:
         )
         return recipe_id
 
-    def _assets_for_recipe(self, folder: Path, payload: dict[str, Any], recipe_id: str) -> list[dict[str, Any]]:
+    def _assets_for_recipe(self, folder: Path, payload: dict[str, Any], recipe_id: str, *, automatic=_UNCHECKED) -> list[dict[str, Any]]:
         found: list[dict[str, Any]] = []
         root = folder.resolve()
         payload.pop("cover_image_sha256", None)
@@ -156,7 +163,10 @@ class RecipeIndex:
             else ""
         )
         from .cover_policy import automatic_cover
-        automatic = automatic_cover(folder, self.out_dir) if not has_manually_approved_cover(payload) else None
+        if has_manually_approved_cover(payload):
+            automatic = None
+        elif automatic is _UNCHECKED:
+            automatic = automatic_cover(folder, self.out_dir)
         if automatic:
             cover_raw = automatic['image_path']
             generated = automatic.get('source_type') == 'generated'
@@ -217,11 +227,28 @@ class RecipeIndex:
         with self._index_lock, database_index_lock(self.database_path):
             yield
 
-    def index_recipes(self) -> dict[str, Any]:
+    def index_recipes(self, *, pending_only=False, priority_folder=None) -> dict[str, Any]:
         with self.index_lock():
-            return self._index_recipes()
+            with self._connect() as connection:
+                query = 'SELECT folder,token FROM index_queue ORDER BY (folder IS ?) DESC,rowid'
+                pending = dict(connection.execute(query + (' LIMIT 100' if pending_only else ''), (priority_folder,)))
+                if pending_only and not pending:
+                    return {'idle': True, 'errors': []}
+                folders = index_queue.scoped_folders(connection, self.out_dir, pending) if pending_only else None
+                if folders and not connection.execute('SELECT 1 FROM index_folders LIMIT 1').fetchone():
+                    folders = None
+            result = self._index_recipes(folders=folders, rebuild='*' in pending)
+            failed = {error['folder'] for error in result['errors']}
+            with self._write_connection() as connection:
+                connection.executemany('DELETE FROM index_queue WHERE folder=? AND token=?',
+                                       ((name, token) for name, token in pending.items()
+                                        if str(self.out_dir / name) not in failed and not (name == '*' and failed)))
+                for path in failed:
+                    index_queue.enqueue(connection, Path(path).relative_to(self.out_dir).as_posix())
+            return result
 
-    def _index_recipes(self, *, removed_source: str | None = None) -> dict[str, Any]:
+    def _index_recipes(self, *, removed_source: str | None = None, folders=None, rebuild=False) -> dict[str, Any]:
+        partial = folders is not None
         candidates: dict[str, list[_RecipeCandidate]] = {}
         failed_folders: set[Path] = set()
         failed_collections: set[Path] = set()
@@ -229,18 +256,19 @@ class RecipeIndex:
         errors: list[dict[str, str]] = []
         cache_hits = rebuilt = 0
         with self._connect() as connection:
-            source_classifications = {
+            source_classifications = {} if partial else {
                 str(row["source_key"]): str(row["classification"])
                 for row in connection.execute(
                     "SELECT source_key,classification FROM video_sources"
                 )
             }
-            previously_indexed = connection.execute("SELECT COUNT(*) FROM recipes WHERE deleted_at IS NULL").fetchone()[0]
+            previously_indexed = connection.execute("SELECT 1 FROM recipes WHERE deleted_at IS NULL LIMIT 1").fetchone()
         if not self.out_dir.is_dir():
             if previously_indexed:
                 raise OSError("菜谱输出目录暂不可用，保留现有菜单")
             self.out_dir.mkdir(parents=True, exist_ok=True)
-        folders = list(iter_output_folders(self.out_dir))
+        if not partial:
+            folders = list(iter_output_folders(self.out_dir))
         observed: set[Path] = set()
         for folder in folders:
             if source_output_folder(folder) != folder:
@@ -278,7 +306,24 @@ class RecipeIndex:
                 if folder in self._recipe_candidates:
                     protected_ids.add(self._recipe_candidates[folder].recipe_id)
                 errors.append({"folder": str(folder), "error": f"{type(exc).__name__}: {exc}"})
-        self._recipe_candidates = {folder: candidate for folder, candidate in self._recipe_candidates.items() if folder in observed}
+        if partial:
+            with self._connect() as connection:
+                for identity, group in candidates.items():
+                    if any(self.out_dir / row[0] not in observed for row in connection.execute(
+                            'SELECT folder FROM index_folders WHERE recipe_id=?', (identity,))):
+                        return self._index_recipes()
+                    for item in group:
+                        key = normalize_source_url(str(item.payload.get('source_url') or ''))
+                        record = connection.execute('SELECT classification FROM video_sources WHERE source_key=?', (key,)).fetchone()
+                        if record:
+                            source_classifications[key] = record[0]
+                if failed_folders:
+                    source_classifications.update(connection.execute('SELECT source_key,classification FROM video_sources'))
+            for folder in folders:
+                if folder not in failed_folders and not (folder / 'recipe.json').exists():
+                    self._recipe_candidates.pop(folder, None)
+        else:
+            self._recipe_candidates = {folder: candidate for folder, candidate in self._recipe_candidates.items() if folder in observed}
         latest = {key: max(items, key=lambda item: item.modified_ns) for key, items in candidates.items()}
         # Apply the review after duplicate resolution so an older copy cannot
         # reappear when the current generated recipe is hidden.
@@ -300,7 +345,9 @@ class RecipeIndex:
         ]
         changed = deleted = 0
         with self._write_connection() as connection:
-            existing = {str(row["id"]): row for row in connection.execute("SELECT * FROM recipes")}
+            scope = index_queue.set_scope(connection, self.out_dir, folders, candidates, failed_folders, partial)
+            existing = {str(row["id"]): row for row in connection.execute(
+                "SELECT id,output_folder,content_hash,published,recommended,deleted_at,revision FROM recipes" + scope)}
             protected_ids.update(
                 recipe_id for recipe_id, row in existing.items()
                 if Path(row["output_folder"]) in failed_folders
@@ -313,7 +360,7 @@ class RecipeIndex:
                 previous = existing.get(recipe_id)
                 if previous is not None:
                     folder = Path(previous["output_folder"])
-                    previous_payload = json.loads(str(previous["payload_json"]))
+                    previous_payload = json.loads(connection.execute('SELECT payload_json FROM recipes WHERE id=?', (recipe_id,)).fetchone()[0])
                     previous_source = normalize_source_url(str(previous_payload.get("source_url") or ""))
                     if not resolve_recipe_visibility(
                         folder, source_classification=('non_recipe' if link_only.reason_for(only_links, previous_payload.get('source_url') or '') else source_classifications.get(previous_source)),
@@ -361,7 +408,7 @@ class RecipeIndex:
                     ),
                 )
                 changed += 1
-            reconcile_assets(connection, chosen, protected_ids, now)
+            reconcile_assets(connection, chosen, protected_ids, now, self.out_dir, partial)
             if removed_source:
                 connection.execute('DELETE FROM video_sources WHERE source_key=?', (normalize_source_url(removed_source),))
             for recipe_id, old in existing.items():
@@ -376,7 +423,7 @@ class RecipeIndex:
                     (now, now, revision, recipe_id),
                 )
                 deleted += 1
-            _index_recipe_cards(connection, latest, chosen, retained_cards)
+            _index_recipe_cards(connection, latest, chosen, retained_cards, scope, rebuild)
         retained = sum(row["deleted_at"] is None for recipe_id, row in existing.items() if recipe_id in protected_ids)
         return {
             "indexed": len(chosen.keys() - protected_ids) + retained, "changed": changed, "deleted": deleted, "duplicates": duplicates,
@@ -432,6 +479,8 @@ class RecipeIndex:
                     "updated_at=excluded.updated_at",
                     (source_key, source_url, creator_name, classification, batch_id, now, now),
                 )
+            if values:
+                index_queue.enqueue(connection, '*')
         return len(values)
 
     def list_video_sources(self, classification: str | None = None) -> list[dict[str, Any]]:

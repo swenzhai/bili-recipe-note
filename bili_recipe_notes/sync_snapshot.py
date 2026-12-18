@@ -14,13 +14,22 @@ SUMMARY_FIELDS = ('id', 'title', 'category', 'total_time', 'tags', 'creator_name
 def menu_entry(row: sqlite3.Row, *, details: bool) -> dict:
     recipe = json.loads(row['payload_json'])
     if not details:
-        info = recipe.get('dish_info') or {}
-        recipe = {key: recipe[key] for key in SUMMARY_FIELDS if key in recipe}
-        if info.get('summary'):
-            recipe['dish_info'] = {'summary': info['summary']}
-        recipe['summary_only'] = True
+        recipe = summary(recipe)
     return {**recipe, 'published': bool(row['published']), 'recommended': bool(row['recommended']),
             'menu_revision': row['revision']}
+
+
+def summary(recipe: dict) -> dict:
+    info = recipe.get('dish_info') or {}
+    result = {key: recipe[key] for key in SUMMARY_FIELDS if key in recipe}
+    if info.get('summary'):
+        result['dish_info'] = {'summary': info['summary']}
+    for field in ('ingredients', 'seasonings'):
+        if isinstance(result.get(field), list):
+            result[field] = [{key: item[key] for key in ('name', 'amount') if key in item}
+                             if isinstance(item, dict) else item for item in result[field]]
+    result['summary_only'] = True
+    return result
 
 
 def snapshot_page(connection: sqlite3.Connection, requested: set[str], page: dict, practice: Callable) -> tuple:

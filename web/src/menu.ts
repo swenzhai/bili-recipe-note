@@ -36,3 +36,14 @@ export function recipeSearchText(recipe: Recipe): string {
 }
 
 export const MENU_PAGE_SIZE = 40;
+
+export function createMenuIndex(normalize: (text: string) => string) {
+  const entries = new WeakMap<Recipe, { categories: OrderCategory[]; search: string }>();
+  return (recipe: Recipe) => {
+    const cached = entries.get(recipe);
+    if (cached) return cached;
+    const entry = { categories: recipeOrderCategories(recipe), search: normalize(recipeSearchText(recipe)) };
+    entries.set(recipe, entry);
+    return entry;
+  };
+}

@@ -47,7 +47,25 @@ export default function Planner({ recipes, request, server, token, canOrder, ope
     finally { setBusy(false); }
   }
   useEffect(() => { void sync(false); }, [server, token]);
-  const ranked = useMemo(() => plan ? suggest(recipes, plan, history, recipeOrderCategories) : [], [recipes, plan, history]);
+  const avoid = plan ? [plan.avoid, ...plan.members.filter(member => member.attending).map(member => member.avoid)].join(' ').trim() : '';
+  const [checked, setChecked] = useState<{ avoid: string; revisions: Map<string, number> }>();
+  const latestRevision = useMemo(() => recipes.reduce((latest, item) => Math.max(latest, item.menu_revision || 0), 0), [recipes]);
+  useEffect(() => {
+    if (!avoid) return;
+    const controller = new AbortController();
+    const timer = setTimeout(async () => {
+      try {
+        const response = await request(`${server}/api/v1/recipes/screen`, { method: 'POST', signal: controller.signal,
+          headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' }, body: JSON.stringify({ avoid }) });
+        if (!response.ok) throw new Error();
+        const data = await response.json();
+        if (!controller.signal.aborted) setChecked({ avoid, revisions: new Map(data.items) });
+      } catch { if (!controller.signal.aborted) setMessage('忌口筛选暂时不可用，仅显示已下载详情的匹配菜谱。'); }
+    }, 400);
+    return () => { clearTimeout(timer); controller.abort(); };
+  }, [avoid, server, token, latestRevision, recipes.length]);
+  const ranked = useMemo(() => plan ? suggest(recipes, plan, history, recipeOrderCategories,
+    checked?.avoid === avoid ? checked.revisions : undefined) : [], [recipes, plan, history, avoid, checked]);
   const byId = useMemo(() => new Map(ranked.map(item => [item.recipe.id, item])), [ranked]);
   if (!plan) return <section><p>{message || '正在载入家庭计划…'}</p>{!busy && <button onClick={() => void sync(false)}>重新载入</button>}</section>;
   const change = (patch: Partial<Household>) => { setPlan({ ...plan, ...patch }); setDirty(true); setMessage(''); };

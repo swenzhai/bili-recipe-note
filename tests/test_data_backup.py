@@ -75,6 +75,55 @@ def test_rotation_only_retires_complete_backups_after_success(kitchen: Path, tmp
     assert second.path.exists() and last.path.exists() and unrelated.exists()
 
 
+def test_incremental_spans_volumes_survives_rotation_and_checks_every_block(kitchen, tmp_path):
+    folder = tmp_path / 'snapshots'
+    root = kitchen / 'data/recipes'
+    first = root / 'first.png'
+    second = root / 'second.png'
+    first.write_bytes(os.urandom(1500000))
+    second.write_bytes(first.read_bytes())
+    full = backup(kitchen, folder, 1, volume_mib=1)
+    assert full.archive_size_bytes < 2600000
+    assert len(list(folder.glob('*.pack'))) >= 2
+    assert all(path.stat().st_size <= 1024**2 for path in folder.glob('*.pack'))
+    first.unlink()
+    (root / 'new.txt').write_bytes(b'new')
+    delta = backup(kitchen, folder, 1, incremental=True, volume_mib=1)
+    assert not full.path.exists() and delta.archive_size_bytes < full.archive_size_bytes / 2
+    restored = tmp_path / 'restored'
+    restore(restored, delta.path)
+    assert (restored / 'data/recipes/second.png').read_bytes() == second.read_bytes()
+    assert not (restored / 'data/recipes/first.png').exists()
+    assert (restored / 'data/recipes/new.txt').read_bytes() == b'new'
+    manifest = json.loads(delta.path.read_bytes())
+    block = manifest['files']['recipes/second.png'][0]
+    volume = folder / manifest['blocks'][block][0]
+    volume.write_bytes(b'bad')
+    with pytest.raises(ValueError, match='分卷校验失败'):
+        restore(restored, delta.path, verify_only=True)
+    with pytest.raises(ValueError, match='分卷校验失败'):
+        backup(kitchen, folder, 1, incremental=True, volume_mib=1)
+    assert delta.path.exists()
+
+
+def test_scheduled_backup_is_opt_in_daily_and_starts_new_weekly_chain(kitchen):
+    from datetime import datetime, timedelta, timezone
+    from bili_recipe_notes import storage_maintenance as maintenance
+
+    store = MobileSyncStore(kitchen)
+    today = datetime(2026, 12, 18, tzinfo=timezone.utc)
+    assert maintenance.maintain(store, scheduled=True, now=today) == {}
+    maintenance.configure(store, maintenance.Retention(volumes=True))
+    for days, expected_full in [(0, True), (1, False), (7, True)]:
+        when = today + timedelta(days=days)
+        state = maintenance.maintain(store, scheduled=True, now=when)
+        manifest = kitchen / 'data/exports/backups' / state['last_volume']['name']
+        assert json.loads(manifest.read_text())['full'] is expected_full
+        restore(kitchen, manifest, verify_only=True)
+        assert maintenance.maintain(store, scheduled=True, now=when) == {}
+    assert len(maintenance.settings(store)['snapshots']) == 3
+
+
 def test_corruption_and_failed_switch_leave_current_data_intact(kitchen: Path, tmp_path: Path, monkeypatch) -> None:
     result = backup(kitchen, tmp_path / "backups", 3)
     target = tmp_path / "target"

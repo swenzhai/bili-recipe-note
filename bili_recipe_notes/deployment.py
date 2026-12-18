@@ -10,7 +10,7 @@ import sqlite3
 import stat
 import tempfile
 import zipfile
-from contextlib import closing, nullcontext
+from contextlib import closing, contextmanager, nullcontext
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from io import StringIO
@@ -249,7 +249,8 @@ def _portable_output(path: Path, relative: PurePosixPath, output_root: Path, pro
     return path
 
 
-def _sqlite_snapshot(path: Path, output_root: Path, project_root: Path, *, private: bool) -> bytes:
+@contextmanager
+def _sqlite_snapshot(path: Path, output_root: Path, project_root: Path, *, private: bool) -> Iterator[Path]:
     # SQLite backup includes committed WAL pages without copying live sidecars.
     with tempfile.TemporaryDirectory(prefix="bili-recipe-snapshot-") as temporary:
         snapshot_path = Path(temporary) / path.name
@@ -281,7 +282,7 @@ def _sqlite_snapshot(path: Path, output_root: Path, project_root: Path, *, priva
                     snapshot.execute("VACUUM")
                     if private:
                         verify_database(snapshot)
-        return snapshot_path.read_bytes()
+        yield snapshot_path
 
 
 def _state_paths(project_root: Path, *, private: bool) -> list[tuple[Path, Path]]:
@@ -324,7 +325,9 @@ def _state_files(project_root: Path, output_root: Path, *, private: bool = False
         elif relative.parts[0] == "batches" and path.name.endswith((".json", ".json.bak")):
             data = _portable_batch(path, output_root, project_root)
         elif path.suffix.lower() in {".sqlite", ".sqlite3", ".db"}:
-            data = _sqlite_snapshot(path, output_root, project_root, private=private and len(relative.parts) == 1)
+            with _sqlite_snapshot(path, output_root, project_root, private=private and len(relative.parts) == 1) as snapshot:
+                yield name, snapshot
+            continue
         else:
             data = path if path.stat().st_size > 1024 * 1024 else path.read_bytes()
         yield name, data
@@ -400,6 +403,29 @@ def _write_member(
     )
 
 
+def deployment_paths(root: Path, output_root: Path, private: bool):
+    output_files = _output_files(output_root)
+    seen = {relative: path for path, relative in output_files}
+    for path, relative in _support_files(root):
+        if relative in seen:
+            if seen[relative].read_bytes() != path.read_bytes():
+                raise ValueError(f"UP 主清单在新旧数据目录中冲突：{relative}")
+            continue
+        output_files.append((path, relative))
+        seen[relative] = path
+    state_files = _state_paths(root, private=private)
+    if private and not any(relative == Path("mobile-sync.sqlite3") for _, relative in state_files):
+        raise ValueError("备份清单缺少同步数据库")
+    return output_files, state_files
+
+
+def private_sources(root, output_root):
+    outputs, state = deployment_paths(root, output_root, True)
+    for path, relative in outputs:
+        yield relative.as_posix(), _portable_output(path, relative, output_root, root)
+    yield from _state_files(root, output_root, private=True, paths=state)
+
+
 def export_deployment_bundle(
     out_dir: str | Path,
     destination: str | Path | None = None,
@@ -417,22 +443,11 @@ def export_deployment_bundle(
     target = target.resolve()
     target.parent.mkdir(parents=True, exist_ok=True)
 
-    output_files = _output_files(output_root)
-    seen = {relative: path for path, relative in output_files}
-    for path, relative in _support_files(root):
-        if relative in seen:
-            if seen[relative].read_bytes() != path.read_bytes():
-                raise ValueError(f"UP 主清单在新旧数据目录中冲突：{relative}")
-            continue
-        output_files.append((path, relative))
-        seen[relative] = path
-    state_files = _state_paths(root, private=private)
-    if private and not any(relative == Path("mobile-sync.sqlite3") for _, relative in state_files):
-        raise ValueError("备份清单缺少同步数据库")
-    _check_limits(
-        len(output_files) + len(state_files) + 2,
-        sum(path.stat().st_size for files in (output_files, state_files) for path, _ in files),
-    )
+    output_files, state_files = deployment_paths(root, output_root, private)
+    estimated = sum(path.stat().st_size for files in (output_files, state_files) for path, _ in files)
+    _check_limits(len(output_files) + len(state_files) + 2, estimated)
+    if private and shutil.disk_usage(target.parent).free < estimated:
+        raise ValueError('备份盘可用空间不足，请改用其他目录或增量备份')
     records: list[dict[str, Any]] = []
     descriptor, temporary_name = tempfile.mkstemp(prefix=f".{target.name}.", suffix=".tmp", dir=target.parent)
     os.close(descriptor)

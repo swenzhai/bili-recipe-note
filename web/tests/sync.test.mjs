@@ -4,6 +4,8 @@ import {
   CLIENT_SYNC_BATCH,
   detailBatch,
   fillDetails,
+  frequentDishes,
+  retainDetails,
   menuRecipes,
   mergeChanges,
   optimisticallyAddQuantity,
@@ -13,6 +15,22 @@ import {
 import { evictionList } from '../src/imageCache.ts';
 
 const device = { id: "phone", name: "手机", token: "test" };
+
+test('keeps pinned, selected, meal and recent details while retaining menu summaries', () => {
+  const logs = Array.from({ length: 32 }, (_, index) => ({ recipe_id: String(index) }));
+  const frequent = frequentDishes([...logs, ...logs, logs[31], { recipe_id: 'once' }]);
+  assert.equal(frequent.length, 30);
+  assert.equal(frequent[0], '31');
+  assert.ok(!frequent.includes('once'));
+  const recipes = ['favorite', '31', 'chosen', 'meal', 'older', 'last'].map((id, viewed_at) => ({
+    id, title: id, viewed_at, menu_revision: 2, steps: [{ action: '煮' }], ingredients: [{ name: '鸡蛋', amount: '2个' }],
+  }));
+  const cached = retainDetails(recipes, ['favorite', ...frequent], { selections: [{ recipe_id: 'meal' }] }, 'chosen', 1);
+  assert.deepEqual(cached.filter(item => item.summary_only).map(item => item.id), ['older']);
+  assert.equal(cached[4].steps, undefined);
+  assert.deepEqual(cached[4].ingredients, recipes[4].ingredients);
+  assert.deepEqual(detailBatch(cached, 'older', null), ['older']);
+});
 const meal = () => ({ order: { id: "dinner", epoch: 1, phase: "ordering", status: "active" }, selections: [], dish_states: [] });
 const operation = (id = "add-1", extra = {}) => ({
   op_id: id, entity_type: "meal_selection", action: "add_quantity",
@@ -89,7 +107,10 @@ test('detail priority and revisions prevent stale results from reviving hidden d
   assert.deepEqual(detailBatch(recipes, '49', null), ['49']);
   const batch = detailBatch(recipes, null, { selections: [{ recipe_id: '44' }] });
   assert.equal(batch[0], '44');
-  assert.equal(batch.length, 40);
+  assert.deepEqual(batch, ['44']);
+  assert.deepEqual(detailBatch(recipes, null, null), []);
+  assert.deepEqual(detailBatch(recipes, null, null, ['1','4','1']), ['1','4']);
+  assert.equal(detailBatch(recipes, null, null, recipes.map(item => item.id)).length, 40);
   const merged = fillDetails(recipes, [{ id: '1', menu_revision: 1 }, { id: '2', menu_revision: 3, steps: [] }, { id: 'missing' }]);
   assert.equal(merged.length, 50);
   assert.equal(merged[1], recipes[1]);
