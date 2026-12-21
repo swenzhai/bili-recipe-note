@@ -92,6 +92,12 @@ def test_batch_handoff_round_trip_keeps_work_and_remaps_paths(tmp_path: Path, mo
         "background": None, "origin": None, "source_matches": [],
     }))
     introduction = dish_info.generate_dish_info(recipe_folder)
+    step_media = recipe_folder / ".step-media"
+    step_media.mkdir()
+    jpeg = "a" * 64 + ".jpg"
+    (step_media / jpeg).write_bytes(b"step")
+    (step_media / "steps.json").write_bytes(b'{"images":[]}')
+    (step_media / "unrelated.jpg").write_bytes(b"must-not-transfer")
     (recipe_folder / "media").mkdir()
     (recipe_folder / "media" / "audio.m4a").write_bytes(b"must-not-transfer")
 
@@ -137,7 +143,7 @@ def test_batch_handoff_round_trip_keeps_work_and_remaps_paths(tmp_path: Path, mo
         all_bytes = b"".join(archive.read(name) for name in names)
         assert "handoff.json" in names
         assert any(name.endswith("/images/step_01.jpg") for name in names)
-        assert not any("media/" in name for name in names)
+        assert not any("/media/" in name or name.endswith("unrelated.jpg") for name in names)
         assert b"VERY-SECRET-COOKIE" not in all_bytes
         assert str(source_root).encode() not in all_bytes
 
@@ -153,6 +159,9 @@ def test_batch_handoff_round_trip_keeps_work_and_remaps_paths(tmp_path: Path, mo
     assert imported.creator_document_count == 2
     imported_raw = next(item for item in imported_state.items if item.url == raw_url)
     imported_recipe = next(item for item in imported_state.items if item.url == recipe_url)
+    restored_media = Path(imported_recipe.output_folder) / ".step-media"
+    assert (restored_media / jpeg).read_bytes() == b"step"
+    assert json.loads((restored_media / "steps.json").read_bytes()) == {"images": []}
     imported_pending = next(item for item in imported_state.items if item.url == pending_url)
     assert is_raw_output(Path(imported_raw.output_folder or ""))
     assert is_complete_output(Path(imported_recipe.output_folder or ""))

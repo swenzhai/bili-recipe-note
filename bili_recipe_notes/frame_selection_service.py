@@ -54,6 +54,7 @@ DEFAULT_OPTIONS = {
     "generation_reference": False,
     "generation_auto_reference": False,
     "backend": "local",
+    "review_batch": None,
     "remote_acceleration": False,
     "remote_engine": "auto",
     "remote_host": None,
@@ -78,8 +79,12 @@ def normalize_frame_options(options: dict | None = None) -> dict:
     if unknown:
         raise ValueError("未知选图参数：" + ", ".join(sorted(unknown)))
     values = {**DEFAULT_OPTIONS, **(options or {})}
-    if values["backend"] not in {"local", "remote", "flux"}:
-        raise ValueError("选图后端必须为 local、remote 或 flux")
+    if values["backend"] not in {"local", "remote", "flux", "reviewed"}:
+        raise ValueError("选图后端必须为 local、remote、flux 或 reviewed")
+    if values["backend"] == "reviewed" and (not isinstance(values["review_batch"], str)
+            or not re.fullmatch('[a-f0-9]{32}', values["review_batch"]) or values["allow_fallback"]
+            or values["requirement"] != frame_selection.DEFAULT_REQUIREMENT):
+        raise ValueError('请指定有效的成品图核对批次，不能使用降级候选')
     if type(values["remote_acceleration"]) is not bool:
         raise ValueError("remote_acceleration 必须是布尔值")
     if values["remote_engine"] not in ("auto", "transformers", "vllm"):
@@ -344,6 +349,10 @@ def load_frame_candidate(out_dir: str | Path, folder: str | Path, *, include_sta
 def validate_frame_environment(options: dict | None = None) -> dict:
     """Resolve an installed selector without starting it or downloading media."""
     options = normalize_frame_options(options)
+    if options["backend"] == "reviewed":
+        from .frame_review import _selector
+        _selector()
+        return options
     if options["backend"] == "flux":
         from .cover_generation import connection
         connection()
@@ -705,6 +714,11 @@ def generate_frame_candidate(folder: str | Path, *, out_dir: str | Path, options
             atomic_write_json(context_path, _dish_context(inputs), backup=False)
             command.extend(("--dish-context", str(context_path), "--review-uncertain"))
         video = None if pdf_source else _existing_video(folder)
+        if options["backend"] == "reviewed":
+            from . import frame_review
+            if pdf_source:
+                raise ValueError('分轮核对仅支持视频')
+            video, assessments = frame_review.reviewed_video(folder, key, fingerprint, options)
         if video is None and recipe.get('dish_id') and source_output_folder(folder) != folder:
             video = douyin.saved_video(_inside(source_output_folder(folder), root), source_url)
         pdf_pages = []
@@ -734,7 +748,9 @@ def generate_frame_candidate(folder: str | Path, *, out_dir: str | Path, options
                 remote = session(options)
             except Exception as exc:
                 raise FrameSelectionConfigurationError(str(exc)) from exc
-        if options["backend"] == "remote":
+        if options["backend"] == "reviewed":
+            exit_code = frame_review.select(video, output, inputs, assessments, reporter)
+        elif options["backend"] == "remote":
             exit_code = remote.select(video, output, run, options,
                 _dish_context(inputs) if options["requirement"] == frame_selection.DEFAULT_REQUIREMENT else None,
                 time_ranges, reporter)

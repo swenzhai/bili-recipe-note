@@ -568,6 +568,8 @@ class MobileSyncStore(RecipeIndex, MealOperations, PracticeOperations):
 
     # Recipe indexing
     def _candidate_for_folder(self, folder: Path) -> tuple[_RecipeCandidate, bool]:
+        from . import step_media
+
         cached = self._recipe_candidates.get(folder)
         if cached and all(fingerprint_is_stable(item) for item in cached.fingerprint) and tuple(file_fingerprint(path) for path in cached.dependencies) == cached.fingerprint:
             return cached, True
@@ -587,8 +589,15 @@ class MobileSyncStore(RecipeIndex, MealOperations, PracticeOperations):
             "recipe.json", "source.json", "job.json", AI_REVIEW_FILE_NAME,
             "transcript.json", "note.md", SYNC_META_FILE_NAME, DISH_INFO_FILE_NAME, "quality.json",
         )]
+        dependencies.append(folder / ".step-media/steps.json")
         input_fingerprint = tuple(file_fingerprint(path) for path in dependencies)
+        has_supplements = input_fingerprint[-1] is not None
         review_state = get_review_state(folder)
+        if has_supplements:
+            dependencies.extend(step_media.image_dependencies(folder))
+        # A rejected symlink is not safe to follow. Watch the containing
+        # directory as well so replacing it with the verified JPEG is noticed.
+        dependencies.append(folder / '.step-media')
         dependencies.extend(reading_dependencies(folder, review_state))
         dependencies.append(source_output_folder(folder) / DISH_PLAN_FILE_NAME)
         from .cover_policy import automatic_cover_inputs
@@ -611,13 +620,19 @@ class MobileSyncStore(RecipeIndex, MealOperations, PracticeOperations):
         review = review_state["ai_review"]
         reading = reading_document(folder, recipe, review_state)
         payload = {**(reading or recipe), "id": recipe_id, "schema_version": SCHEMA_VERSION}
+        # Older book imports may use bare ingredient names, unlike the menu API.
+        for section in ('ingredients', 'seasonings'):
+            if isinstance(payload.get(section), list):
+                payload[section] = [{'name': item} if isinstance(item, str) else item for item in payload[section]]
+        if has_supplements:
+            payload["steps"] = step_media.illustrated_steps(folder, payload, review_state["content_fingerprint"])
         payload.pop("dish_info", None)
         dish_info = load_dish_info(folder)
         if dish_info:
             payload["dish_info"] = {
                 key: dish_info[key] for key in (
                     "summary", "method", "background", "origin", "sources", "search_status",
-                    "generated_at", "match_status", "citations", "warnings",
+                    "generated_at", "match_status", "citations", "warnings", "based_on_reading",
                 ) if key in dish_info
             }
         if review:

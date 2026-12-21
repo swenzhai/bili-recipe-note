@@ -249,6 +249,8 @@ def _settings_summary(state, detail=False):
     value = summarize("settings", {**state, "batch_id": state["id"], "items": items,
                                      "active": state["status"] in {"running", "queued"}}, detail=detail)
     names["recipe_archive"] = "批量归档菜谱"
+    names["step_media"] = "补充步骤图候选"
+    names["frame_review"] = "全片成品图核对"
     if str(state.get("kind", "")).startswith("recipe_tool_"):
         from .admin_recipe_tools import LABELS
         names[state["kind"]] = LABELS.get(state["kind"][12:], "菜谱修订工具")

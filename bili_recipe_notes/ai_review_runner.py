@@ -21,7 +21,7 @@ from .batch_runner import _pid_is_alive, _process_start_id
 from .data_paths import DATA_DIR_ENV, data_root
 from .llm import SUPPORTED_LLM_PROVIDERS
 from .review_policy import load_ai_review
-from .reading_review import load_reading, suggest_reading
+from .reading_review import load_reading, save_revision, suggest_reading
 from .storage import atomic_write_json, file_lock
 
 _ACTIVE = {"queued", "running"}
@@ -268,6 +268,7 @@ def start_ai_review_batch(
     retry_failed: bool = False,
     folders: list[str | Path] | None = None,
     reading: bool = False,
+    reading_revisions: dict[str | Path, dict] | None = None,
     workers: int = 1,
     max_attempts: int = 3,
     consecutive_failure_limit: int = 5,
@@ -275,6 +276,11 @@ def start_ai_review_batch(
     **llm_options: Any,
 ) -> dict:
     root = _root(out_dir)
+    if reading_revisions is not None:
+        if not reading or only_pending or folders is not None or not reading_revisions:
+            raise ValueError('仅明确指定的整理建议可使用画面核对修订')
+        reading_revisions = {_folder(root, path): revision for path, revision in reading_revisions.items()}
+        folders = list(reading_revisions)
     if type(reading) is not bool or type(workers) is not int or not 1 <= workers <= (8 if reading else 1):
         raise ValueError('仅整理建议支持 1 到 8 个并发任务')
     if reading and folders is None:
@@ -329,6 +335,9 @@ def start_ai_review_batch(
             "pid": None, "process_start_id": None, "current_folder": None,
             "items": [{"folder": path.relative_to(root).as_posix(), "status": "pending", "error": None} for path in candidates],
         }
+        if reading_revisions:
+            for item, path in zip(state['items'], candidates):
+                item['reading_revision'] = reading_revisions[path]
         if not candidates:
             state["finished_at"] = _now()
             return _decorate(_write(root, state))
@@ -438,7 +447,10 @@ def run_ai_review_batch(out_dir: str | Path, batch_id: str, run_token: str) -> d
                                          "run_token": run_token})
                     _update(root, batch_id, attempt_start)
                     try:
-                        review = process(folder, provider=state["provider"], only_pending=state["only_pending"], **state["llm_options"])
+                        if reading and 'reading_revision' in state['items'][pending]:
+                            review = save_revision(folder, state['items'][pending]['reading_revision'], provider=state['provider'])
+                        else:
+                            review = process(folder, provider=state["provider"], only_pending=state["only_pending"], **state["llm_options"])
                     except Exception as exc:
                         kind = _error_kind(exc)
                         result = {"status": "failed", "error": f"{type(exc).__name__}: {exc}"[:2000], "error_kind": kind}

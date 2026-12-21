@@ -62,6 +62,37 @@ def original_bytes(root):
             if path.is_file() and not any(part.startswith(".") for part in path.relative_to(root).parts)}
 
 
+def test_unavailable_reading_steps_do_not_trigger_introductions(monkeypatch, tmp_path):
+    from bili_recipe_notes import reading_review
+
+    a, b = [recipe(tmp_path, name) for name in 'ab']
+    missing = {a}
+    monkeypatch.setattr(reading_review, 'load_reading', lambda folder: {'steps': []} if folder in missing else None)
+    state = prepare(monkeypatch, tmp_path)
+    assert [item['folder'] for item in state['items']] == ['b']
+    missing.add(b)
+    result = run(tmp_path, state)
+    assert result['skipped'] == 1 and result['failed'] == 0
+    assert result['items'][0]['skip_reason'] == 'missing_reading_steps'
+
+
+def test_prepared_intros_are_source_bound_and_resume_in_the_queue(monkeypatch, tmp_path):
+    a, b, c = [recipe(tmp_path, name) for name in 'abc']
+    prepared = {folder: dish_info.prepare_dish_info(folder, summary=folder.name, method='先备鸡蛋')
+                for folder in (a, b, c)}
+    monkeypatch.setattr(dish_info, 'complete_markdown_prompt', lambda *args, **kwargs: pytest.fail('external call'))
+    with pytest.raises(ValueError, match='联网'):
+        prepare(monkeypatch, tmp_path, prepared=prepared, web_search=True)
+    state = prepare(monkeypatch, tmp_path, prepared=prepared, run_limit=1)
+    (b / 'transcript.json').write_text('[]')
+    assert run(tmp_path, state)['status'] == 'paused'
+    result = run(tmp_path, runner.resume_dish_info_batch(tmp_path, state['batch_id'], run_limit=0))
+    assert result['completed'] == 2 and result['failed'] == 1
+    assert dish_info.load_dish_info(b) is None
+    assert dish_info.load_dish_info(c)['summary'] == 'c'
+    assert dish_info.load_dish_info(a)['summary'] == 'a'
+
+
 def test_all_items_are_queued_and_execution_limit_resets_on_resume(monkeypatch, tmp_path):
     for name in "abcdef":
         recipe(tmp_path, name)

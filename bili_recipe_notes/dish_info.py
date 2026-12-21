@@ -128,12 +128,29 @@ def search_dish_sources(recipe: dict) -> list[dict]:
     return sources
 
 
-def _inputs(folder: Path) -> dict:
+def _inputs(folder: Path, *, prefer_reading: bool = False) -> dict:
     for name in ("recipe.json", "source.json", "transcript.json", DISH_INFO_FILE_NAME):
         if (folder / name).is_symlink():
             raise ValueError(f"菜品介绍拒绝符号链接文件：{name}")
     # Explicit semantic inputs exclude existing dish_info, covers and ratings.
-    return read_review_inputs(folder)
+    inputs = read_review_inputs(folder)
+    if prefer_reading:
+        from .reading_review import load_reading
+
+        reading = load_reading(folder)
+        if reading is not None:
+            if not reading['steps']:
+                raise ValueError('没有可用于菜品介绍的整理步骤')
+            inputs = {
+                'recipe': {'title': reading['title'], **{
+                    key: [{'name': name, 'amount': amount} for name, amount, _ in reading[key]]
+                    for key in ('ingredients', 'seasonings')
+                }, 'steps': [{'title': title, 'action': action} for title, action, _ in reading['steps']],
+                    'uncertain_points': reading['questions']},
+                'source': inputs['source'], 'original_fingerprint': _fingerprint(inputs),
+                'transcript': reading['lines'], 'based_on_reading': True,
+            }
+    return inputs
 
 
 def _fingerprint(inputs: dict) -> str:
@@ -177,7 +194,11 @@ def load_dish_info(folder: str | Path) -> dict | None:
         if not {"summary", "method", "background", "origin", "sources", "citations", "warnings",
                 "search_status", "match_status", "generated_at", "input_fingerprint", "prompt_version"} <= set(record):
             return None
-        if record.get("prompt_version") != DISH_INFO_PROMPT_VERSION or record.get("input_fingerprint") != _fingerprint(_inputs(target)):
+        based_on_reading = record.get('based_on_reading', False)
+        if type(based_on_reading) is not bool or record.get("prompt_version") != DISH_INFO_PROMPT_VERSION:
+            return None
+        inputs = _inputs(target, prefer_reading=based_on_reading)
+        if based_on_reading != inputs.get('based_on_reading', False) or record.get("input_fingerprint") != _fingerprint(inputs):
             return None
         for field in ("summary", "method", "generated_at"):
             _text(record.get(field), field)
@@ -280,9 +301,19 @@ def _validate_answer(value: Any, sources: list[dict]) -> dict:
     return result
 
 
+def prepare_dish_info(folder: Path, *, summary: str, method: str) -> dict:
+    """Bind a locally reviewed introduction to the current displayed instructions."""
+    inputs = _inputs(folder, prefer_reading=True)
+    if not inputs['recipe'].get('steps'):
+        raise ValueError('菜谱缺少做法')
+    return {'input_fingerprint': _fingerprint(inputs), 'summary': _text(summary, 'summary'),
+            'method': _text(method, 'method')}
+
+
 def generate_dish_info(
     folder: str | Path, *, provider: str = "opencode", web_search: bool = False,
-    only_pending: bool = True, history_dir: str | Path | None = None, **llm_options: Any,
+    only_pending: bool = True, history_dir: str | Path | None = None,
+    prepared: dict | None = None, **llm_options: Any,
 ) -> dict:
     """Generate one supplement; failures and source edits never replace a result."""
     target_folder = Path(folder).expanduser()
@@ -292,8 +323,11 @@ def generate_dish_info(
     current = load_dish_info(target_folder)
     if only_pending and current is not None and (not web_search or current["search_status"] in {"completed", "no_results"}):
         return current
-    inputs = _inputs(target_folder)
+    inputs = _inputs(target_folder, prefer_reading=True)
     fingerprint = _fingerprint(inputs)
+    if prepared is not None and (web_search or not isinstance(prepared, dict)
+            or set(prepared) != {'input_fingerprint', 'summary', 'method'} or fingerprint != prepared['input_fingerprint']):
+        raise ValueError('预先核对的简介已失效，或混用了联网检索')
     sources = []
     search_status = "not_requested"
     warnings = []
@@ -304,12 +338,18 @@ def generate_dish_info(
         except (OSError, ValueError, ET.ParseError, HTTPException) as exc:
             search_status = "failed"
             warnings.append(f"联网检索失败：{type(exc).__name__}")
-    response = complete_markdown_prompt(_prompt(inputs, sources), provider=provider, **llm_options)
-    if not response:
-        raise RuntimeError(get_last_llm_error() or "AI 未返回菜品介绍")
-    cleaned = response.strip()
-    fenced = re.fullmatch(r"```(?:json)?\s*\n(.*?)\n```", cleaned, flags=re.S | re.I)
-    payload = _validate_answer(json.loads(fenced.group(1) if fenced else cleaned), sources)
+    if prepared is not None:
+        answer = dict(summary=prepared['summary'], method=prepared['method'], background=None, origin=None, source_matches=[])
+    else:
+        response = complete_markdown_prompt(_prompt(inputs, sources), provider=provider, **llm_options)
+        if not response:
+            raise RuntimeError(get_last_llm_error() or "AI 未返回菜品介绍")
+        cleaned = response.strip()
+        fenced = re.fullmatch(r"```(?:json)?\s*\n(.*?)\n```", cleaned, flags=re.S | re.I)
+        answer = json.loads(fenced.group(1) if fenced else cleaned)
+    payload = _validate_answer(answer, sources)
+    if inputs.get('based_on_reading'):
+        payload['based_on_reading'] = True
     payload["warnings"] = [*warnings, *payload["warnings"]]
     if sources:
         payload["warnings"].append("搜索摘要仅为候选参考，菜品对应关系与历史说法未经人工核实")
@@ -321,7 +361,7 @@ def generate_dish_info(
     )
     target = target_folder / DISH_INFO_FILE_NAME
     with file_lock(target):
-        if _fingerprint(_inputs(target_folder)) != fingerprint:
+        if _fingerprint(_inputs(target_folder, prefer_reading=True)) != fingerprint:
             raise RuntimeError("生成期间菜谱内容或来源资料已变更，本次介绍未保存")
         latest = load_dish_info(target_folder)
         if only_pending and latest is not None and (not web_search or latest["search_status"] in {"completed", "no_results"}):

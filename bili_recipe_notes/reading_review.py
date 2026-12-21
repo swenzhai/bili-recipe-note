@@ -4,6 +4,7 @@ from __future__ import annotations
 import json
 import math
 import re
+from contextlib import suppress
 from pathlib import Path
 
 from .file_cache import file_sha256, read_json_cached
@@ -78,13 +79,20 @@ def reading_files(folder: Path) -> list[Path]:
 
 
 def reading_dependencies(folder: Path, state: dict) -> list[Path]:
+    from .step_media import image_path
+
     reading = (state['ai_review'] or {}).get('reading_suggestion')
-    if isinstance(reading, dict) and reading.get('sibling'):
-        try:
-            return reading_files(_sibling(folder, reading['sibling']))
-        except (ValueError, OSError):
-            pass
-    return []
+    if not isinstance(reading, dict):
+        return []
+    paths = []
+    if reading.get('sibling'):
+        with suppress(ValueError, OSError):
+            paths.extend(reading_files(_sibling(folder, reading['sibling'])))
+    frames = reading.get('source_captions')
+    for frame in frames if isinstance(frames, list) else ():
+        with suppress(ValueError, OSError, KeyError, TypeError):
+            paths.append(image_path(folder, frame['sha256']))
+    return paths
 
 
 def _find_source(folder: Path) -> tuple[str, dict]:
@@ -155,12 +163,33 @@ def _frame_digest(folder: Path, index: int) -> str:
 
 
 def _with_captions(folder: Path, lines: list[dict], captions: list[dict]) -> list[dict]:
+    corrected = set()
     for caption in captions:
         row = caption['line']
         if (type(row) is not int or not 0 <= row < len(lines)
+                or row in corrected or 'image' in lines[row]
                 or caption['sha256'] != _frame_digest(folder, caption['step'])):
             raise ValueError('画面证据已失效')
         lines[row] = {**lines[row], 'text': _text(caption['text'], 120), 'frame': caption['step']}
+        corrected.add(row)
+    return lines
+
+
+def _source_lines(folder, inputs, frames):
+    from .frame_selection_service import _in_ranges, _recipe_time_ranges
+    from .step_media import image_path
+
+    if not isinstance(frames, list):
+        raise ValueError('补充画面字幕无效')
+    lines = list(inputs['transcript'])
+    ranges = _recipe_time_ranges(inputs['recipe']) if frames else None
+    for frame in frames:
+        when = frame['time']
+        if (type(when) not in (int, float) or not math.isfinite(when) or when < 0
+                or type(frame['pts']) is not int or not _in_ranges(when, ranges)
+                or file_sha256(image_path(folder, frame['sha256'])) != frame['sha256']):
+            raise ValueError('补充画面字幕已失效')
+        lines.append({'start': when, 'end': when, 'text': _text(frame['text'], 250), 'image': frame['sha256']})
     return lines
 
 
@@ -177,7 +206,8 @@ def load_reading(folder: Path, state: dict | None = None) -> dict | None:
         inputs = _inputs(folder, reading['sibling'])
         if fingerprint_review_inputs(inputs) != reading['source_fingerprint']:
             return None
-        lines = _with_captions(folder, inputs['transcript'], reading.get('captions', []))
+        lines = _with_captions(folder, _source_lines(folder, inputs, reading.get('source_captions', [])),
+                               reading.get('captions', []))
         return {**_validate(reading['content'], lines), 'lines': lines}
     except (OSError, ValueError, TypeError, KeyError, IndexError):
         return None
@@ -195,7 +225,8 @@ def reading_document(folder: Path, recipe: dict, state: dict) -> dict | None:
     lines = reading['lines']
 
     def evidence(refs):
-        return ' / '.join(('画面字幕：' if 'frame' in lines[index] else '') + lines[index]['text'] for index in refs)
+        return ' / '.join(('画面字幕：' if 'frame' in lines[index] or 'image' in lines[index] else '') +
+                          lines[index]['text'] for index in refs)
 
     result = {**recipe, 'title': reading['title'], 'reading_suggestion': True, 'steps': [],
               'uncertain_points': reading['questions'], 'summary_tips': [], 'shopping_list': [],
@@ -205,9 +236,14 @@ def reading_document(folder: Path, recipe: dict, state: dict) -> dict | None:
                             'evidence': evidence(refs)} for name, amount, refs in reading[section]]
     used = set()
     for title, action, refs in reading['steps']:
+        refs = sorted(refs, key=lambda index: _time(lines[index], 'start') or 0)
         start = _time(lines[refs[0]], 'start')
         end = _time(lines[refs[-1]], 'end')
         step = {'title': title, 'action': action, 'start_time': start, 'end_time': end, 'evidence': evidence(refs)}
+        if any('image' in lines[index] for index in refs):
+            step['caption_frames'] = [lines[index]['image'] for index in refs if 'image' in lines[index]]
+            result['steps'].append(step)
+            continue
         images = [lines[index]['frame'] for index in refs if 'frame' in lines[index]]
         for index, original in enumerate(recipe['steps']):
             when = _time(original, 'screenshot_time')
@@ -224,6 +260,53 @@ def reading_document(folder: Path, recipe: dict, state: dict) -> dict | None:
     return result
 
 
+def prepare_revision(folder: Path, content: dict, *, review_sha256: str, evidence: dict | None = None) -> dict:
+    state = get_review_state(folder)
+    review = state['ai_review']
+    target = folder / AI_REVIEW_FILE_NAME
+    if not review or target.is_symlink() or file_sha256(target) != review_sha256:
+        raise ValueError('审核记录已更新或失效，请重新核对')
+    if evidence is not None and state['content_fingerprint'] != evidence['fingerprint']:
+        raise ValueError('画面与本菜谱来源不一致')
+    frames = evidence['frames'] if evidence is not None else []
+    sibling = (review.get('reading_suggestion') or {}).get('sibling', '')
+    inputs = _inputs(folder, sibling)
+    lines = _source_lines(folder, inputs, frames)
+    checked = _validate(content, lines)
+    return {'review_sha256': review_sha256, 'version': VERSION, 'sibling': sibling,
+            'input_fingerprint': review['input_fingerprint'], 'source_fingerprint': fingerprint_review_inputs(inputs),
+            'classification': state['classification'], 'source_captions': frames, 'content': checked}
+
+
+def save_revision(folder: Path, revision: dict, *, provider: str) -> dict:
+    if not isinstance(revision, dict) or set(revision) != {
+        'review_sha256', 'version', 'sibling', 'input_fingerprint', 'source_fingerprint',
+        'classification', 'source_captions', 'content',
+    }:
+        raise ValueError('整理修订字段无效')
+    target = folder / AI_REVIEW_FILE_NAME
+    with file_lock(target):
+        state = get_review_state(folder)
+        current = state['ai_review']
+        suggestion = {key: value for key, value in revision.items() if key != 'review_sha256'}
+        reading = (current or {}).get('reading_suggestion') or {}
+        if current and suggestion and all(reading.get(key) == value for key, value in suggestion.items()) and load_reading(folder, state):
+            return current
+        if not current or target.is_symlink() or file_sha256(target) != revision['review_sha256']:
+            raise ValueError('审核记录已更新或失效，请重新核对')
+        inputs = _inputs(folder, revision['sibling'])
+        if (revision['version'] != VERSION or revision['input_fingerprint'] != current['input_fingerprint']
+                or revision['source_fingerprint'] != fingerprint_review_inputs(inputs)
+                or revision['classification'] != state['classification']):
+            raise ValueError('整理期间来源或分类已改变')
+        lines = _source_lines(folder, inputs, revision['source_captions'])
+        reading = {**suggestion, 'content': _validate(revision['content'], lines), 'provider': provider, 'generated_at': _now()}
+        archive_review(folder, current, event='reading_revision')
+        payload = {**current, 'reading_suggestion': reading}
+        atomic_write_json(target, payload, backup=False)
+        return payload
+
+
 def revise_reading(folder: Path, content: dict, *, generated_at: str, captions: list[dict]) -> dict:
     """Refine one AI suggestion against checked frame subtitles, without a human sign-off."""
     target = folder / AI_REVIEW_FILE_NAME
@@ -237,7 +320,7 @@ def revise_reading(folder: Path, content: dict, *, generated_at: str, captions: 
             raise ValueError('整理建议已更新')
         inputs = _inputs(folder, reading['sibling'])
         frames = [{**caption, 'sha256': _frame_digest(folder, caption['step'])} for caption in captions]
-        lines = _with_captions(folder, inputs['transcript'], frames)
+        lines = _with_captions(folder, _source_lines(folder, inputs, reading.get('source_captions', [])), frames)
         suggestion = {**reading, 'content': _validate(content, lines), 'captions': frames, 'generated_at': _now()}
         payload = {**current, 'reading_suggestion': suggestion}
         archive_review(folder, current, event='reading_revision')

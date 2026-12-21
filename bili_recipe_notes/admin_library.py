@@ -29,6 +29,7 @@ from .pipeline import (capture_recipe_cover_candidate, mark_recipe_cover_unavail
 from .recipe_extractor import Recipe
 from .quality import browsing_quality
 from .reading_review import reading_document
+from . import step_media
 from .review_policy import get_review_state, review_content_fingerprint
 from .screenshot import crop_screenshot_box_content
 from .storage import atomic_write_bytes, atomic_write_json, atomic_write_text, file_lock
@@ -245,8 +246,14 @@ def create_router(ctx: AdminContext) -> APIRouter:
                 image_path = inside(Path(image["image_path"]), ctx.root / ".frame-selection")
                 candidate["candidate_revision"] = _frame_revision(image, image_path.read_bytes())
         note_path = inside(folder / "note.md", folder)
+        reading = reading_document(folder, recipe, state)
+        supplements = step_media.verified_images(folder, reading or recipe, state['content_fingerprint'])
         result = {"id": recipe_id, "recipe": recipe, "revision": version, "review": state,
-                'reading_recipe': reading_document(folder, recipe, state),
+                'reading_recipe': reading,
+                'supplemental_images': [
+                    {'index': index, 'url': media_url(recipe_id, f"supplement-{index}", frame['sha256']),
+                     'page': frame.get('page')} for index, frame in supplements.items()
+                ],
                 'quality': asdict(browsing_quality(folder)),
                 "visibility": policy, "note": note_path.read_text(encoding="utf-8") if note_path.is_file() else "",
                 "source": read_object(inside(folder / "source.json", folder), {}),
@@ -271,6 +278,12 @@ def create_router(ctx: AdminContext) -> APIRouter:
             steps = recipe.get("steps", [])
             if index < len(steps):
                 path = _image_path(folder, steps[index].get("screenshot_path"))
+        elif kind.startswith('supplement-') and kind[11:].isdecimal() and len(kind) < 18:
+            state = get_review_state(folder)
+            document = reading_document(folder, recipe, state) or recipe
+            frame = step_media.verified_images(folder, document, state['content_fingerprint']).get(int(kind[11:]))
+            if frame:
+                path = step_media.image_path(folder, frame['sha256'])
         elif kind == "ai":
             candidate = load_frame_candidate(ctx.root, folder)
             if candidate and candidate["status"] in {"ok", "needs_review"}:

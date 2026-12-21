@@ -30,9 +30,12 @@ test('reading suggestions link the action to its source and distinguish incomple
   assert.match(empty, /视频内容待核对/);
   assert.doesNotMatch(empty, /一步一步/);
   const steps = [{ title: '翻炒', action: '翻炒均匀', evidence: '我们把它炒匀', start_time: 61.5 }];
-  const html = renderToStaticMarkup(React.createElement(RecipeContents, { recipe: { ...recipe, steps } }));
+  const html = renderToStaticMarkup(React.createElement(RecipeContents, { recipe: { ...recipe, steps },
+    images: [{ index: 0, url: '/media/supplement-0', page: 310 }] }));
   assert.match(html, /核对字幕 · 1:01/);
   assert.match(html, /我们把它炒匀/);
+  assert.match(html, /src="\/media\/supplement-0"/);
+  assert.match(html, /原书摘图 · PDF 第 310 页/);
 });
 const { libraryQuery } = await import(await compiledModule("LibraryPage.tsx"));
 const { RecipeCard } = await import(await compiledModule("HomePage.tsx"));

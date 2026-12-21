@@ -133,6 +133,10 @@ def optimize_screenshot_content(content: bytes) -> bytes:
         return _optimize_image(source)
 
 
+def optimize_screenshot_image(image: Image.Image) -> bytes:
+    return _optimize_image(image)
+
+
 def optimize_cover_screenshot(path: Path) -> bytes:
     with Image.open(path) as source:
         return _optimize_image(source, max_dimension=MAX_COVER_DIMENSION, max_bytes=MAX_COVER_BYTES)

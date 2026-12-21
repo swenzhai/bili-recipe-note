@@ -8,11 +8,22 @@ export function safeSourceUrl(value?: string): string | undefined {
 }
 
 export function RecipeContent({ recipe, renderImage }: { recipe: Recipe; renderImage?: (digest: string, alt: string) => ReactNode }) {
-  const info = recipe.reading_suggestion ? undefined : recipe.dish_info;
+  const info = Boolean(recipe.reading_suggestion) === Boolean(recipe.dish_info?.based_on_reading) ? recipe.dish_info : undefined;
   const names = (recipe.ingredients || []).map(item => item.name).filter(Boolean);
-  const summary = info?.summary || recipe.summary || (names.length ? `主要用料：${names.join("、")}。` : "这道菜暂时没有单独的介绍，可查看下方做法。");
+  const summary = info?.summary || (!recipe.reading_suggestion && recipe.summary) || (names.length ? `主要用料：${names.join("、")}。` : "这道菜暂时没有单独的介绍，可查看下方做法。");
   const method = info?.method || (recipe.steps || []).map(step => step.title || step.action).filter(Boolean).slice(0, 4).join(" → ");
   const source = safeSourceUrl(recipe.source_url);
+  const sourceLink = (source || recipe.creator_name || recipe.uploader) && <p className="recipeSource">{(recipe.creator_name || recipe.uploader) && <span>菜谱来源：{recipe.creator_name || recipe.uploader}</span>}{source && <a href={source} target="_blank" rel="noreferrer">查看原视频 ↗</a>}</p>;
+  if (recipe.reading_suggestion && !recipe.steps?.length && !names.length && !recipe.seasonings?.length) {
+    return <>
+      <section className="dishTips">
+        <h2>视频内容待核对</h2>
+        <p>AI 整理建议 · 暂无完整做法</p>
+        {recipe.uncertain_points?.map((point, index) => <p key={index}>{point}</p>)}
+      </section>
+      {sourceLink}
+    </>;
+  }
   return <>
     {recipe.reading_suggestion && <section className="dishTips">
       <strong>AI 整理建议 · 待核对</strong>
@@ -37,6 +48,7 @@ export function RecipeContent({ recipe, renderImage }: { recipe: Recipe; renderI
           {step.action && <p>{step.action}</p>}{(step.heat || step.duration) && <p className="stepTiming">{[step.heat, step.duration].filter(Boolean).join(" · ")}</p>}
           {step.tips && <p className="stepTip">提示：{step.tips}</p>}
           {step.image_sha256 && renderImage?.(step.image_sha256, `${recipe.title}：${step.title || `第 ${index + 1} 步`}`)}
+          {step.image_sha256 && renderImage && step.screenshot_page && <small>原书摘图 · PDF 第 {step.screenshot_page} 页</small>}
         </div></li>)}</ol> : <p className="hint">这道菜暂时没有详细步骤。</p>}
     </section>
     {Boolean(recipe.summary_tips?.length) && <section className="dishTips"><h2>烹饪小贴士</h2><ul>{recipe.summary_tips!.map((tip, index) => <li key={index}>{tip}</li>)}</ul></section>}
@@ -44,6 +56,6 @@ export function RecipeContent({ recipe, renderImage }: { recipe: Recipe; renderI
       const url = safeSourceUrl(item.url);
       return <div className="referenceSource" key={index}>{url ? <a href={url} target="_blank" rel="noreferrer">{item.title || "查看参考来源"} ↗</a> : <b>{item.title || "参考信息"}</b>}<small className="informationSource">{item.match_status === "possible_match" ? "可能相关，尚待核实" : "可能不是同一道菜，未采用其历史内容"}</small>{item.excerpt && <p>{item.excerpt}</p>}</div>;
     })}{info?.warnings?.map((warning, index) => <p className="informationSource" key={index}>{warning}</p>)}</details>}
-    {(source || recipe.creator_name || recipe.uploader) && <p className="recipeSource">{(recipe.creator_name || recipe.uploader) && <span>菜谱来源：{recipe.creator_name || recipe.uploader}</span>}{source && <a href={source} target="_blank" rel="noreferrer">查看原视频 ↗</a>}</p>}
+    {sourceLink}
   </>;
 }

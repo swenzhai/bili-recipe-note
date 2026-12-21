@@ -1,0 +1,398 @@
+"""Stage source frames independently of generated notes and publish checked step illustrations."""
+from __future__ import annotations
+
+import hashlib
+import io
+import json
+import math
+import re
+import shutil
+import tempfile
+from contextlib import closing, suppress
+from pathlib import Path
+from urllib.parse import unquote, urlparse
+
+from PIL import Image, ImageDraw, ImageFont, ImageOps
+
+from .data_paths import data_root, resolve_stored_path
+from .downloader import download_lowres_video
+from .file_cache import file_sha256, read_json_cached
+from .frame_selection_service import _existing_video, _in_ranges, _recipe_time_ranges
+from .recipe_models import RecipeStep
+from .review_policy import get_review_state
+from .screenshot import MAX_SAVED_STEP_IMAGES, optimize_screenshot_image, score_screenshot, step_candidate_timestamps
+from .storage import atomic_write_bytes, atomic_write_json, file_lock, read_json
+from .video_sources import parse_source
+
+
+def start_step_media_batch(ctx, recipe_ids, *, interval: float | None = None) -> dict:
+    from .admin_settings import start_settings_operation
+
+    if interval is not None and (type(interval) not in (int, float) or not 0.25 <= interval <= 30):
+        raise ValueError('画面字幕的采样间隔应在 0.25 到 30 秒之间')
+    items = [{'recipe_id': identity} for identity in dict.fromkeys(recipe_ids)]
+    if not items:
+        raise ValueError('请先选择菜谱')
+    return start_settings_operation(ctx, 'step_media', {'interval': interval}, items=items)
+
+
+def _stage(ctx, operation_id, recipe_id):
+    if not isinstance(operation_id, str) or not re.fullmatch('[a-f0-9]{32}', operation_id):
+        raise ValueError('无效的补图任务')
+    key = hashlib.sha256(recipe_id.encode()).hexdigest()
+    path = data_root(ctx.store.project_root) / 'tmp' / 'step-media' / operation_id / key
+    if path.resolve() != path:
+        raise ValueError('补图任务目录不允许符号链接')
+    return path
+
+
+def _document(ctx, folder):
+    from .reading_review import reading_document
+
+    if not ctx.store.recipe_visibility_states([folder])[str(folder)]['visible']:
+        raise ValueError('菜谱不可见或已下架')
+    state = get_review_state(folder)
+    if not state['content_fingerprint']:
+        raise ValueError('菜谱来源无效')
+    recipe = read_json_cached(folder / 'recipe.json')
+    return reading_document(folder, recipe, state) or recipe, state['content_fingerprint']
+
+
+def _signature(document, fingerprint):
+    steps = [[step.get(key) for key in ('title', 'action', 'start_time', 'end_time')]
+             for step in document.get('steps', [])]
+    return hashlib.sha256(json.dumps([fingerprint, steps, document.get('pdf_pages')], sort_keys=True).encode()).hexdigest()
+
+
+def _targets(document, interval, duration):
+    ranges = _recipe_time_ranges(document)
+    if interval is not None:
+        spans = ranges or [{'start': 0, 'end': duration}]
+        for span in spans:
+            width = min(duration, span['end']) - span['start']
+            if width > 0:
+                stride = max(interval, width * len(spans) / 1500)
+                for index in range(math.ceil(width / stride)):
+                    yield span['start'] + stride * index, None
+        return
+    steps = document['steps']
+    for index, step in enumerate(steps):
+        if step.get('screenshot_path') or step.get('start_time') is None:
+            continue
+        following = steps[index + 1].get('start_time') if index + 1 < len(steps) else None
+        for timestamp in step_candidate_timestamps(RecipeStep.model_validate(step), following,
+                                                   time_ranges=ranges or [{'start': 0, 'end': duration}]):
+            if timestamp < duration:
+                yield timestamp, index
+
+
+def _frames(video, document, interval):
+    import av
+
+    with av.open(str(video)) as container:
+        stream = container.streams.video[0]
+        stream.thread_count = 2
+        offset = stream.start_time or 0
+        duration = float(stream.duration * stream.time_base) if stream.duration else container.duration / av.time_base
+        ranges = _recipe_time_ranges(document)
+        cursor = None
+        current = -1
+        frame = None
+        for target, index in sorted(_targets(document, interval, duration)):
+            if cursor is None or target - current > 3:
+                container.seek(offset + int(target / stream.time_base), stream=stream)
+                cursor = container.decode(stream)
+            if current < target:
+                for frame in cursor:
+                    if frame.pts is not None:
+                        current = float((frame.pts - offset) * stream.time_base)
+                        if current >= target:
+                            break
+                else:
+                    return
+            if _in_ranges(current, ranges) and current - target < 0.5:
+                yield frame.to_image(), {'step': index, 'time': current, 'pts': frame.pts}
+
+
+def _pages(ctx, document):
+    import pypdfium2 as pdfium
+
+    url = urlparse(document['source_url'])
+    path = resolve_stored_path(unquote(url.path), ctx.store.project_root)
+    if url.netloc or not path.resolve().is_relative_to(data_root(ctx.store.project_root) / 'sources'):
+        raise ValueError('仅支持资料目录中的本地 PDF')
+    scope = document['pdf_pages']
+    with pdfium.PdfDocument(str(path)) as book:
+        if not 1 <= scope['start'] <= scope['end'] <= len(book) or scope['end'] - scope['start'] >= 30:
+            raise ValueError('无效的菜谱页码范围')
+        for number in range(scope['start'], scope['end'] + 1):
+            with closing(book[number - 1]) as page, closing(page.render(scale=2)) as bitmap:
+                yield bitmap.to_pil().convert('RGB'), {'page': number, 'step': None}
+
+
+def _source_frames(ctx, folder, document, interval, work):
+    if document['source_url'].startswith('pdf:'):
+        yield from _pages(ctx, document)
+        return
+    video = _existing_video(folder)
+    if video is None:
+        source = parse_source(document['source_url'])
+        video = download_lowres_video(source.url, work, cookies=ctx.config().cookies)
+    yield from _frames(video, document, interval)
+
+
+def prepare_candidates(ctx, operation_id, recipe_id, folder, *, interval=None):
+    document, fingerprint = _document(ctx, folder)
+    if interval is None and not document.get('steps'):
+        return {'count': 0, 'reason': '缺少可定位的步骤'}
+    stage = _stage(ctx, operation_id, recipe_id)
+    stage.mkdir(parents=True, exist_ok=True)
+    entries = []
+    with tempfile.TemporaryDirectory(dir=stage) as work:
+        for image, entry in _source_frames(ctx, folder, document, interval, Path(work)):
+            with image:
+                content = optimize_screenshot_image(image)
+            digest = hashlib.sha256(content).hexdigest()
+            atomic_write_bytes(stage / f'{digest}.jpg', content, backup=False)
+            entries.append({**entry, 'sha256': digest, 'score': score_screenshot(content)})
+    if not entries:
+        raise ValueError('没有可核对的来源画面')
+    manifest = {'recipe_id': recipe_id, 'fingerprint': fingerprint, 'signature': _signature(document, fingerprint),
+                'frames': entries}
+    atomic_write_json(stage / 'index.json', manifest, backup=False)
+    return {'count': len(entries), 'signature': manifest['signature']}
+
+
+def candidates(ctx, operation_id, recipe_id):
+    stage = _stage(ctx, operation_id, recipe_id)
+    manifest = read_json(stage / 'index.json', expected_type=dict)
+    if manifest['recipe_id'] != recipe_id:
+        raise ValueError('补图任务与菜谱不一致')
+    return stage, manifest
+
+
+def contact_sheet(ctx, operation_id, recipe_id, *, start=0, count=40, columns=5, width=180, crop=None, positions=None):
+    """Preview candidate numbers with their step and video time or book page."""
+    stage, manifest = candidates(ctx, operation_id, recipe_id)
+    if not (0 <= start < len(manifest['frames']) and 1 <= count <= 100 and 1 <= columns <= 10
+            and 96 <= width <= 960 and count * width ** 2 <= 24_000_000):
+        raise ValueError('预览范围无效')
+    height = round(width * (0.26 if crop else 0.6))
+    if positions is None:
+        positions = range(start, min(start + count, len(manifest['frames'])))
+    if not 1 <= len(positions) <= count:
+        raise ValueError('预览数量无效')
+    entries = [_candidate(manifest, position) for position in positions]
+    sheet = Image.new('RGB', (min(columns, len(entries)) * width, (height + 18) * math.ceil(len(entries) / columns)))
+    draw = ImageDraw.Draw(sheet)
+    font = ImageFont.load_default(size=14)
+    for offset, frame in enumerate(entries):
+        source = _verified_candidate(stage, frame)
+        left, top = offset % columns * width, offset // columns * (height + 18)
+        with Image.open(source) as image:
+            if crop:
+                image = _crop(image, crop)
+            preview = ImageOps.contain(image, (width - 2, height))
+            sheet.paste(preview, (left + (width - preview.width) // 2, top))
+        label = f"{positions[offset]}  "
+        if 'page' in frame:
+            label += f"page {frame['page']}"
+        else:
+            label += f"{frame['time']:.2f}s"
+            if frame.get('step') is not None:
+                label += f"  #{frame['step']}"
+        draw.text((left + 4, top + height), label, font=font, fill='white')
+    return sheet
+
+
+def _crop(image, crop):
+    if len(crop) != 4 or not (0 <= crop[0] < crop[2] <= 1 and 0 <= crop[1] < crop[3] <= 1):
+        raise ValueError('裁剪范围无效')
+    return image.crop(tuple(round(length * fraction) for fraction, length in zip(crop, image.size * 2)))
+
+
+def _filename(digest):
+    if not isinstance(digest, str) or not re.fullmatch('[a-f0-9]{64}', digest):
+        raise ValueError('步骤图摘要无效')
+    return f'{digest}.jpg'
+
+
+def image_path(folder, digest):
+    path = folder / '.step-media' / _filename(digest)
+    if path.is_symlink() or path.parent.is_symlink():
+        raise ValueError('步骤图不能使用符号链接')
+    return path
+
+
+def _verified_candidate(stage, frame):
+    source = stage / _filename(frame['sha256'])
+    if source.is_symlink() or file_sha256(source) != frame['sha256']:
+        raise ValueError('候选图校验失败')
+    return source
+
+
+def _candidate(manifest, position):
+    if type(position) is not int or not 0 <= position < len(manifest['frames']):
+        raise ValueError('无效的候选编号')
+    return manifest['frames'][position]
+
+
+def _save_frame(folder, stage, frame, crop=None):
+    source = _verified_candidate(stage, frame)
+    content = source.read_bytes()
+    if hashlib.sha256(content).hexdigest() != frame['sha256']:
+        raise ValueError('候选图读取期间发生变化')
+    with Image.open(io.BytesIO(content)) as image:
+        if image.format != 'JPEG':
+            raise ValueError('步骤图格式无效')
+        image.verify()
+    if crop is not None:
+        if 'page' not in frame:
+            raise ValueError('仅支持裁剪 PDF 页内示例')
+        with Image.open(io.BytesIO(content)) as image:
+            content = optimize_screenshot_image(_crop(image, crop))
+        frame = {**frame, 'page_sha256': frame['sha256'], 'crop': crop, 'sha256': hashlib.sha256(content).hexdigest()}
+    target = image_path(folder, frame['sha256'])
+    if not target.exists():
+        atomic_write_bytes(target, content, backup=False)
+    if file_sha256(target) != frame['sha256']:
+        raise ValueError('已存步骤图校验失败')
+    return frame
+
+
+def retain_captions(ctx, operation_id, recipe_id, captions):
+    """Retain the exact original frame for each separately transcribed on-screen caption."""
+    folder = ctx.folder(recipe_id)
+    document, fingerprint = _document(ctx, folder)
+    stage, manifest = candidates(ctx, operation_id, recipe_id)
+    if fingerprint != manifest['fingerprint']:
+        raise ValueError('画面字幕来源已改变')
+    evidence = []
+    for position, text in captions:
+        frame = _candidate(manifest, position)
+        if (not isinstance(text, str) or not 0 < len(text.strip()) <= 250 or 'time' not in frame
+                or not _in_ranges(frame['time'], _recipe_time_ranges(document))):
+            raise ValueError('画面字幕无效')
+        _save_frame(folder, stage, frame)
+        evidence.append({'text': text.strip(), 'time': frame['time'], 'pts': frame['pts'], 'sha256': frame['sha256']})
+    return {'fingerprint': fingerprint, 'frames': evidence}
+
+
+def _manifest(folder):
+    path = folder / '.step-media/steps.json'
+    if path.parent.is_symlink() or path.is_symlink():
+        raise ValueError('步骤图目录不能使用符号链接')
+    value = read_json_cached(path)
+    if not isinstance(value, dict) or not isinstance(value.get('images'), list) or len(value['images']) > MAX_SAVED_STEP_IMAGES:
+        raise ValueError('步骤图记录无效')
+    return value
+
+
+def image_dependencies(folder):
+    paths = []
+    try:
+        frames = _manifest(folder)['images']
+    except (OSError, ValueError):
+        return paths
+    for frame in frames:
+        with suppress(OSError, KeyError, ValueError, TypeError):
+            paths.append(image_path(folder, frame['sha256']))
+    return paths
+
+
+def _check_step(document, index, frame):
+    steps = document['steps']
+    if type(index) is not int or not 0 <= index < len(steps):
+        raise ValueError('步骤不存在')
+    step = steps[index]
+    if step.get('screenshot_path') or (frame.get('step') is not None and frame['step'] != index):
+        raise ValueError('不能替换原有配图或引用其他步骤')
+    if document.get('source_url', '').startswith('pdf:'):
+        scope = document['pdf_pages']
+        if type(frame.get('page')) is not int or not scope['start'] <= frame['page'] <= scope['end']:
+            raise ValueError('配图不在原书页码内')
+        return
+    start = step.get('start_time')
+    end = step.get('end_time')
+    if end is None and index + 1 < len(steps):
+        end = steps[index + 1].get('start_time')
+    when = frame.get('time')
+    # The same source instant can differ by one float step after converting
+    # subtitle milliseconds and video PTS separately. Keep the end exclusive.
+    if (type(when) not in (float, int) or not math.isfinite(when) or type(frame.get('pts')) is not int
+            or when < 0 or type(start) not in (float, int) or not math.isfinite(start)
+            or (end is not None and (type(end) not in (float, int) or not math.isfinite(end) or end < start))
+            or not (math.nextafter(start, -math.inf) <= when < (end if end is not None else start + 7)
+                    or (when == end and frame['sha256'] in step.get('caption_frames', [])))
+            or not _in_ranges(when, _recipe_time_ranges(document))):
+        raise ValueError('截图不在步骤时间范围内')
+
+
+def verified_images(folder, document, fingerprint):
+    try:
+        manifest = _manifest(folder)
+        if not fingerprint or manifest.get('signature') != _signature(document, fingerprint):
+            return {}
+    except (OSError, KeyError, ValueError, TypeError, AttributeError):
+        return {}
+    images = {}
+    for frame in manifest['images']:
+        try:
+            index = frame['step']
+            _check_step(document, index, frame)
+            if file_sha256(image_path(folder, frame['sha256'])) == frame['sha256']:
+                images[index] = frame
+        except (OSError, KeyError, TypeError, ValueError, AttributeError):
+            continue
+    return images
+
+
+def illustrated_steps(folder, document, fingerprint):
+    steps = list(document['steps'])
+    for index, frame in verified_images(folder, document, fingerprint).items():
+        path = image_path(folder, frame['sha256']).relative_to(folder).as_posix()
+        steps[index] = {**steps[index], 'screenshot_path': path, 'screenshot_status': 'supplemental'}
+        if 'page' in frame:
+            steps[index]['screenshot_page'] = frame['page']
+        else:
+            steps[index]['screenshot_time'] = frame['time']
+    return steps
+
+
+def publish_steps(ctx, operation_id, recipe_id, choices, *, crops=None):
+    folder = ctx.folder(recipe_id)
+    stage, manifest = candidates(ctx, operation_id, recipe_id)
+    if not choices or len(choices) > MAX_SAVED_STEP_IMAGES:
+        raise ValueError('请选择一到四张步骤图')
+    target = folder / '.step-media/steps.json'
+    if target.parent.is_symlink() or target.is_symlink():
+        raise ValueError('步骤图目录不能使用符号链接')
+    with file_lock(target):
+        document, fingerprint = _document(ctx, folder)
+        signature = _signature(document, fingerprint)
+        if (manifest['fingerprint'] != fingerprint or (manifest['signature'] != signature
+                and any(frame['step'] is not None for frame in manifest['frames']))):
+            raise ValueError('菜谱或来源已改变，请重新补图')
+        images = verified_images(folder, document, fingerprint)
+        if len(set(images) | set(choices)) > MAX_SAVED_STEP_IMAGES:
+            raise ValueError('每道菜最多补充四张步骤图')
+        selected = {}
+        for index, position in choices.items():
+            frame = _candidate(manifest, position)
+            _check_step(document, index, frame)
+            selected[index] = {**frame, 'step': index}
+        for index, frame in selected.items():
+            images[index] = _save_frame(folder, stage, frame, (crops or {}).get(index))
+        if _signature(*_document(ctx, folder)) != signature:
+            raise ValueError('保存期间菜谱已改变')
+        ordered = [images[index] for index in sorted(images)]
+        atomic_write_json(target, {'signature': signature, 'images': ordered}, backup=False)
+    return ordered
+
+
+def discard_candidates(ctx, operation_id, recipe_id):
+    stage = _stage(ctx, operation_id, recipe_id)
+    if stage.exists():
+        shutil.rmtree(stage)
+        with suppress(OSError):
+            stage.parent.rmdir()

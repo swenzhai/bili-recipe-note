@@ -26,6 +26,7 @@ export type Recipe = {
   reading_suggestion?: boolean;
   uncertain_points?: string[];
   dish_info?: {
+    based_on_reading?: boolean;
     summary?: string; method?: string; background?: string | null; origin?: string | null;
     sources?: { title?: string; url?: string; excerpt?: string; match_status?: string }[];
     search_status?: string; match_status?: string; generated_at?: string; source_note?: string;
@@ -35,7 +36,7 @@ export type Recipe = {
   cover_image_status?: string;
   ingredients?: { name?: string; amount?: string }[];
   prep_items?: string[];
-  steps?: { title?: string; action?: string; heat?: string; duration?: string; tips?: string; image_sha256?: string }[];
+  steps?: { title?: string; action?: string; heat?: string; duration?: string; tips?: string; image_sha256?: string; screenshot_page?: number }[];
   assets?: { sha256: string; kind?: string; step_index?: number }[];
 };
 export type Selection = { order_id: string; device_id: string; device_name: string; recipe_id: string; quantity: number; note: string };

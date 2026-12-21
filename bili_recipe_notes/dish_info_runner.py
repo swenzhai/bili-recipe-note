@@ -105,6 +105,13 @@ def _has_valid_info(folder: Path, web_search: bool) -> bool:
     return bool(previous and (not web_search or previous.get("search_status") in {"completed", "no_results"}))
 
 
+def _missing_reading_steps(folder: Path) -> bool:
+    from .reading_review import load_reading
+
+    reading = load_reading(folder)
+    return reading is not None and not reading['steps']
+
+
 def _finish_run(state: dict, status: str, **updates) -> None:
     finished_at = _now()
     state.update(status=status, current_folder=None, finished_at=finished_at, **updates)
@@ -163,9 +170,15 @@ def _launch(root: Path, state: dict) -> dict:
 
 def start_dish_info_batch(out_dir: str | Path, *, limit: int | None = 10, only_pending: bool = True,
                           web_search: bool = False, folders: list[str | Path] | None = None,
-                          create_only: bool = False, run_limit: int = 0, **options) -> dict:
+                          create_only: bool = False, run_limit: int = 0,
+                          prepared: dict[Path, dict] | None = None, **options) -> dict:
     root = _root(out_dir)
     _validate_options(options)
+    if prepared is not None:
+        if not prepared or folders is not None or web_search:
+            raise ValueError('预先核对的简介需要明确的菜谱，不能与联网检索混用')
+        prepared = {_folder(root, key): value for key, value in prepared.items()}
+        folders = list(prepared)
     if limit is not None and (type(limit) is not int or limit <= 0):
         raise ValueError("本轮数量必须为正整数")
     if type(create_only) is not bool:
@@ -184,7 +197,7 @@ def start_dish_info_batch(out_dir: str | Path, *, limit: int | None = 10, only_p
                 continue
             folder = _folder(root, value)
             # A local-only introduction still qualifies when adding web context.
-            if not only_pending or not _has_valid_info(folder, web_search):
+            if (not only_pending or not _has_valid_info(folder, web_search)) and not _missing_reading_steps(folder):
                 candidates.append(folder)
         if limit:
             candidates = candidates[:limit]
@@ -192,6 +205,9 @@ def start_dish_info_batch(out_dir: str | Path, *, limit: int | None = 10, only_p
                  "created_at": _now(), "status": "completed", "options": options, "web_search": web_search,
                  "run_limit": run_limit, "run_processed": 0,
                  "only_pending": only_pending, "items": [{"folder": folder.relative_to(root).as_posix(), "status": "pending"} for folder in candidates]}
+        if prepared:
+            for folder, item in zip(candidates, state['items']):
+                item['prepared'] = prepared[folder]
         if candidates and not create_only:
             return _launch(root, state)
         if candidates:
@@ -265,8 +281,11 @@ def run_dish_info_batch(out_dir: str | Path, batch_id: str, token: str) -> dict:
                     result = {"status": "skipped", "error": None, "skip_reason": "not_visible_or_published"}
                 elif state["only_pending"] and _has_valid_info(folder, state["web_search"]):
                     result = {"status": "skipped", "error": None, "skip_reason": "valid_info"}
+                elif _missing_reading_steps(folder):
+                    result = {"status": "skipped", "error": None, "skip_reason": "missing_reading_steps"}
                 else:
-                    info = generate_dish_info(folder, web_search=state["web_search"], only_pending=state["only_pending"],
+                    info = generate_dish_info(folder, prepared=state['items'][index].get('prepared'),
+                                              web_search=state["web_search"], only_pending=state["only_pending"],
                                               history_dir=root / ".dish-info" / "history", **state["options"])
                     result = {"status": "completed", "error": None, "search_status": info.get("search_status")}
             except Exception as exc:

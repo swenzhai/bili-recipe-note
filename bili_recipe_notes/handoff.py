@@ -153,6 +153,11 @@ def _portable_files(folder: Path) -> list[Path]:
         if not path.is_file() or path.is_symlink():
             continue
         relative = path.relative_to(folder)
+        # Only the durable manifest and content-addressed JPEGs are portable.
+        if re.fullmatch(r"(?:dishes/[A-Za-z0-9_-]+/)?\.step-media/(?:steps\.json|[a-f0-9]{64}\.jpg)",
+                        relative.as_posix()):
+            files.append(path)
+            continue
         if any(part.startswith(".") for part in relative.parts) or path.name.endswith((".bak", ".tmp", ".lock")):
             continue
         dish_image = len(relative.parts) >= 4 and relative.parts[0] == "dishes" and relative.parts[2] == "images"

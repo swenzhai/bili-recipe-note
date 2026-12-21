@@ -190,7 +190,7 @@ def create_router(ctx) -> APIRouter:
         atomic_write_json(path, state)
         try:
             kind, arguments = state["kind"], state["arguments"]
-            if kind in {"knowledge_extract", "recipe_archive"}:
+            if kind in {"knowledge_extract", "recipe_archive", "step_media", "frame_review"}:
                 options = extraction_options() if kind == "knowledge_extract" else None
                 for item in state["items"]:
                     if item["status"] in {"done", "skipped"}:
@@ -201,7 +201,15 @@ def create_router(ctx) -> APIRouter:
                     atomic_write_json(path, state)
                     try:
                         folder = ctx.folder(recipe_id)
-                        if kind == "recipe_archive":
+                        if kind == "frame_review":
+                            from .frame_review import prepare
+                            result = prepare(ctx, operation_id, folder, **arguments)
+                            item.update(status="done", result=result, error="")
+                        elif kind == "step_media":
+                            from .step_media import prepare_candidates
+                            result = prepare_candidates(ctx, operation_id, recipe_id, folder, **arguments)
+                            item.update(status="done" if result["count"] else "skipped", result=result, error="")
+                        elif kind == "recipe_archive":
                             ctx.check_revision(folder, item.get("revision", ""))
                             result = archive_recipe_to_obsidian(folder, arguments.get("vault_dir") or ctx.config().obsidian_vault_dir, conflict="update")
                             item.update(status="done", result=jsonable_encoder(asdict(result)))
@@ -633,7 +641,7 @@ def register_settings_operation(kind: str, handler) -> None:
     Register handlers during router creation, before accepting requests. The
     callable must be idempotent or explicitly reject a stale expected revision.
     """
-    if not kind or kind in {"knowledge_extract", "knowledge_document", "deployment_export", "handoff_export", "handoff_import", "recipe_archive"}:
+    if not kind or kind in {"knowledge_extract", "knowledge_document", "deployment_export", "handoff_export", "handoff_import", "recipe_archive", "step_media", "frame_review"}:
         raise ValueError("Reserved or empty operation kind")
     _HANDLERS[kind] = handler
 
@@ -649,7 +657,7 @@ def enqueue_settings_operation(ctx, kind: str, arguments: dict) -> dict:
 
 def start_settings_operation(ctx, kind: str, arguments: dict, *, items: list[dict] | None = None) -> dict:
     """Start a known operation after the calling endpoint validates its scope."""
-    if kind not in _HANDLERS and kind not in {"recipe_archive", "knowledge_extract", "knowledge_document", "deployment_export", "handoff_export", "handoff_import"}:
+    if kind not in _HANDLERS and kind not in {"recipe_archive", "step_media", "frame_review", "knowledge_extract", "knowledge_document", "deployment_export", "handoff_export", "handoff_import"}:
         raise HTTPException(422, "后台操作尚未注册")
     directory = f"{state_dir(ctx.store.project_root) / 'admin-operations'}:{ctx.store.out_dir}"
     if directory not in _STARTERS:

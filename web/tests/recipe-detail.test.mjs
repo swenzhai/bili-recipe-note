@@ -15,11 +15,27 @@ const render = recipe => renderToStaticMarkup(React.createElement(RecipeContent,
 
 test('menu distinguishes suggestions from confirmed instructions and stale introductions', () => {
   const html = render({title: '炒蛋', reading_suggestion: true, uncertain_points: ['油量待确认'],
-    dish_info: {method: '原稿错误'}, steps: [{ title: '翻炒', action: '炒匀' }]});
+    summary: '原稿错误', dish_info: {method: '原稿错误'}, steps: [{ title: '翻炒', action: '炒匀' }]});
   assert.match(html, /AI 整理建议/);
   assert.match(html, /油量待确认/);
   assert.match(html, /炒匀/);
   assert.doesNotMatch(html, /原稿错误/);
+  const intro = { based_on_reading: true, summary: '来自整理稿' };
+  assert.match(render({reading_suggestion: true, dish_info: intro, steps: [{title: '炒蛋'}]}), /来自整理稿/);
+  assert.doesNotMatch(render({dish_info: intro}), /来自整理稿/);
+});
+
+test('source-only readings show the explanation and retain the original video link', () => {
+  const html = render({ title: '花絮', reading_suggestion: true, uncertain_points: ['多道菜混剪'],
+    steps: [], source_url: 'https://www.bilibili.com/video/BVdemo', creator_name: '厨房老师' });
+  for (const label of ['视频内容待核对', '多道菜混剪', '查看原视频', '厨房老师']) assert.ok(html.includes(label));
+  assert.doesNotMatch(html, /详细做法|菜品简介|用料清单/);
+});
+
+test('supplemental book images show their source page', () => {
+  const html = render({title: '面包', steps: [{title: '揉面', image_sha256: 'page', screenshot_page: 310}]});
+  assert.match(html, /src="\/test\/page"/);
+  assert.match(html, /原书摘图 · PDF 第 310 页/);
 });
 
 test("the dish detail renders cached ingredients, seasoning and actual cooking instructions", () => {
