@@ -16,6 +16,7 @@ from .admin_settings import enqueue_settings_operation, register_settings_downlo
 from .branding import configured_logo_path
 from .menu_image import MenuImageOptions, generate_menu_images, menu_image_zip
 from .mobile_sync import ValidationError
+from .sync_snapshot import PAGE_SIZE
 
 
 def _service(function, *args, **kwargs):
@@ -53,7 +54,11 @@ def _render_menu(ctx, arguments: dict) -> dict:
         brand_name=config.restaurant_name, brand_subtitle=config.restaurant_subtitle,
         logo_path=configured_logo_path(config, ctx.store.project_root),
     )
-    recipes = [{**row["payload"], "published": True, "recommended": row["recommended"]} for row in rows]
+    ids = [row["id"] for row in rows]
+    recipes = [recipe for start in range(0, len(ids), PAGE_SIZE)
+               for recipe in ctx.store.recipe_details(ids[start:start + PAGE_SIZE])]
+    if not recipes:
+        raise ValueError("所选菜品已下架或隐藏，请重新选择后生成")
     result = generate_menu_images(recipes, ctx.store.asset_path, options)
     downloads = []
     with tempfile.TemporaryDirectory(prefix="recipe-menu-export-") as temporary:

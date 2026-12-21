@@ -9,7 +9,7 @@ from pathlib import Path
 from typing import Any, Iterable
 from urllib.parse import parse_qs, urlparse
 
-from . import catalog, index_queue, link_only
+from . import catalog, index_checkpoint, index_queue, link_only
 from .video_sources import platform_identity
 from .cover_policy import has_manually_approved_cover
 from .file_cache import file_fingerprint, file_sha256, read_json_cached
@@ -227,17 +227,49 @@ class RecipeIndex:
         with self._index_lock, database_index_lock(self.database_path):
             yield
 
-    def index_recipes(self, *, pending_only=False, priority_folder=None) -> dict[str, Any]:
+    def scheduled_index(self, now) -> dict[str, Any]:
+        """Check a new process or maintenance day against the last committed full scan."""
+        with self._connect() as connection:
+            current = index_checkpoint.current(connection, self.out_dir, now)
+        if not current:
+            return self.index_recipes()
+        return self.index_recipes(pending_only=True, check_external=now)
+
+    def index_recipes(self, *, pending_only=False, priority_folder=None, check_external=None) -> dict[str, Any]:
+        if pending_only and check_external is None:
+            # An idle poll must not wait behind another process's full scan.
+            # Re-read the actual tokens under the lock when there is work.
+            with self._connect() as connection:
+                if not connection.execute('SELECT 1 FROM index_queue LIMIT 1').fetchone():
+                    return {'idle': True, 'errors': []}
         with self.index_lock():
+            changes = None
             with self._connect() as connection:
                 query = 'SELECT folder,token FROM index_queue ORDER BY (folder IS ?) DESC,rowid'
-                pending = dict(connection.execute(query + (' LIMIT 100' if pending_only else ''), (priority_folder,)))
-                if pending_only and not pending:
-                    return {'idle': True, 'errors': []}
-                folders = index_queue.scoped_folders(connection, self.out_dir, pending) if pending_only else None
-                if folders and not connection.execute('SELECT 1 FROM index_folders LIMIT 1').fetchone():
+                limit = ' LIMIT 100' if pending_only and check_external is None else ''
+                pending = dict(connection.execute(query + limit, (priority_folder,)))
+                if check_external is not None:
+                    if '*' not in pending and index_checkpoint.current(connection, self.out_dir, check_external):
+                        changes = index_checkpoint.changes(connection, self.out_dir)
+                    pending_only = changes is not None
+                names = set(pending)
+                if changes:
+                    names.update(changes.folders)
+                if pending_only and not names:
+                    if changes is None:
+                        return {'idle': True, 'errors': []}
+                    if changes.discovery is not None:
+                        with self._write_connection() as writer:
+                            changes.discovery.save(writer)
+                    return {'mode': 'startup', 'checked': changes.checked, 'rebuilt': 0, 'changed': 0,
+                            'deleted': 0, 'errors': []}
+                folders = index_queue.scoped_folders(connection, self.out_dir, names) if pending_only else None
+                if folders and not changes and not connection.execute('SELECT 1 FROM index_folders LIMIT 1').fetchone():
                     folders = None
-            result = self._index_recipes(folders=folders, rebuild='*' in pending)
+            result = self._index_recipes(folders=folders, rebuild='*' in pending,
+                                         discovery=changes.discovery if changes else None)
+            if changes and result['mode'] == 'pending':
+                result.update(mode='startup', checked=changes.checked)
             failed = {error['folder'] for error in result['errors']}
             with self._write_connection() as connection:
                 connection.executemany('DELETE FROM index_queue WHERE folder=? AND token=?',
@@ -247,7 +279,8 @@ class RecipeIndex:
                     index_queue.enqueue(connection, Path(path).relative_to(self.out_dir).as_posix())
             return result
 
-    def _index_recipes(self, *, removed_source: str | None = None, folders=None, rebuild=False) -> dict[str, Any]:
+    def _index_recipes(self, *, removed_source: str | None = None, folders=None, rebuild=False,
+                       discovery=None, expanded=False) -> dict[str, Any]:
         partial = folders is not None
         candidates: dict[str, list[_RecipeCandidate]] = {}
         failed_folders: set[Path] = set()
@@ -256,19 +289,30 @@ class RecipeIndex:
         errors: list[dict[str, str]] = []
         cache_hits = rebuilt = 0
         with self._connect() as connection:
+            previously_indexed = connection.execute(
+                "SELECT 1 FROM admin_recipe_cards UNION ALL SELECT 1 FROM recipes WHERE deleted_at IS NULL LIMIT 1"
+            ).fetchone()
+            replaced_root = previously_indexed and not index_checkpoint.same_root(connection, self.out_dir)
+            if replaced_root:
+                partial = False
             source_classifications = {} if partial else {
                 str(row["source_key"]): str(row["classification"])
                 for row in connection.execute(
                     "SELECT source_key,classification FROM video_sources"
                 )
             }
-            previously_indexed = connection.execute("SELECT 1 FROM recipes WHERE deleted_at IS NULL LIMIT 1").fetchone()
+        if self.out_dir.is_symlink():
+            raise OSError("菜谱输出目录已被替换为符号链接，保留现有菜单")
         if not self.out_dir.is_dir():
             if previously_indexed:
                 raise OSError("菜谱输出目录暂不可用，保留现有菜单")
             self.out_dir.mkdir(parents=True, exist_ok=True)
+        root_identity = index_checkpoint.root_identity(self.out_dir)
         if not partial:
-            folders = list(iter_output_folders(self.out_dir))
+            discovery = index_checkpoint.Discovery(self.out_dir)
+            folders = list(iter_output_folders(self.out_dir, observe=discovery.observe))
+            if replaced_root and not any((folder / 'recipe.json').is_file() for folder in folders):
+                raise OSError('菜谱根目录已被空目录替换，保留现有菜单')
         observed: set[Path] = set()
         for folder in folders:
             if source_output_folder(folder) != folder:
@@ -291,7 +335,13 @@ class RecipeIndex:
             if folder.name.startswith("."):
                 continue
             try:
-                if not stat.S_ISDIR(folder.stat().st_mode):
+                try:
+                    mode = folder.stat().st_mode
+                except FileNotFoundError:
+                    if partial:
+                        continue
+                    raise
+                if not stat.S_ISDIR(mode):
                     continue
                 observed.add(folder)
                 recipe_path = folder / "recipe.json"
@@ -308,15 +358,22 @@ class RecipeIndex:
                 errors.append({"folder": str(folder), "error": f"{type(exc).__name__}: {exc}"})
         if partial:
             with self._connect() as connection:
+                scope_names = {folder.relative_to(self.out_dir).as_posix() for folder in folders}
+                additional = set()
                 for identity, group in candidates.items():
-                    if any(self.out_dir / row[0] not in observed for row in connection.execute(
-                            'SELECT folder FROM index_folders WHERE recipe_id=?', (identity,))):
-                        return self._index_recipes()
+                    additional.update(row[0] for row in connection.execute(
+                        'SELECT folder FROM index_folders WHERE recipe_id=?', (identity,)) if row[0] not in scope_names)
                     for item in group:
                         key = normalize_source_url(str(item.payload.get('source_url') or ''))
                         record = connection.execute('SELECT classification FROM video_sources WHERE source_key=?', (key,)).fetchone()
                         if record:
                             source_classifications[key] = record[0]
+                if additional:
+                    # A new archive may share an identity with an unchanged folder.
+                    # Include all copies before choosing the latest version.
+                    scope = None if expanded else index_queue.scoped_folders(
+                        connection, self.out_dir, scope_names | additional)
+                    return self._index_recipes(folders=scope, discovery=discovery, expanded=True)
                 if failed_folders:
                     source_classifications.update(connection.execute('SELECT source_key,classification FROM video_sources'))
             for folder in folders:
@@ -328,6 +385,7 @@ class RecipeIndex:
         # Apply the review after duplicate resolution so an older copy cannot
         # reappear when the current generated recipe is hidden.
         chosen = {}
+        links = index_checkpoint.link_stamp(self.out_dir)
         only_links = link_only.records(self.out_dir)
         for recipe_id, candidate in latest.items():
             classification = source_classifications.get(normalize_source_url(str(candidate.payload.get("source_url") or "")))
@@ -345,6 +403,13 @@ class RecipeIndex:
         ]
         changed = deleted = 0
         with self._write_connection() as connection:
+            if not root_identity or index_checkpoint.root_identity(self.out_dir) != root_identity:
+                raise OSError('索引过程中菜谱目录发生变化，保留现有菜单')
+            # A dish hidden at its first scan has a card but no public payload.
+            # It must stay available for admin recovery after a cold read error.
+            for folder in failed_folders:
+                protected_ids.update(row[0] for row in connection.execute(
+                    'SELECT id FROM admin_recipe_cards WHERE output_folder=?', (str(folder),)))
             scope = index_queue.set_scope(connection, self.out_dir, folders, candidates, failed_folders, partial)
             existing = {str(row["id"]): row for row in connection.execute(
                 "SELECT id,output_folder,content_hash,published,recommended,deleted_at,revision FROM recipes" + scope)}
@@ -424,8 +489,13 @@ class RecipeIndex:
                 )
                 deleted += 1
             _index_recipe_cards(connection, latest, chosen, retained_cards, scope, rebuild)
+            index_checkpoint.save(connection, self.out_dir, candidates, retained_cards, discovery=discovery,
+                                  full=not partial, errors=bool(errors), links=links,
+                                  removed=partial and len(folders) > rebuilt + cache_hits + len(failed_folders))
         retained = sum(row["deleted_at"] is None for recipe_id, row in existing.items() if recipe_id in protected_ids)
         return {
+            "mode": "pending" if partial else "full",
+            "checked": len(folders),
             "indexed": len(chosen.keys() - protected_ids) + retained, "changed": changed, "deleted": deleted, "duplicates": duplicates,
             "errors": errors, "cache_hits": cache_hits, "rebuilt": rebuilt,
         }
@@ -535,10 +605,6 @@ class RecipeIndex:
 
     def management_recipe_folder(self, recipe_id: str) -> Path | None:
         """Resolve one admin record without materializing the entire catalog."""
-        candidates = [candidate for candidate in dict(self._recipe_candidates).values()
-                      if candidate.recipe_id == recipe_id]
-        if candidates:
-            return max(candidates, key=lambda candidate: candidate.modified_ns).folder
         with self._connect() as connection:
             row = connection.execute(
                 "SELECT output_folder FROM admin_recipe_cards WHERE id=? UNION ALL "

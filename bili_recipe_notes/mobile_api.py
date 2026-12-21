@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import logging
 from contextlib import asynccontextmanager, suppress
 from pathlib import Path
 from typing import Any, Literal
@@ -76,7 +77,7 @@ def create_app(
     store = MobileSyncStore(project_root, out_dir=out_dir, database_path=database_path)
     access = AccessControl(store.project_root)
 
-    indexer = RecipeIndexSupervisor(store)
+    indexer = RecipeIndexSupervisor(store, progress_logger=logging.getLogger("uvicorn.error"))
 
     @asynccontextmanager
     async def lifespan(_: FastAPI):
@@ -84,7 +85,7 @@ def create_app(
         from .automation import run_scheduler
         scheduler = asyncio.create_task(run_scheduler(store)) if start_background_indexer else None
         maintenance = asyncio.create_task(daily_maintenance(store)) if start_background_indexer else None
-        # Serve the persisted menu immediately while a cold library scan runs.
+        # Serve the persisted menu while the worker checks for offline edits.
         # The indexer records failures and retries without blocking HTTP startup.
         task = asyncio.create_task(indexer.run_forever()) if start_background_indexer else None
         if task is None:

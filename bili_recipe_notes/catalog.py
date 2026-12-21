@@ -43,6 +43,9 @@ def initialize(connection: sqlite3.Connection) -> None:
         CREATE TABLE IF NOT EXISTS index_queue(folder TEXT PRIMARY KEY,token TEXT NOT NULL);
         CREATE TABLE IF NOT EXISTS index_folders(folder TEXT PRIMARY KEY,recipe_id TEXT NOT NULL);
         CREATE INDEX IF NOT EXISTS folders_by_recipe ON index_folders(recipe_id);
+        CREATE TABLE IF NOT EXISTS index_dependencies(
+            folder TEXT PRIMARY KEY REFERENCES index_folders(folder) ON DELETE CASCADE,
+            paths TEXT NOT NULL, fingerprint BLOB NOT NULL);
         CREATE TABLE IF NOT EXISTS index_images(recipe_id TEXT,digest TEXT,path TEXT,kind TEXT,mime TEXT,bytes INTEGER,
             PRIMARY KEY(recipe_id,digest));
         CREATE INDEX IF NOT EXISTS shared_images ON index_images(digest);

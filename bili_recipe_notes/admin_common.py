@@ -75,7 +75,9 @@ class AdminContext:
         return value
 
     def rows(self) -> list[dict]:
-        return self.store.list_management_recipes()
+        # Include hidden-on-first-index dishes without rebuilding every
+        # candidate when a newly started service has no in-memory cache.
+        return self.store.list_management_cards()
 
     def row(self, recipe_id: str) -> dict:
         for row in self.rows():

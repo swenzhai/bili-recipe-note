@@ -11,7 +11,7 @@ def has_manually_approved_cover(recipe: dict[str, Any]) -> bool:
     return str(recipe.get("cover_image_status") or "").strip() in MANUALLY_APPROVED_COVER_STATUSES
 
 
-def automatic_cover(folder, root=None):
+def automatic_cover(folder, root=None, *, dependencies=None):
     """Prefer an accepted source frame, otherwise the latest valid generated image."""
     from pathlib import Path
     from .frame_selection_service import _locations, _fingerprint, _read_object, _manifest_view
@@ -39,6 +39,14 @@ def automatic_cover(folder, root=None):
                 continue
         for record in sorted(candidates, key=lambda r:(r.get('source_type') != 'generated', r.get('generated_at','')), reverse=True):
             try:
+                # A preferred image that is missing/corrupt now may be restored
+                # later without a new manifest, even when a fallback is usable.
+                relative = record.get('image_path')
+                if dependencies is not None and isinstance(relative, str):
+                    image = selection / relative
+                    if (not Path(relative).is_absolute() and '..' not in Path(relative).parts
+                            and image.resolve().is_relative_to(selection)):
+                        dependencies.append(image)
                 return _manifest_view(record, selection)
             except (OSError, ValueError, TypeError):
                 continue
@@ -55,8 +63,5 @@ def automatic_cover_inputs(folder, root):
     for run in directory.glob('*'):
         if run.is_dir():
             paths.extend([run, run/'candidate.json'])
-    candidate = automatic_cover(folder, root)
-    if candidate:
-        from pathlib import Path
-        paths.append(Path(candidate['image_path']))
+    candidate = automatic_cover(folder, root, dependencies=paths)
     return paths, candidate

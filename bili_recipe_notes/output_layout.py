@@ -4,7 +4,7 @@ from __future__ import annotations
 import os
 import re
 from pathlib import Path
-from typing import Iterator
+from typing import Callable, Iterator
 
 from .file_cache import read_json_cached
 
@@ -13,7 +13,7 @@ OUTPUT_MARKERS = frozenset({"recipe.json", "job.json", "source.json", "transcrip
 _SKIP = frozenset({"creators", "curation-review", "images", "media", "handoffs", "exports", "sources"})
 
 
-def iter_output_folders(root: str | Path) -> Iterator[Path]:
+def iter_output_folders(root: str | Path, *, observe: Callable[[Path, list[str], list[str]], None] | None = None) -> Iterator[Path]:
     """Stop at each output, ignore symlinks, and surface inaccessible subtrees.
 
     Raising on an I/O failure lets the mobile index retain its last good view
@@ -28,6 +28,8 @@ def iter_output_folders(root: str | Path) -> Iterator[Path]:
 
     for directory, children, files in os.walk(base, followlinks=False, onerror=failed):
         folder = Path(directory)
+        if observe is not None:
+            observe(folder, children, files)
         if OUTPUT_MARKERS.intersection(files):
             # Only the reserved collection directory can contain further outputs.
             # Discovery deliberately does not depend on a readable plan: a damaged

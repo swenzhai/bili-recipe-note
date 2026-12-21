@@ -869,7 +869,7 @@ def test_v8_references_only_identical_published_changes_and_preserves_offline_sy
         connection.execute("PRAGMA user_version=7")
 
     upgraded = MobileSyncStore(tmp_path)
-    assert list(store.database_path.parent.glob("mobile-sync.before-v7-to-v9-*.bak"))
+    assert list(store.database_path.parent.glob("mobile-sync.before-v7-to-v10-*.bak"))
     assert upgraded.sync(device, 0, [])["changes"] == before["changes"]
     with upgraded._connect() as connection:
         verify_database(connection)
@@ -907,11 +907,11 @@ def test_database_v2_migration_defaults_existing_recipes_to_published(tmp_path: 
 
     assert migrated.list_indexed_recipes()[0]["published"] is True
     with sqlite3.connect(database) as connection:
-        assert connection.execute("PRAGMA user_version").fetchone()[0] == 9
+        assert connection.execute("PRAGMA user_version").fetchone()[0] == 10
         columns = {row[1] for row in connection.execute("PRAGMA table_info(recipes)")}
         assert {"published", "recommended"} <= columns
         assert connection.execute("SELECT recommended FROM recipes").fetchone()[0] == 0
-    assert list(database.parent.glob("mobile-sync.before-v2-to-v9-*.bak"))
+    assert list(database.parent.glob("mobile-sync.before-v2-to-v10-*.bak"))
 
 
 def test_recipe_recommendation_auto_publishes_and_unpublish_clears_it(tmp_path: Path) -> None:
@@ -1192,13 +1192,13 @@ def test_database_v3_migration_adds_meal_stages(tmp_path: Path) -> None:
         connection.row_factory = sqlite3.Row
         order = connection.execute("SELECT * FROM meal_orders").fetchone()
         state = connection.execute("SELECT * FROM meal_dish_states").fetchone()
-        assert connection.execute("PRAGMA user_version").fetchone()[0] == 9
+        assert connection.execute("PRAGMA user_version").fetchone()[0] == 10
         assert order["phase"] == "ordering"
         assert order["chef_device_id"] is None
         assert state["prep_completed"] == 0
         assert state["cook_completed"] == 1
         assert state["served"] == 0
-    assert list(database.parent.glob("mobile-sync.before-v3-to-v9-*.bak"))
+    assert list(database.parent.glob("mobile-sync.before-v3-to-v10-*.bak"))
 
 
 def test_legacy_capabilities_hide_shared_meal_changes(tmp_path: Path) -> None:

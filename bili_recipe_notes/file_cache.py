@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import threading
 import time
 from collections import OrderedDict
@@ -48,7 +49,7 @@ class FileReadCache:
     @staticmethod
     def fingerprint(path: str | Path) -> FileFingerprint | None:
         try:
-            stat = Path(path).stat()
+            stat = os.stat(path)
         except FileNotFoundError:
             return None
         return (stat.st_dev, stat.st_ino, stat.st_size, stat.st_mtime_ns, stat.st_ctime_ns)

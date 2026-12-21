@@ -6,6 +6,8 @@ all use the same root. These helpers only compute paths; reads never create data
 
 from __future__ import annotations
 
+import hashlib
+import json
 import os
 from functools import lru_cache
 from pathlib import Path
@@ -110,6 +112,12 @@ def _compiled_path_relocations(current_root: str, fingerprint: FileFingerprint |
     for directory in ("recipes", "state", "creators", "exports", "logs", "sources"):
         pairs[f"data/{directory}"] = str(current / directory)
     return pairs
+
+
+def relocation_key(project_root: str | Path | None = None) -> str:
+    """Identify the effective data root and all compiled path mappings."""
+    encoded = json.dumps(_path_relocations(project_root), sort_keys=True).encode()
+    return hashlib.sha256(encoded).hexdigest()
 
 
 def relocate_value(value: Any, project_root: str | Path | None = None) -> Any:

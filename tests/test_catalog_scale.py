@@ -4,6 +4,7 @@ import json
 import os
 import statistics
 import time
+from datetime import datetime
 
 import pytest
 
@@ -31,6 +32,11 @@ def test_catalog_growth(tmp_path):
         result = store.index_recipes()
         assert not result['errors'] and result['indexed'] == count
         print(f'{count} indexed in {time.perf_counter()-start:.2f}s', flush=True)
+        start = time.perf_counter()
+        cold = MobileSyncStore(tmp_path)
+        resumed = cold.scheduled_index(datetime.now().astimezone())
+        print(f'{count} cold restart in {time.perf_counter()-start:.2f}s, rebuilt {resumed["rebuilt"]}', flush=True)
+        assert resumed['checked'] == count and not resumed['rebuilt'] and not cold._recipe_candidates
         for label, action in [('overview', routes['/overview']),
                               ('list', lambda: routes['/recipes'](page=1, page_size=24)),
                               ('search', lambda: routes['/recipes'](q='西红柿', page=2, page_size=24))]:

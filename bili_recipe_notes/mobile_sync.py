@@ -10,14 +10,14 @@ import shutil
 import sqlite3
 import threading
 import uuid
-from contextlib import contextmanager
+from contextlib import closing, contextmanager
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Iterable, Iterator
 from urllib.parse import quote
 from .config import load_config
-from .data_paths import state_dir, resolve_stored_path, relocate_value, ensure_data_layout
+from .data_paths import state_dir, resolve_stored_path, relocate_value, relocation_key, ensure_data_layout
 from . import link_only
 from .cover_policy import has_manually_approved_cover
 from .dish_info import DISH_INFO_FILE_NAME, load_dish_info
@@ -97,6 +97,10 @@ def _visibility_states(
         raise VisibilityStateError(f"无法读取来源分类与菜单状态，已停止展示以避免误公开隐藏内容：{exc}") from exc
 
 
+def _paths_current(connection: sqlite3.Connection, key: str) -> bool:
+    return connection.execute("SELECT 1 FROM meta WHERE key='relocated_paths' AND value=?", (key,)).fetchone() is not None
+
+
 def _read_visibility_states(
     out_dir: Path,
     database_path: Path,
@@ -108,42 +112,65 @@ def _read_visibility_states(
         folder for folder in sorted(iter_output_folders(out_dir))
         if (folder / "recipe.json").is_file() and not (folder / "recipe.json").is_symlink()
     ]
+    if not selected:
+        return {}
+    inputs = {}
+    for folder in selected:
+        source = str(_read_object(folder / "recipe.json").get("source_url") or "")
+        identity = _read_object(folder / SYNC_META_FILE_NAME).get("recipe_id")
+        inputs[str(folder)] = (source, identity)
     by_folder: dict[str, dict[str, Any]] = {}
     by_id: dict[str, dict[str, Any]] = {}
     source_classes: dict[str, str] = {}
     if file_fingerprint(database_path) is not None:
         uri = "file:" + quote(str(database_path.resolve()), safe="/") + "?mode=ro"
-        with sqlite3.connect(uri, uri=True, timeout=5) as connection:
+        with closing(sqlite3.connect(uri, uri=True, timeout=5)) as connection:
             connection.row_factory = sqlite3.Row
+            connection.execute("BEGIN")
             tables = {str(row[0]) for row in connection.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+            # Legacy and freshly moved libraries can still contain relative paths.
+            # Only use the absolute-path index after their mappings have been applied.
+            current = 'meta' in tables and _paths_current(connection, relocation_key(project_root))
+            small = len(inputs) <= 250
             if "recipes" in tables:
                 columns = {str(row[1]) for row in connection.execute("PRAGMA table_info(recipes)")}
                 publication = "published" if "published" in columns else "1 AS published"
-                for row in connection.execute(f"SELECT id,output_folder,{publication} FROM recipes"):
+                sql = f"SELECT id,output_folder,{publication} FROM recipes"
+                params = []
+                if current and small:
+                    placeholders = ','.join('?' for _ in inputs)
+                    sql += f" WHERE output_folder IN ({placeholders}) OR id IN ({placeholders})"
+                    params = [*inputs, *(str(identity or '') for _, identity in inputs.values())]
+                for row in connection.execute(sql, params):
                     state = dict(row)
-                    by_folder[str(resolve_stored_path(state["output_folder"], project_root))] = state
+                    path = state["output_folder"]
+                    by_folder[path if current else str(resolve_stored_path(path, project_root))] = state
                     by_id[str(state["id"])] = state
             if "video_sources" in tables:
+                sql = "SELECT source_key,classification FROM video_sources"
+                params = []
+                if small:
+                    params = [normalize_source_url(url) for url, _ in inputs.values()]
+                    sql += " WHERE source_key IN (" + ','.join('?' for _ in params) + ")"
                 source_classes = {
                     str(row["source_key"]): str(row["classification"])
-                    for row in connection.execute("SELECT source_key,classification FROM video_sources")
+                    for row in connection.execute(sql, params)
                 }
     only_links = link_only.records(out_dir)
     results = {}
     for folder in selected:
-        recipe = _read_object(folder / "recipe.json")
-        metadata = _read_object(folder / SYNC_META_FILE_NAME)
-        stored = by_folder.get(str(folder)) or by_id.get(str(metadata.get("recipe_id") or ""))
+        source, identity = inputs[str(folder)]
+        stored = by_folder.get(str(folder)) or by_id.get(str(identity or ""))
         published = bool(stored["published"]) if stored else True
-        classification = source_classes.get(normalize_source_url(str(recipe.get("source_url") or "")))
-        if link_only.reason_for(only_links, recipe.get('source_url') or ''):
+        classification = source_classes.get(normalize_source_url(source))
+        if link_only.reason_for(only_links, source):
             classification = 'non_recipe'
         state = resolve_recipe_visibility(folder, source_classification=classification, published=published)
         results[str(folder)] = {
             **state,
             "published": published,
             "source_classification": classification,
-            "recipe_id": str(stored["id"]) if stored else metadata.get("recipe_id"),
+            "recipe_id": str(stored["id"]) if stored else identity,
         }
     return results
 
@@ -188,13 +215,20 @@ class MobileSyncStore(RecipeIndex, MealOperations, PracticeOperations):
 
     def _relocate_database_paths(self) -> None:
         """Keep practice photos and unpublished items usable after moving data."""
+        key = relocation_key(self.project_root)
+        with self._connect() as connection:
+            if _paths_current(connection, key):
+                return
         with self._write_connection() as connection:
+            if _paths_current(connection, key):
+                return
             for table, column in (("recipes", "output_folder"), ("admin_recipe_cards", "output_folder"), ("assets", "path")):
                 rows = connection.execute(f"SELECT rowid,{column} FROM {table}").fetchall()
                 values = relocate_value([value for _, value in rows], self.project_root)
                 for (rowid, value), updated in zip(rows, values):
                     if value != updated:
                         connection.execute(f"UPDATE {table} SET {column}=? WHERE rowid=?", (updated, rowid))
+            connection.execute("INSERT OR REPLACE INTO meta VALUES('relocated_paths',?)", (key,))
 
     def _connect(self) -> sqlite3.Connection:
         connection = sqlite3.connect(self.database_path, timeout=15.0)
@@ -333,7 +367,8 @@ class MobileSyncStore(RecipeIndex, MealOperations, PracticeOperations):
             self._install_recipe_log_compaction(connection)
             if version < 8:
                 self._deduplicate_recipe_changes(connection)
-            connection.execute(f"PRAGMA user_version = {DATABASE_SCHEMA_VERSION}")
+            if version != DATABASE_SCHEMA_VERSION:
+                connection.execute(f"PRAGMA user_version = {DATABASE_SCHEMA_VERSION}")
             if not connection.execute("SELECT 1 FROM meta WHERE key='canonical_sources_v1'").fetchone():
                 rows = connection.execute('SELECT source_key,source_url,updated_at FROM video_sources ORDER BY updated_at').fetchall()
                 for row in rows:
@@ -599,7 +634,7 @@ class MobileSyncStore(RecipeIndex, MealOperations, PracticeOperations):
         # directory as well so replacing it with the verified JPEG is noticed.
         dependencies.append(folder / '.step-media')
         dependencies.extend(reading_dependencies(folder, review_state))
-        dependencies.append(source_output_folder(folder) / DISH_PLAN_FILE_NAME)
+        dependencies.extend([source_output_folder(folder) / DISH_PLAN_FILE_NAME, folder / 'dishes'])
         from .cover_policy import automatic_cover_inputs
         cover_paths, automatic = automatic_cover_inputs(folder, self.out_dir)
         dependencies.extend(cover_paths)

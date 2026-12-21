@@ -43,19 +43,24 @@ def notify(path: Path, data) -> None:
         logging.getLogger(__name__).exception('排队失败，将在下一轮全量检查补录 %s', path)
 
 
-def scoped_folders(connection, root: Path, pending: dict) -> list[Path] | None:
+def scoped_folders(connection, root: Path, pending) -> list[Path] | None:
     paths = set(pending)
     if '*' in paths:
         return None
     for relative in pending:
-        folder = (root / relative).resolve()
-        if (not folder.is_relative_to(root) or folder == root or not folder.is_dir()
-                or 'dishes' in Path(relative).parts or (folder / 'dishes').exists() or (folder / 'dish-plan.json').exists()):
-            return None
         paths.update(row[0] for row in connection.execute('''SELECT folder FROM index_folders WHERE recipe_id=
             (SELECT recipe_id FROM index_folders WHERE folder=?)''', (relative,)))
-    folders = [(root / name).resolve() for name in sorted(paths)]
-    return folders if all(folder.is_relative_to(root) for folder in folders) else None
+    folders = []
+    for name in sorted(paths):
+        folder = root / name
+        # Missing leaves are valid deletions. A missing root, symlink or
+        # collection needs the full discovery and retention checks.
+        if (folder.resolve() != folder or not folder.is_relative_to(root) or folder == root
+                or any(part.startswith('.') for part in Path(name).parts)
+                or 'dishes' in Path(name).parts or (folder / 'dishes').exists() or (folder / 'dish-plan.json').exists()):
+            return None
+        folders.append(folder)
+    return folders
 
 
 def set_scope(connection, root, folders, candidates, failed, partial):

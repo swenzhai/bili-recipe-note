@@ -431,12 +431,13 @@ def test_saved_changes_survive_index_failure_without_false_save_error(library, m
 
 def test_publication_batch_reads_catalog_once(library, monkeypatch):
     app, client, _, recipe_id = library
-    original = app.state.store.list_management_recipes
+    original = app.state.store.list_management_cards
     calls = []
     def catalog():
         calls.append(True)
         return original()
-    monkeypatch.setattr(app.state.store, "list_management_recipes", catalog)
+    monkeypatch.setattr(app.state.store, "list_management_cards", catalog)
+    monkeypatch.setattr(app.state.store, "list_management_recipes", lambda: pytest.fail("publication only needs cards"))
     response = client.post(ROOT + "/recipes/publication", json={"ids": [recipe_id, recipe_id], "published": False})
     assert response.status_code == 200
     assert len(calls) == 1
