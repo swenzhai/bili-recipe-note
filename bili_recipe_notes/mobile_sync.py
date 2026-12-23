@@ -18,9 +18,9 @@ from typing import Any, Iterable, Iterator
 from urllib.parse import quote
 from .config import load_config
 from .data_paths import state_dir, resolve_stored_path, relocate_value, relocation_key, ensure_data_layout
-from . import link_only
+from . import link_only, sync_identity
 from .cover_policy import has_manually_approved_cover
-from .dish_info import DISH_INFO_FILE_NAME, load_dish_info
+from .dish_info import DISH_INFO_FILE_NAME, READING_INFO_FILE_NAME, load_dish_info
 from .file_cache import file_fingerprint, fingerprint_is_stable, read_json_cached
 from .review_policy import AI_REVIEW_FILE_NAME, get_review_state, resolve_recipe_visibility
 from .reading_review import reading_dependencies, reading_document
@@ -128,6 +128,11 @@ def _read_visibility_states(
             connection.row_factory = sqlite3.Row
             connection.execute("BEGIN")
             tables = {str(row[0]) for row in connection.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+            if 'meta' in tables:
+                owners = sync_identity.owners(connection)
+                if owners:
+                    inputs = {path: (source, sync_identity.resolved_id(owners, identity, source))
+                              for path, (source, identity) in inputs.items()}
             # Legacy and freshly moved libraries can still contain relative paths.
             # Only use the absolute-path index after their mappings have been applied.
             current = 'meta' in tables and _paths_current(connection, relocation_key(project_root))
@@ -622,7 +627,7 @@ class MobileSyncStore(RecipeIndex, MealOperations, PracticeOperations):
         recipe_id = self._recipe_id(folder, recipe, job)
         dependencies = [folder / name for name in (
             "recipe.json", "source.json", "job.json", AI_REVIEW_FILE_NAME,
-            "transcript.json", "note.md", SYNC_META_FILE_NAME, DISH_INFO_FILE_NAME, "quality.json",
+            "transcript.json", "note.md", SYNC_META_FILE_NAME, DISH_INFO_FILE_NAME, READING_INFO_FILE_NAME, "quality.json",
         )]
         dependencies.append(folder / ".step-media/steps.json")
         input_fingerprint = tuple(file_fingerprint(path) for path in dependencies)
@@ -662,7 +667,7 @@ class MobileSyncStore(RecipeIndex, MealOperations, PracticeOperations):
         if has_supplements:
             payload["steps"] = step_media.illustrated_steps(folder, payload, review_state["content_fingerprint"])
         payload.pop("dish_info", None)
-        dish_info = load_dish_info(folder)
+        dish_info = load_dish_info(folder, original=reading is None)
         if dish_info:
             payload["dish_info"] = {
                 key: dish_info[key] for key in (

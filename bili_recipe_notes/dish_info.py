@@ -22,6 +22,7 @@ from .review_policy import read_review_inputs
 from .storage import atomic_write_bytes, atomic_write_json, file_lock
 
 DISH_INFO_FILE_NAME = "recipe.dish-info.json"
+READING_INFO_FILE_NAME = "recipe.reading-info.json"
 DISH_INFO_SCHEMA_VERSION = 1
 DISH_INFO_PROMPT_VERSION = "dish-info-1"
 SEARCH_MAX_BYTES = 256 * 1024
@@ -129,7 +130,7 @@ def search_dish_sources(recipe: dict) -> list[dict]:
 
 
 def _inputs(folder: Path, *, prefer_reading: bool = False) -> dict:
-    for name in ("recipe.json", "source.json", "transcript.json", DISH_INFO_FILE_NAME):
+    for name in ("recipe.json", "source.json", "transcript.json", DISH_INFO_FILE_NAME, READING_INFO_FILE_NAME):
         if (folder / name).is_symlink():
             raise ValueError(f"菜品介绍拒绝符号链接文件：{name}")
     # Explicit semantic inputs exclude existing dish_info, covers and ratings.
@@ -182,13 +183,25 @@ def _sources_valid(sources: Any) -> bool:
     return True
 
 
-def load_dish_info(folder: str | Path) -> dict | None:
-    """Return only current, structurally valid supplements, without any writes."""
+def load_dish_info(folder: str | Path, *, original: bool = False) -> dict | None:
+    """Match the displayed document, including reading introductions in the legacy file."""
     target = Path(folder)
     try:
-        if (target / DISH_INFO_FILE_NAME).is_symlink():
+        if not any((target / name).is_file() for name in (READING_INFO_FILE_NAME, DISH_INFO_FILE_NAME)):
             return None
-        record = read_json_cached(target / DISH_INFO_FILE_NAME)
+        inputs = _inputs(target, prefer_reading=not original)
+        if inputs.get("based_on_reading"):
+            record = _load_record(target / READING_INFO_FILE_NAME, inputs)
+            if record:
+                return record
+        return _load_record(target / DISH_INFO_FILE_NAME, inputs)
+    except (OSError, ValueError, TypeError, KeyError):
+        return None
+
+
+def _load_record(path: Path, inputs: dict) -> dict | None:
+    try:
+        record = read_json_cached(path)
         if not isinstance(record, dict) or record.get("schema_version") != DISH_INFO_SCHEMA_VERSION:
             return None
         if not {"summary", "method", "background", "origin", "sources", "citations", "warnings",
@@ -197,7 +210,6 @@ def load_dish_info(folder: str | Path) -> dict | None:
         based_on_reading = record.get('based_on_reading', False)
         if type(based_on_reading) is not bool or record.get("prompt_version") != DISH_INFO_PROMPT_VERSION:
             return None
-        inputs = _inputs(target, prefer_reading=based_on_reading)
         if based_on_reading != inputs.get('based_on_reading', False) or record.get("input_fingerprint") != _fingerprint(inputs):
             return None
         for field in ("summary", "method", "generated_at"):
@@ -359,7 +371,7 @@ def generate_dish_info(
         search_status=search_status, provider=provider,
         model_config={"provider": provider, **llm_options},
     )
-    target = target_folder / DISH_INFO_FILE_NAME
+    target = target_folder / (READING_INFO_FILE_NAME if inputs.get('based_on_reading') else DISH_INFO_FILE_NAME)
     with file_lock(target):
         if _fingerprint(_inputs(target_folder, prefer_reading=True)) != fingerprint:
             raise RuntimeError("生成期间菜谱内容或来源资料已变更，本次介绍未保存")

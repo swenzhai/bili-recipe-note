@@ -123,7 +123,7 @@ def _export_paths(folder):
     # secrets or repair history. The established exporter selects its own
     # portable bundle contents from this snapshot.
     result = set(_paths(folder))
-    for name in ("recipe.ai-review.json", "recipe.dish-info.json", "job.json", "sync-meta.json"):
+    for name in ("recipe.ai-review.json", "recipe.dish-info.json", "recipe.reading-info.json", "job.json", "sync-meta.json"):
         path = folder / name
         if path.is_file():
             result.add(path)
@@ -132,6 +132,12 @@ def _export_paths(folder):
         raise HTTPException(400, "导出图片目录不能是符号链接")
     if images.is_dir():
         result.update(path for path in images.rglob("*") if path.is_file())
+    media = folder / ".step-media"
+    if media.is_symlink():
+        raise HTTPException(400, "导出补图目录不能是符号链接")
+    if media.is_dir():
+        result.update(path for path in media.iterdir() if path.is_file()
+                      and re.fullmatch(r"steps\.json|[a-f0-9]{64}\.jpg", path.name))
     for path in result:
         if path.is_symlink() or inside(path, folder) != path:
             raise HTTPException(400, "导出文件不能指向菜谱目录以外")

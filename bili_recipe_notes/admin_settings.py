@@ -32,6 +32,7 @@ from .deployment import export_deployment_bundle
 from .handoff import export_batch_handoff, import_handoff_bundle
 from .obsidian_archive import archive_recipe_to_obsidian
 from .storage import atomic_write_bytes, atomic_write_json, read_json
+from .storage_usage import media_space_warning
 from . import storage_maintenance as maintenance
 from . import automation
 from .storage import try_operation_lock as _try_operation_lock
@@ -41,6 +42,10 @@ _RUNNING: dict[str, threading.Thread] = {}
 _RESUMERS: dict[str, Any] = {}
 _STARTERS: dict[str, Any] = {}
 _HANDLERS: dict[str, Any] = {}
+_SOURCE_OPERATIONS = frozenset({"source_media", "source_recovery"})
+_MEDIA_OPERATIONS = _SOURCE_OPERATIONS | {"step_media", "frame_review"}
+_BATCH_OPERATIONS = _MEDIA_OPERATIONS | {"knowledge_extract", "recipe_archive"}
+_BUILTIN_OPERATIONS = _BATCH_OPERATIONS | {"knowledge_document", "deployment_export", "handoff_export", "handoff_import"}
 _TASK_LOCK = threading.RLock()
 _MAX_IMPORT = 256 * 1024 * 1024
 
@@ -190,18 +195,30 @@ def create_router(ctx) -> APIRouter:
         atomic_write_json(path, state)
         try:
             kind, arguments = state["kind"], state["arguments"]
-            if kind in {"knowledge_extract", "recipe_archive", "step_media", "frame_review"}:
+            if kind in _BATCH_OPERATIONS:
                 options = extraction_options() if kind == "knowledge_extract" else None
                 for item in state["items"]:
                     if item["status"] in {"done", "skipped"}:
                         continue
+                    if kind in _MEDIA_OPERATIONS and (warning := media_space_warning(data_root(root) / 'tmp', root)):
+                        state.update(status="paused", current=None, error=warning)
+                        return
                     recipe_id = item.get("recipe_id") or item["id"]
                     state["current"] = recipe_id
                     item["status"] = "running"
                     atomic_write_json(path, state)
                     try:
-                        folder = ctx.folder(recipe_id)
-                        if kind == "frame_review":
+                        if kind not in _SOURCE_OPERATIONS:
+                            folder = ctx.folder(recipe_id)
+                        if kind == "source_media":
+                            from .step_media import prepare_source_media
+                            result = prepare_source_media(ctx, operation_id, recipe_id, **arguments)
+                            item.update(status="done", result=result, error="")
+                        elif kind == "source_recovery":
+                            from .source_recovery import recover
+                            result = recover(ctx, operation_id, item['prepared'])
+                            item.update(status="done", result=result, error="")
+                        elif kind == "frame_review":
                             from .frame_review import prepare
                             result = prepare(ctx, operation_id, folder, **arguments)
                             item.update(status="done", result=result, error="")
@@ -641,7 +658,7 @@ def register_settings_operation(kind: str, handler) -> None:
     Register handlers during router creation, before accepting requests. The
     callable must be idempotent or explicitly reject a stale expected revision.
     """
-    if not kind or kind in {"knowledge_extract", "knowledge_document", "deployment_export", "handoff_export", "handoff_import", "recipe_archive", "step_media", "frame_review"}:
+    if not kind or kind in _BUILTIN_OPERATIONS:
         raise ValueError("Reserved or empty operation kind")
     _HANDLERS[kind] = handler
 
@@ -657,7 +674,7 @@ def enqueue_settings_operation(ctx, kind: str, arguments: dict) -> dict:
 
 def start_settings_operation(ctx, kind: str, arguments: dict, *, items: list[dict] | None = None) -> dict:
     """Start a known operation after the calling endpoint validates its scope."""
-    if kind not in _HANDLERS and kind not in {"recipe_archive", "step_media", "frame_review", "knowledge_extract", "knowledge_document", "deployment_export", "handoff_export", "handoff_import"}:
+    if kind not in _HANDLERS and kind not in _BUILTIN_OPERATIONS:
         raise HTTPException(422, "后台操作尚未注册")
     directory = f"{state_dir(ctx.store.project_root) / 'admin-operations'}:{ctx.store.out_dir}"
     if directory not in _STARTERS:

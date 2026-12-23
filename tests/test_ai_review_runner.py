@@ -14,6 +14,62 @@ from bili_recipe_notes import ai_review_worker, cli, ui_launcher
 from test_ai_review import answer, write_recipe
 
 
+def test_prepared_source_decisions_and_stale_input_resume(tmp_path, launch_without_worker):
+    from bili_recipe_notes import ai_review, review_policy, pipeline
+
+    folder = write_recipe(tmp_path)
+    (folder / 'recipe.json').unlink()
+    url = 'https://www.bilibili.com/video/BV13p411d7oQ'
+    (folder / 'source.json').write_text(json.dumps({'source_url': url}))
+    (folder / 'job.json').write_text(json.dumps({'source_url': url, 'status': 'raw_ready'}))
+    original = {path: path.read_bytes() for path in folder.iterdir()}
+    source = answer('non_recipe', 'hidden')
+    source.update(reason='仅到店试吃，没有教学', evidence=[{'text': '今天我们来这家饭店品尝招牌菜，只吃饭不介绍做法。', 'start': 10}])
+    decision = ai_review.prepare_review(folder, source)
+    stale = write_recipe(tmp_path, 'stale')
+    ok = write_recipe(tmp_path, 'ok')
+    state = runner.start_ai_review_batch(tmp_path, prepared_reviews={
+        folder: decision, stale: ai_review.prepare_review(stale, answer()), ok: ai_review.prepare_review(ok, answer())},
+        run_limit=1)
+    (stale / 'transcript.json').write_text('[]')
+    result = runner.run_ai_review_batch(tmp_path, state['batch_id'], state['run_token'])
+    assert result['status'] == 'paused' and result['completed'] == 1
+    assert review_policy.reviewed_source_outcome(folder) == 'non_recipe'
+    options = pipeline.BatchJobOptions(urls=[url], out=str(tmp_path))
+    assert pipeline._process_batch_url(options, url, output_folder=folder).status == 'non_recipe'
+    assert all(path.read_bytes() == value for path, value in original.items())
+    assert not (folder / 'recipe.json').exists()
+    resumed = runner.resume_ai_review_batch(tmp_path, state['batch_id'], run_limit=0)
+    result = runner.run_ai_review_batch(tmp_path, state['batch_id'], resumed['run_token'])
+    assert result['failed'] == 1 and result['completed'] == 2
+    assert not (stale / 'recipe.ai-review.json').exists()
+    assert review_policy.load_ai_review(ok)['classification'] == 'recipe'
+    review_policy.set_ai_review_visibility(folder, 'visible')
+    assert review_policy.reviewed_source_outcome(folder) == 'uncertain'
+    (folder / 'transcript.json').write_text('[]')
+    assert review_policy.reviewed_source_outcome(folder) is None
+
+
+def test_prepared_review_requires_latest_record_and_keeps_manual_decisions(tmp_path):
+    from bili_recipe_notes import ai_review, review_policy
+
+    folder = write_recipe(tmp_path)
+    prepared = ai_review.prepare_review(folder, answer())
+    ai_review.review_recipe(folder, prepared=prepared)
+    review_policy.set_ai_review_visibility(folder, 'visible')
+    review_policy.set_ai_review_classification(folder, 'recipe')
+    review_policy.set_ai_review_item_decision(folder, 'steps:0', 'supported', comment='人工核对')
+    with pytest.raises(ValueError, match='已更新'):
+        ai_review.review_recipe(folder, only_pending=False,
+                                prepared={**prepared, 'decision': answer('uncertain')})
+    updated = ai_review.prepare_review(folder, answer('uncertain'))
+    record = ai_review.review_recipe(folder, only_pending=False, prepared=updated)
+    assert record['visibility_override'] == 'visible' and record['classification_override'] == 'recipe'
+    assert record['manual_review']['items']['steps:0']['verdict'] == 'supported'
+    assert review_policy.list_review_history(folder)[0]['review']['classification'] == 'recipe'
+    assert ai_review.review_recipe(folder, only_pending=False, prepared=updated) == record
+
+
 def _prepare_without_process(monkeypatch, root, **options):
     def launch(out_dir, state):
         state.update(status="paused", run_token="testing", pid=None, process_start_id=None,

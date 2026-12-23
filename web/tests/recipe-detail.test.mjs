@@ -33,7 +33,10 @@ test('source-only readings show the explanation and retain the original video li
 });
 
 test('supplemental book images show their source page', () => {
-  const html = render({title: '面包', steps: [{title: '揉面', image_sha256: 'page', screenshot_page: 310}]});
+  const html = render({title: '面包', reading_suggestion: true, source_url: 'pdf:///book.pdf#page=1',
+    uncertain_points: ['面粉用量'], steps: [{title: '揉面', image_sha256: 'page', screenshot_page: 310}]});
+  assert.match(html, /对照原书/);
+  assert.doesNotMatch(html, /原视频/);
   assert.match(html, /src="\/test\/page"/);
   assert.match(html, /原书摘图 · PDF 第 310 页/);
 });

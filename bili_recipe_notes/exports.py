@@ -5,8 +5,10 @@ import json
 import re
 import sqlite3
 import zipfile
+from contextlib import closing
 from pathlib import Path
 
+from . import sync_identity
 from .data_paths import state_dir
 
 
@@ -192,6 +194,8 @@ def export_recipe_bundle(note_path: Path, output_path: Path | None = None) -> Pa
         "note.md",
         "recipe.json",
         "recipe.ai-review.json",
+        "recipe.dish-info.json",
+        "recipe.reading-info.json",
         "transcript.json",
         "quality.json",
         "job.json",
@@ -201,10 +205,11 @@ def export_recipe_bundle(note_path: Path, output_path: Path | None = None) -> Pa
     }
     with zipfile.ZipFile(output, "w", compression=zipfile.ZIP_DEFLATED) as archive:
         for path in sorted(folder.rglob("*")):
-            if not path.is_file() or path == output:
+            if not path.is_file() or path == output or path.is_symlink():
                 continue
             relative = path.relative_to(folder)
-            if relative.parts[0] == "images" or path.name in allowed_names:
+            if (relative.parts[0] == "images" or path.name in allowed_names
+                    or re.fullmatch(r"\.step-media/(?:steps\.json|[a-f0-9]{64}\.jpg)", relative.as_posix())):
                 archive.write(path, relative.as_posix())
         _add_practice_logs_to_bundle(archive, folder)
     return output
@@ -227,20 +232,22 @@ def _add_practice_logs_to_bundle(archive: zipfile.ZipFile, folder: Path) -> None
     if not recipe_id or database is None:
         return
     try:
-        connection = sqlite3.connect(database)
-        connection.row_factory = sqlite3.Row
-        rows = connection.execute(
-            "SELECT * FROM practice_logs WHERE recipe_id=? ORDER BY cooked_on,created_at", (recipe_id,)
-        ).fetchall()
-        logs = [dict(row) for row in rows]
-        archive.writestr("practice-logs.json", json.dumps(logs, ensure_ascii=False, indent=2) + "\n")
-        for digest in {str(row["photo_sha256"]) for row in rows if row["photo_sha256"]}:
-            asset = connection.execute("SELECT path FROM assets WHERE sha256=?", (digest,)).fetchone()
-            if asset and Path(str(asset["path"])).is_file():
-                source = Path(str(asset["path"]))
-                archive.write(source, f"practice-images/{source.name}")
-        connection.close()
-    except (OSError, sqlite3.Error):
+        with closing(sqlite3.connect(database)) as connection:
+            connection.row_factory = sqlite3.Row
+            if connection.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='meta'").fetchone():
+                recipe = json.loads((folder / 'recipe.json').read_text(encoding='utf-8'))
+                recipe_id = sync_identity.resolved_id(sync_identity.owners(connection), recipe_id, recipe.get('source_url'))
+            rows = connection.execute(
+                "SELECT * FROM practice_logs WHERE recipe_id=? ORDER BY cooked_on,created_at", (recipe_id,)
+            ).fetchall()
+            logs = [dict(row) for row in rows]
+            archive.writestr("practice-logs.json", json.dumps(logs, ensure_ascii=False, indent=2) + "\n")
+            for digest in {str(row["photo_sha256"]) for row in rows if row["photo_sha256"]}:
+                asset = connection.execute("SELECT path FROM assets WHERE sha256=?", (digest,)).fetchone()
+                if asset and Path(str(asset["path"])).is_file():
+                    source = Path(str(asset["path"]))
+                    archive.write(source, f"practice-images/{source.name}")
+    except (OSError, ValueError, sqlite3.Error):
         return
 
 

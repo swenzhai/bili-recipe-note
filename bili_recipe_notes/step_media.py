@@ -5,6 +5,7 @@ import hashlib
 import io
 import json
 import math
+import os
 import re
 import shutil
 import tempfile
@@ -15,7 +16,7 @@ from urllib.parse import unquote, urlparse
 from PIL import Image, ImageDraw, ImageFont, ImageOps
 
 from .data_paths import data_root, resolve_stored_path
-from .downloader import download_lowres_video
+from .downloader import download_cover_video, download_lowres_video
 from .file_cache import file_sha256, read_json_cached
 from .frame_selection_service import _existing_video, _in_ranges, _recipe_time_ranges
 from .recipe_models import RecipeStep
@@ -25,7 +26,7 @@ from .storage import atomic_write_bytes, atomic_write_json, file_lock, read_json
 from .video_sources import parse_source
 
 
-def start_step_media_batch(ctx, recipe_ids, *, interval: float | None = None) -> dict:
+def start_step_media_batch(ctx, recipe_ids, *, interval: float | None = None, frame_batch=None) -> dict:
     from .admin_settings import start_settings_operation
 
     if interval is not None and (type(interval) not in (int, float) or not 0.25 <= interval <= 30):
@@ -33,7 +34,10 @@ def start_step_media_batch(ctx, recipe_ids, *, interval: float | None = None) ->
     items = [{'recipe_id': identity} for identity in dict.fromkeys(recipe_ids)]
     if not items:
         raise ValueError('请先选择菜谱')
-    return start_settings_operation(ctx, 'step_media', {'interval': interval}, items=items)
+    arguments = {'interval': interval}
+    if frame_batch is not None:
+        arguments['frame_batch'] = frame_batch
+    return start_settings_operation(ctx, 'step_media', arguments, items=items)
 
 
 def _stage(ctx, operation_id, recipe_id):
@@ -43,6 +47,59 @@ def _stage(ctx, operation_id, recipe_id):
     path = data_root(ctx.store.project_root) / 'tmp' / 'step-media' / operation_id / key
     if path.resolve() != path:
         raise ValueError('补图任务目录不允许符号链接')
+    return path
+
+
+def start_source_media_batch(ctx, urls, *, interval: float | None = None, media_batch=None):
+    """Retain original-resolution footage for new dishes until review and export finish."""
+    from .admin_settings import start_settings_operation
+    if interval is not None and (type(interval) not in (float, int) or not .25 <= interval <= 30):
+        raise ValueError('画面字幕的采样间隔应在 0.25 到 30 秒之间')
+    items = [{'id': url} for url in dict.fromkeys(parse_source(url).url for url in urls)]
+    if not items:
+        raise ValueError('请指定待核实的视频')
+    return start_settings_operation(ctx, 'source_media', {'interval': interval, 'media_batch': media_batch}, items=items)
+
+
+def prepare_source_media(ctx, operation_id, url, *, interval=None, media_batch=None):
+    from . import link_only
+    url = parse_source(url).url
+    if link_only.reason_for(link_only.records(ctx.root), url):
+        raise ValueError('仅保留链接的来源不能下载')
+    stage = _stage(ctx, operation_id, url)
+    stage.mkdir(parents=True, exist_ok=True)
+    if media_batch:
+        original = source_video(ctx, media_batch, url)
+        path = stage / original.name
+        if not path.exists():
+            os.link(original, path)
+        if path.is_symlink() or not path.samefile(original):
+            raise ValueError('补采任务原片与已核实的视频不一致')
+    else:
+        path = download_cover_video(url, stage, cookies=ctx.config().cookies)
+    if path.parent != stage or path.is_symlink():
+        raise ValueError('下载文件必须在任务目录中')
+    digest = file_sha256(path)
+    entries = []
+    if interval is not None:
+        for image, entry in _frames(path, {}, interval):
+            with image:
+                content = optimize_screenshot_image(image)
+            key = hashlib.sha256(content).hexdigest()
+            atomic_write_bytes(stage / f'{key}.jpg', content, backup=False)
+            entries.append({**entry, 'sha256': key})
+        if not entries or file_sha256(path) != digest:
+            raise ValueError('原片已更改或没有可核对的画面')
+    atomic_write_json(stage / 'index.json', {'recipe_id': url, 'video': path.name,
+                      'video_sha256': digest, 'frames': entries}, backup=False)
+    return {'count': len(entries), 'video_sha256': digest}
+
+
+def source_video(ctx, operation_id, url):
+    stage, manifest = candidates(ctx, operation_id, parse_source(url).url)
+    path = stage / manifest['video']
+    if path.resolve().parent != stage or path.is_symlink() or file_sha256(path) != manifest['video_sha256']:
+        raise ValueError('任务原片已改变')
     return path
 
 
@@ -130,7 +187,13 @@ def _pages(ctx, document):
                 yield bitmap.to_pil().convert('RGB'), {'page': number, 'step': None}
 
 
-def _source_frames(ctx, folder, document, interval, work):
+def _source_frames(ctx, folder, document, interval, work, frame_batch=None):
+    if frame_batch is not None:
+        from .frame_review import staged_video
+
+        with staged_video(ctx, folder, frame_batch) as video:
+            yield from _frames(video, document, interval)
+        return
     if document['source_url'].startswith('pdf:'):
         yield from _pages(ctx, document)
         return
@@ -141,7 +204,7 @@ def _source_frames(ctx, folder, document, interval, work):
     yield from _frames(video, document, interval)
 
 
-def prepare_candidates(ctx, operation_id, recipe_id, folder, *, interval=None):
+def prepare_candidates(ctx, operation_id, recipe_id, folder, *, interval=None, frame_batch=None):
     document, fingerprint = _document(ctx, folder)
     if interval is None and not document.get('steps'):
         return {'count': 0, 'reason': '缺少可定位的步骤'}
@@ -149,7 +212,7 @@ def prepare_candidates(ctx, operation_id, recipe_id, folder, *, interval=None):
     stage.mkdir(parents=True, exist_ok=True)
     entries = []
     with tempfile.TemporaryDirectory(dir=stage) as work:
-        for image, entry in _source_frames(ctx, folder, document, interval, Path(work)):
+        for image, entry in _source_frames(ctx, folder, document, interval, Path(work), frame_batch):
             with image:
                 content = optimize_screenshot_image(image)
             digest = hashlib.sha256(content).hexdigest()
@@ -260,13 +323,22 @@ def _save_frame(folder, stage, frame, crop=None):
     return frame
 
 
-def retain_captions(ctx, operation_id, recipe_id, captions):
+def retain_captions(ctx, operation_id, recipe_id, captions, *, source_media=False):
     """Retain the exact original frame for each separately transcribed on-screen caption."""
     folder = ctx.folder(recipe_id)
     document, fingerprint = _document(ctx, folder)
-    stage, manifest = candidates(ctx, operation_id, recipe_id)
-    if fingerprint != manifest['fingerprint']:
-        raise ValueError('画面字幕来源已改变')
+    if source_media:
+        url = parse_source(document['source_url']).url
+        source = read_json_cached(folder / 'source.json')
+        video = source_video(ctx, operation_id, url)
+        stage, manifest = candidates(ctx, operation_id, url)
+        if (source.get('source_url') != url or source.get('video_sha256') != manifest['video_sha256']
+                or file_sha256(video) != manifest['video_sha256']):
+            raise ValueError('画面字幕原片与菜谱不一致')
+    else:
+        stage, manifest = candidates(ctx, operation_id, recipe_id)
+        if fingerprint != manifest['fingerprint']:
+            raise ValueError('画面字幕来源已改变')
     evidence = []
     for position, text in captions:
         frame = _candidate(manifest, position)
@@ -275,6 +347,50 @@ def retain_captions(ctx, operation_id, recipe_id, captions):
             raise ValueError('画面字幕无效')
         _save_frame(folder, stage, frame)
         evidence.append({'text': text.strip(), 'time': frame['time'], 'pts': frame['pts'], 'sha256': frame['sha256']})
+    return {'fingerprint': fingerprint, 'frames': evidence}
+
+
+def retain_page_excerpts(ctx, operation_id, recipe_id, excerpts, *, continuation_id=None):
+    """Keep checked text with a cropped facsimile, independent of any video transcript."""
+    folder = ctx.folder(recipe_id)
+    document, fingerprint = _document(ctx, folder)
+    stage, manifest = candidates(ctx, operation_id, recipe_id)
+    if (not document.get('source_url', '').startswith('pdf:') or manifest['fingerprint'] != fingerprint
+            or manifest['signature'] != _signature(document, fingerprint)):
+        raise ValueError('书页与当前菜谱来源不一致')
+    scope = document['pdf_pages']
+    evidence = []
+    continuation = None
+    if continuation_id is not None:
+        # Some books start the next recipe partway down a page. Only use the
+        # first page of that entry as an explicit continuation of the last one.
+        other, other_fp = _document(ctx, ctx.folder(continuation_id))
+        other_stage, other_manifest = candidates(ctx, operation_id, continuation_id)
+        head = _candidate(other_manifest, 0)
+        if (other['source_url'].partition('#')[0] != document['source_url'].partition('#')[0]
+                or other.get('pdf_pages', {}).get('start') != scope['end'] + 1
+                or head.get('page') != scope['end'] + 1
+                or other_manifest['fingerprint'] != other_fp
+                or other_manifest['signature'] != _signature(other, other_fp)):
+            raise ValueError('续页必须是同一来源的紧邻下一页')
+        continuation = other_stage, head
+    for position, crop, text in excerpts:
+        extra = {}
+        if continuation and type(position) is int and position == len(manifest['frames']):
+            previous = next((item for item in evidence if item['page'] == scope['end']), None)
+            if previous is None:
+                raise ValueError('引用续页前请先核对本条末页')
+            source, frame = continuation
+            extra['continuation_of'] = previous['page_sha256']
+        else:
+            source, frame = stage, _candidate(manifest, position)
+        page = frame.get('page')
+        if (type(page) is not int or (not extra and not scope['start'] <= page <= scope['end']) or not crop
+                or not isinstance(text, str) or not 0 < len(text.strip()) <= 500):
+            raise ValueError('书页摘录无效')
+        saved = _save_frame(folder, source, frame, crop)
+        evidence.append({**{key: saved[key] for key in ('page', 'page_sha256', 'crop', 'sha256')},
+                         'scope': scope, 'text': text.strip(), **extra})
     return {'fingerprint': fingerprint, 'frames': evidence}
 
 

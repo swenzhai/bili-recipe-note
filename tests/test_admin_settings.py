@@ -109,6 +109,50 @@ def test_storage_counts_real_bytes_and_skips_external_symlink(setup):
     assert result['total'] == sum(row['bytes'] for row in result['groups'])
 
 
+def test_storage_breaks_down_staging_and_counts_shared_footage_once(setup):
+    data = state_dir(setup.root).parent
+    for name in ('tmp/step-media', 'tmp/frame-review', 'tmp/source-recovery', 'exports/backups'):
+        path = data / name / 'sample'
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(b'x' * 512)
+    (data / 'tmp/frame-review/shared').hardlink_to(data / 'tmp/step-media/sample')
+    report = request(setup, 'GET', '/settings/storage-usage').json()
+    groups = {row['name']: row for row in report['groups']}
+    assert not report['errors']
+    for label in ('原片与补图临时文件', '分轮选帧临时文件', '补采临时文件', '数据备份包'):
+        assert groups[label]['files'] == 1
+
+
+def test_media_queue_checks_free_space_before_each_item_and_resumes(setup, monkeypatch):
+    from bili_recipe_notes import admin_tasks, step_media, storage_usage
+
+    calls = []
+    staging = state_dir(setup.root).parent / 'tmp'
+    staging.mkdir(exist_ok=True)
+    free = [12, 11, 13]
+
+    def usage(path):
+        assert path == staging
+        return SimpleNamespace(free=free.pop(0) * 2**30)
+
+    def prepare(ctx, batch, url, **kwargs):
+        calls.append(url)
+        return {'count': 1}
+
+    monkeypatch.setattr(storage_usage, 'disk_usage', usage)
+    monkeypatch.setattr(step_media, 'prepare_source_media', prepare)
+    response = request(setup, 'POST', '/settings/automation', json={'minimum_free_gib': 12})
+    assert not response.json()['policy']['enabled']
+    urls = ['https://www.douyin.com/video/123', 'https://www.douyin.com/video/456']
+    state = finish(setup, step_media.start_source_media_batch(setup.ctx, urls))
+    assert calls == urls[:1] and state['status'] == 'paused' and state['processed'] == 1
+    assert '12 GiB' in state['error'] and [item['status'] for item in state['items']] == ['done', 'pending']
+    assert admin_tasks._settings_summary(state)['can_resume']
+    done = finish(setup, admin.resume_settings_operation(setup.ctx, state['id']))
+    assert done['status'] == 'completed' and not done['error'] and done['processed'] == 2
+    assert calls == urls and not free
+
+
 def test_retroactive_link_retention(setup):
     import hashlib
     url = 'https://www.bilibili.com/video/BV1234567890'
@@ -248,6 +292,37 @@ def test_legacy_frame_cleanup_preserves_backup_references_and_kept_downloads(set
     assert plan['count'] == 1
     assert request(setup, 'POST', route + '/clean', json={'revision': plan['revision']}).is_success
     assert not expired.exists() and retained.is_dir() and image.read_bytes() == b'original'
+
+
+def test_maintenance_protects_original_crop_and_each_database_owner(setup):
+    from datetime import datetime, timedelta, timezone
+    from bili_recipe_notes.storage_maintenance import maintain
+
+    selection = setup.out / '.frame-selection'
+    key = 'a' * 32
+    old = (datetime.now(timezone.utc) - timedelta(days=45)).isoformat()
+    original, crop, current, alternate, unused = [
+        selection / area / key / (letter * 32) / 'images' / 'photo.webp'
+        for area, letter in [('runs', 'b'), ('tmp', 'c'), ('tmp', 'd'), ('runs', 'e'), ('runs', 'f')]
+    ]
+    for image in (original, crop, current, alternate, unused):
+        atomic_write_json(image.parents[1] / 'run.json', {'status': 'failed', 'finished_at': old})
+        image.parent.mkdir()
+        image.write_bytes(b'photo')
+    atomic_write_json(selection / 'covers' / key / 'best.json.bak', {
+        'image_path': original.relative_to(selection).as_posix(),
+        'display_image_path': crop.relative_to(selection).as_posix(),
+    })
+    store = setup.ctx.store
+    with store._connect() as db:
+        db.execute("INSERT INTO assets VALUES ('sha', 'a', ?, 'image/webp', 5, 'cover', ?)", (str(current), old))
+        db.execute("INSERT INTO index_images VALUES ('b', 'sha', ?, 'cover', 'image/webp', 5)",
+                   (alternate.relative_to(setup.out).as_posix(),))
+    plan = maintain(store)
+    assert plan['count'] == 1
+    assert not maintain(store, revision=plan['revision'])['history'][0]['errors']
+    assert not unused.parents[1].exists()
+    assert all(image.read_bytes() == b'photo' for image in (original, crop, current, alternate))
 
 
 def test_maintenance_disabled_by_default_and_daily_purge_is_bounded(setup):

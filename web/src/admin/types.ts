@@ -101,5 +101,6 @@ export type RecipeDetail = {
   supplemental_images?: { index: number; url: string; page?: number | null }[];
   frame_candidate?: Record<string, unknown> | null;
   dish_info?: DishInfo | null;
+  original_dish_info?: DishInfo | null;
   archive_status?: unknown;
 };

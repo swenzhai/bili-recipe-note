@@ -14,7 +14,7 @@ def has_manually_approved_cover(recipe: dict[str, Any]) -> bool:
 def automatic_cover(folder, root=None, *, dependencies=None):
     """Prefer an accepted source frame, otherwise the latest valid generated image."""
     from pathlib import Path
-    from .frame_selection_service import _locations, _fingerprint, _read_object, _manifest_view
+    from .frame_selection_service import _locations, _fingerprint, _read_object, _manifest_view, _recipe_time_ranges, _time_ranges
     folder = Path(folder).resolve()
     if root is None:
         root = next((p for p in folder.parents if (p / '.frame-selection').is_dir()), None)
@@ -22,7 +22,7 @@ def automatic_cover(folder, root=None, *, dependencies=None):
         return None
     try:
         root, folder, selection, key = _locations(root, folder)
-        fingerprint, _ = _fingerprint(folder)
+        fingerprint, inputs = _fingerprint(folder)
         candidates = []
         paths = [selection/'covers'/key/'best.json', selection/'candidates'/f'{key}.json', *(selection/'runs'/key).glob('*/candidate.json')]
         for path in paths:
@@ -30,7 +30,14 @@ def automatic_cover(folder, root=None, *, dependencies=None):
                 record = _read_object(path)
                 if record.get('fingerprint') != fingerprint or record.get('folder') != folder.relative_to(root).as_posix():
                     continue
+                current = inputs
+                if record.get('whole_source'):
+                    from .frame_review import cover_inputs
+                    current = cover_inputs(folder, inputs, record.get('video_sha256'))
                 generated = record.get('source_type') == 'generated'
+                if (record.get('source_type') == 'video'
+                        and _time_ranges(record.get('time_ranges')) != _recipe_time_ranges(current['recipe'])):
+                    continue
                 if not ((generated and record.get('status') == 'needs_review') or
                         (not generated and record.get('status') == 'ok' and not record.get('fallback'))):
                     continue
@@ -41,14 +48,16 @@ def automatic_cover(folder, root=None, *, dependencies=None):
             try:
                 # A preferred image that is missing/corrupt now may be restored
                 # later without a new manifest, even when a fallback is usable.
-                relative = record.get('image_path')
-                if dependencies is not None and isinstance(relative, str):
+                for field in ('image_path', 'display_image_path'):
+                    relative = record.get(field)
+                    if dependencies is None or not isinstance(relative, str):
+                        continue
                     image = selection / relative
                     if (not Path(relative).is_absolute() and '..' not in Path(relative).parts
                             and image.resolve().is_relative_to(selection)):
                         dependencies.append(image)
-                return _manifest_view(record, selection)
-            except (OSError, ValueError, TypeError):
+                return _manifest_view(record, selection, display=True)
+            except (OSError, ValueError, TypeError, KeyError):
                 continue
     except (OSError, ValueError, TypeError):
         pass

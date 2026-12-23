@@ -11,7 +11,7 @@ from pathlib import Path
 
 from pydantic import BaseModel, ConfigDict, Field
 
-from .data_paths import exports_dir, logs_dir, state_dir
+from .data_paths import exports_dir, logs_dir, relocate_value, state_dir
 from .database_backup import backup_database, backups
 from .file_cache import file_fingerprint
 from .link_retention import recycled
@@ -82,6 +82,17 @@ def _old_file(path: Path, now: datetime, days: int) -> bool:
     return _safe(path) and path.is_file() and path.stat().st_mtime < (now - timedelta(days=days)).timestamp()
 
 
+def _referenced_directories(referenced: set[Path], root: Path, depth: int) -> set[Path]:
+    """Group references once instead of scanning every asset for each removal candidate."""
+    result = set()
+    for path in referenced:
+        if path.is_relative_to(root):
+            parts = path.relative_to(root).parts
+            if len(parts) >= depth:
+                result.add(root.joinpath(*parts[:depth]))
+    return result
+
+
 def _frame_targets(store, policy: dict, now: datetime, referenced: set[Path]):
     from .frame_selection_service import _manifest_view
 
@@ -104,25 +115,31 @@ def _frame_targets(store, policy: dict, now: datetime, referenced: set[Path]):
             return
         try:
             data = read_json(manifest, expected_type=dict)
-            if data.get('image_path'):
-                referenced.add((selection / data['image_path']).resolve())
+            for field in ('image_path', 'display_image_path'):
+                if data.get(field):
+                    referenced.add((selection / data[field]).resolve())
         except (StorageError, OSError, TypeError):
             protected.add(manifest.parent.name if manifest.name.startswith('best.') else manifest.name.split('.')[0])
+    # A run is <tmp|runs>/<recipe key>/<run id>, including legacy referenced frames.
+    referenced_runs = _referenced_directories(referenced, selection, 3)
     for run_file in chain((selection / 'tmp').glob('*/*/run.json'), (selection / 'runs').glob('*/*/run.json')):
         run = run_file.parent
         key = run.parent.name
-        if key in protected or not _safe(run_file) or not re.fullmatch('[0-9a-f]{32}', key) or not re.fullmatch('[0-9a-f]{32}', run.name):
+        if (key in protected or run in referenced_runs or not _safe(run_file)
+                or not re.fullmatch('[0-9a-f]{32}', key) or not re.fullmatch('[0-9a-f]{32}', run.name)):
             continue
         try:
             attempt = read_json(run_file, expected_type=dict)
             age = _age_days(attempt.get('finished_at'), now)
-            if age < 0 or attempt.get('options', {}).get('keep_video') or any(path.is_relative_to(run) for path in referenced):
+            if age < 0 or attempt.get('options', {}).get('keep_video'):
                 continue
             if attempt.get('status') == 'failed':
                 if age >= policy['failed_days']:
                     yield '过期失败任务', run
                 continue
             if attempt.get('status') not in {'ok', 'not_found', 'needs_review', 'fallback'}:
+                continue
+            if age < policy['log_days'] and not (run / 'download').is_dir():
                 continue
             candidate = read_json(run / 'candidate.json', expected_type=dict)
             latest = read_json(selection / 'candidates' / f'{key}.json', expected_type=dict)
@@ -158,12 +175,18 @@ def _frame_targets(store, policy: dict, now: datetime, referenced: set[Path]):
 
 def _targets(store, policy, now):
     with store._connect() as connection:
-        referenced = {Path(row[0]).resolve() for row in connection.execute('SELECT path FROM assets')}
+        assets = [row[0] for row in connection.execute('SELECT path FROM assets')]
+        # Equal digests can have multiple owners. Preserve fallback copies on reindex.
+        paths = {store.out_dir / row[0] for row in connection.execute('SELECT path FROM index_images')}
+    paths.update(store.project_root / path for path in chain(assets, relocate_value(assets, store.project_root)))
+    referenced = {path.resolve() for path in paths}
     yield from _frame_targets(store, policy, now, referenced)
+    trash = store.out_dir / '.recycle-bin'
+    referenced_entries = _referenced_directories(referenced, trash, 1)
     for record in recycled(store.out_dir):
         if record['status'] == 'stored' and _age_days(record['created_at'], now) >= policy['trash_days']:
-            entry = store.out_dir / '.recycle-bin' / record['id']
-            if not any(path.is_relative_to(entry) for path in referenced):
+            entry = trash / record['id']
+            if entry not in referenced_entries:
                 yield '到期回收站', entry
     directory = exports_dir(store.project_root) / 'admin-downloads'
     for manifest in directory.glob('*.json'):

@@ -30,7 +30,7 @@ class GenerationServices:
     extract_recipe_with_llm: Callable
     download_lowres_video: Callable
     capture_step_screenshots: Callable
-    capture_finished_dish_cover: Callable
+    capture_finished_dish_cover: Callable | None
 
 
 def _generate_single_recipe_from_raw(
@@ -116,7 +116,7 @@ def _generate_single_recipe_from_raw(
                 video = video_loader() if video_loader else services.download_lowres_video(source_url, media_dir, cookies=options.cookies)
                 range_options = {"time_ranges": recipe.source_time_ranges} if recipe.source_time_ranges is not None else {}
                 services.capture_step_screenshots(video, recipe.steps, folder / "images", max_images=options.max_step_images, **range_options)
-                cover = services.capture_finished_dish_cover(
+                cover = services.capture_finished_dish_cover and services.capture_finished_dish_cover(
                     video,
                     recipe.steps,
                     folder / "images",

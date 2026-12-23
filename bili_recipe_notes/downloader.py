@@ -502,6 +502,10 @@ def download_cover_video(url: str, output_dir: Path, cookies: str | None = None)
         opts = _base_ydl_opts(cookies)
         opts.update({
             "format": "bestvideo[height<=1080]/best[height<=1080]/bestvideo/best",
+            # Multi-pass selection decodes the entire stream repeatedly. For
+            # equal resolution and frame rate prefer software-friendly AVC.
+            "format_sort": ["res", "fps", "vcodec:h264"],
+            "noprogress": True,
             "quiet": True,
         })
         try:

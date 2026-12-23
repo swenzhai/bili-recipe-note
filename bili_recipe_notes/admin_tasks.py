@@ -19,7 +19,7 @@ from . import frame_selection_runner as frames
 from . import local_video
 from .batch_queue import create_batch_state, list_batch_states, load_batch_state, save_batch_state, selectable_items
 from .data_paths import creators_dir, resolve_stored_path, state_dir
-from .file_cache import file_fingerprint, fingerprint_is_stable
+from .file_cache import file_fingerprint, file_sha256, fingerprint_is_stable
 from .mobile_sync import normalize_source_url
 from .pipeline import BatchJobOptions
 from .reading_review import reading_candidates
@@ -175,7 +175,7 @@ def _generation_state(ctx, state, *, detail=False) -> dict:
     for item in state.items:
         value = asdict(item)
         outcome = None
-        if item.output_folder and item.status == "failed" and (item.error or "").startswith("identify_dishes:"):
+        if item.output_folder and item.status == "failed" and (item.error or "").startswith(("identify_dishes:", "extract_recipe_llm:")):
             from .review_policy import reviewed_source_outcome
             folder = resolve_stored_path(item.output_folder, ctx.store.project_root)
             if folder.is_relative_to(ctx.root):
@@ -251,12 +251,14 @@ def _settings_summary(state, detail=False):
     names["recipe_archive"] = "批量归档菜谱"
     names["step_media"] = "补充步骤图候选"
     names["frame_review"] = "全片成品图核对"
+    names["source_media"] = "采集原片与核对画面字幕"
+    names["source_recovery"] = "从已核对来源生成菜谱"
     if str(state.get("kind", "")).startswith("recipe_tool_"):
         from .admin_recipe_tools import LABELS
         names[state["kind"]] = LABELS.get(state["kind"][12:], "菜谱修订工具")
     value.update(title=names.get(state.get("kind"), "数据与知识库"), total=total,
                  processed=state.get("processed", value["processed"]), can_pause=False,
-                 can_resume=state["status"] in {"interrupted", "failed", "completed_with_errors"},
+                 can_resume=state["status"] in {"paused", "interrupted", "failed", "completed_with_errors"},
                  can_retry=state["status"] in {"interrupted", "failed", "completed_with_errors"})
     value["progress"] = min(1, value["processed"] / total)
     if detail:
@@ -304,6 +306,23 @@ def list_tasks(ctx) -> list[dict]:
     return sorted(visible, key=lambda item: item.get("updated_at") or "", reverse=True)
 
 
+class SourceVisibility(BaseModel):
+    visibility: Literal['visible'] | None
+    revision: str = Field(min_length=64, max_length=64)
+
+
+def _source_review(folder):
+    from .review_policy import get_review_state, AI_REVIEW_FILE_NAME
+    path = folder / AI_REVIEW_FILE_NAME
+    if path.is_symlink():
+        raise ValueError('无效审核路径')
+    revision = file_sha256(path)
+    state = get_review_state(folder)
+    return {'hidden': state['hidden'], 'override': (state['record'] or {}).get('visibility_override'),
+            'classification': state['classification'], 'reason': (state['ai_review'] or {}).get('reason'),
+            'evidence': (state['ai_review'] or {}).get('evidence', []), 'revision': revision}
+
+
 def _find(ctx, kind: str, task_id: str) -> dict:
     if kind not in KINDS:
         raise HTTPException(404, "任务类型不存在")
@@ -332,6 +351,15 @@ def _find(ctx, kind: str, task_id: str) -> dict:
             log_path = root / folder / (task_id + ".log")
         state = next((s for s in states if s["batch_id"] == task_id), None)
         if state:
+            if kind == 'review':
+                for index, item in enumerate(state['items']):
+                    if 'prepared_review' not in item or item.get('status') != 'completed':
+                        continue
+                    try:
+                        folder = reviews.reviewed_source_folder(root, state, index)
+                        item['source_review'] = dict(_source_review(folder), index=index)
+                    except (OSError, TypeError, ValueError):
+                        continue
             return summarize(kind, state, detail=True, log=_tail(log_path))
     raise HTTPException(404, "任务不存在或不属于当前菜谱库")
 
@@ -588,9 +616,9 @@ def _action(ctx, kind: str, task_id: str, action: str, body: TaskAction):
     return summarize(kind, {**state, "already_running": state["batch_id"] != task_id}, detail=True)
 
 
-def _call(function, *args):
+def _call(function, *args, **kwargs):
     try:
-        return function(*args)
+        return function(*args, **kwargs)
     except HTTPException:
         raise
     except FileNotFoundError as exc:
@@ -640,6 +668,14 @@ def create_router(ctx) -> APIRouter:
         if removed.get(f"{kind}/{task_id}") == _history_version(value):
             raise HTTPException(404, "任务记录已移除")
         return value
+
+    @router.post("/tasks/review/{task_id}/sources/{index}")
+    def source_visibility(task_id: str, index: int, body: SourceVisibility):
+        from .review_policy import set_ai_review_visibility
+        state = _call(reviews.get_ai_review_batch, ctx.root, task_id)
+        folder = _call(reviews.reviewed_source_folder, ctx.root, state, index)
+        _call(set_ai_review_visibility, folder, body.visibility, expected_review_sha256=body.revision)
+        return dict(_source_review(folder), index=index)
 
     @router.delete("/tasks/{kind}/{task_id}")
     def remove_history(kind: str, task_id: str):

@@ -18,6 +18,7 @@ from .data_paths import DATA_DIR_ENV, data_root, relocate_value
 from .frame_selection_eligibility import frame_selection_eligibility
 from .mobile_sync import recipe_visibility_states
 from .storage import atomic_write_json, file_lock, read_json
+from .storage_usage import media_space_warning
 
 _PROCESSES: dict[str, subprocess.Popen] = {}
 _ACTIVE = {"queued", "running"}
@@ -358,6 +359,10 @@ def run_frame_selection_batch(out_dir: str | Path, batch_id: str, token: str) ->
             return _update(root, batch_id, lambda current: _finish(current,
                 "paused" if paused else "completed_with_errors" if current["failed"] else "completed",
                 pause_reason=reason), token=token)
+        warning = media_space_warning(root / ".frame-selection")
+        if warning:
+            return _update(root, batch_id, lambda current: _finish(
+                current, "paused", error=warning, pause_reason="low_disk_space"), token=token)
         name = state["items"][index]["folder"]
 
         def starting(current):

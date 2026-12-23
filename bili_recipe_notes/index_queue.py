@@ -14,7 +14,7 @@ def enqueue(connection, folder: str) -> None:
 def notify(path: Path, data) -> None:
     step_media = path.name == 'steps.json' and path.parent.name == '.step-media'
     if not step_media and path.name not in {'recipe.json', 'recipe.ai-review.json', 'transcript.json', 'recipe.dish-info.json',
-                         'quality.json', 'dish-plan.json', 'source.json', 'job.json'} and path.parent.name != 'candidates':
+                         'recipe.reading-info.json', 'quality.json', 'dish-plan.json', 'source.json', 'job.json'} and path.parent.name != 'candidates':
         return
     try:
         folder = path.resolve().parent

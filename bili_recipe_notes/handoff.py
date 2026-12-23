@@ -49,6 +49,7 @@ PORTABLE_FILE_NAMES = {
     "recipe.ai-review.json",
     "dish-plan.json",
     "recipe.dish-info.json",
+    "recipe.reading-info.json",
     "extra_analysis.md",
     "extra_analysis.json",
     "sync-meta.json",

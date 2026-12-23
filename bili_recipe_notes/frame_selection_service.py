@@ -19,6 +19,7 @@ import sys
 import threading
 import time
 import uuid
+from contextlib import ExitStack
 from datetime import datetime, timezone
 from fractions import Fraction
 from pathlib import Path
@@ -26,6 +27,7 @@ from typing import Callable
 
 from . import douyin, frame_selection
 from .data_paths import state_dir
+from .file_cache import file_sha256
 from .output_layout import source_output_folder
 from .review_policy import fingerprint_review_content, read_review_inputs
 from .storage import atomic_write_bytes, atomic_write_json, file_lock
@@ -236,7 +238,7 @@ def _timestamp(value: object) -> float:
     return float(value)
 
 
-def _manifest_view(manifest: dict, selection: Path) -> dict:
+def _manifest_view(manifest: dict, selection: Path, *, display=False) -> dict:
     result = dict(manifest)
     for field in ("result_path", "stdout_path", "stderr_path"):
         relative = result.get(field)
@@ -245,9 +247,21 @@ def _manifest_view(manifest: dict, selection: Path) -> dict:
         result[field] = str(_inside(selection / relative, selection))
     if result["status"] in {"ok", "needs_review", "fallback"}:
         relative = result.get("image_path")
-        if not isinstance(relative, str) or Path(relative).is_absolute():
+        if not isinstance(relative, str) or Path(relative).is_absolute() or '..' in Path(relative).parts:
             raise ValueError("选图图片路径无效")
         result["image_path"] = str(_image(selection / relative, selection, result.get("dimensions")))
+        if any(key in result for key in ('display_crop', 'display_image_path', 'display_dimensions')):
+            preview = result.get('display_image_path')
+            if (result['status'] != 'ok' or result.get('source_type') != 'video'
+                    or not isinstance(preview, str) or Path(preview).parent != Path(relative).parent
+                    or 'display_crop' not in result or result.get('display_dimensions') != _display_dimensions(result)):
+                raise ValueError('展示图片与原片记录不匹配')
+            cropped = _image(selection / preview, selection, result['display_dimensions'])
+            original = Path(result['image_path'])
+            if file_sha256(cropped) != cropped.stem or file_sha256(original) != original.stem:
+                raise ValueError('展示图片或原图内容已更改')
+            if display:
+                result.update(image_path=str(cropped), dimensions=result['display_dimensions'])
         if result.get("source_type") == "generated":
             if result.get("timestamp") is not None or result.get("time_ranges") is not None:
                 raise ValueError("AI 生成图不能包含视频时间")
@@ -260,13 +274,34 @@ def _manifest_view(manifest: dict, selection: Path) -> dict:
     return result
 
 
-def lossless_cover_bytes(source: Path, *, generated: bool) -> bytes:
+def validate_display_crop(value):
+    if (not isinstance(value, (tuple, list)) or len(value) != 4
+            or not all(type(x) in (float, int) and math.isfinite(x) for x in value)
+            or not (0 <= value[0] < value[2] <= 1 and 0 <= value[1] < value[3] <= 1)):
+        raise ValueError('展示区域应为图内的左、上、右、下相对坐标')
+    return list(value)
+
+
+def _display_box(size, crop):
+    return tuple(round(x * side) for x, side in zip(validate_display_crop(crop), size * 2))
+
+
+def _display_dimensions(record):
+    left, top, right, bottom = _display_box(record['dimensions'], record['display_crop'])
+    return [right - left, bottom - top]
+
+
+def lossless_cover_bytes(source: Path, *, generated: bool, crop=None) -> bytes:
     from PIL import Image
 
     with Image.open(source) as image:
         if image.mode not in {'1', 'L', 'LA', 'P', 'RGB', 'RGBA'}:
             raise ValueError(f'封面像素格式无法无损转换：{image.mode}')
         pixels = image.convert('RGBA')
+        if crop is not None:
+            pixels = pixels.crop(_display_box(pixels.size, crop))
+            if min(pixels.size) < 1:
+                raise ValueError('展示区域过小')
         metadata = {key: image.info[key] for key in ('icc_profile', 'xmp') if key in image.info}
         exif = image.getexif()
         if generated:
@@ -305,6 +340,15 @@ def _publish_candidate(selection: Path, key: str, run: Path, manifest: dict) -> 
             if not target.exists() or target.read_bytes() != content:
                 atomic_write_bytes(target, content, backup=False)
             manifest = {**manifest, 'image_path': target.relative_to(selection).as_posix()}
+            if 'display_crop' in manifest:
+                # Preserve the verified, uncropped original for provenance and manual review.
+                preview = lossless_cover_bytes(source, generated=False, crop=manifest['display_crop'])
+                preview_path = _inside(image_dir / (hashlib.sha256(preview).hexdigest() + '.webp'), image_dir)
+                if not preview_path.exists() or preview_path.read_bytes() != preview:
+                    atomic_write_bytes(preview_path, preview, backup=False)
+                manifest['display_image_path'] = preview_path.relative_to(selection).as_posix()
+                manifest['display_dimensions'] = _display_dimensions(manifest)
+                _image(preview_path, image_dir, manifest['display_dimensions'])
             view = _manifest_view(manifest, selection)
             if preferred:
                 atomic_write_json(best, manifest, backup=False)
@@ -324,6 +368,9 @@ def load_frame_candidate(out_dir: str | Path, folder: str | Path, *, include_sta
         path = _inside(selection / "candidates" / f"{key}.json", selection)
         manifest = _read_object(path)
         fingerprint, inputs = _fingerprint(folder)
+        if manifest.get("whole_source"):
+            from .frame_review import cover_inputs
+            inputs = cover_inputs(folder, inputs, manifest.get("video_sha256"))
         time_ranges = None if manifest.get("source_type") == "generated" else _recipe_time_ranges(inputs["recipe"])
         if (manifest.get("schema_version") != SCHEMA_VERSION
                 or manifest.get("folder") != folder.relative_to(root).as_posix()
@@ -696,6 +743,7 @@ def generate_frame_candidate(folder: str | Path, *, out_dir: str | Path, options
                "fingerprint": fingerprint, "started_at": _now(), "options": public_options,
                "effective_requirement": effective_requirement, "time_ranges": time_ranges}
     atomic_write_json(run / "run.json", attempt, backup=False)
+    resources = ExitStack()
     try:
         reporter.emit()
         # Verify installation before a potentially expensive network download.
@@ -704,6 +752,19 @@ def generate_frame_candidate(folder: str | Path, *, out_dir: str | Path, options
         attempt["options"] = public_options
         atomic_write_json(run / "run.json", attempt, backup=False)
         effective_options = {**options, "requirement": effective_requirement}
+        video = None if pdf_source else _existing_video(folder)
+        scope = {}
+        if options["backend"] == "reviewed":
+            from . import frame_review
+            if pdf_source:
+                raise ValueError('分轮核对仅支持视频')
+            video, assessments = resources.enter_context(frame_review.reviewed_video(folder, key, fingerprint, options))
+            if assessments.get('whole_source'):
+                inputs = frame_review.cover_inputs(folder, inputs, assessments['video_sha256'])
+                time_ranges = None
+                scope = {'whole_source': True, 'video_sha256': assessments['video_sha256']}
+                attempt.update(scope, time_ranges=None)
+                atomic_write_json(run / "run.json", attempt, backup=False)
         command = _command(Path("/unused"), output, effective_options) if options["backend"] == "local" else []
         if time_ranges is not None:
             ranges_path = run / "time-ranges.json"
@@ -713,12 +774,6 @@ def generate_frame_candidate(folder: str | Path, *, out_dir: str | Path, options
             context_path = run / "dish-context.json"
             atomic_write_json(context_path, _dish_context(inputs), backup=False)
             command.extend(("--dish-context", str(context_path), "--review-uncertain"))
-        video = None if pdf_source else _existing_video(folder)
-        if options["backend"] == "reviewed":
-            from . import frame_review
-            if pdf_source:
-                raise ValueError('分轮核对仅支持视频')
-            video, assessments = frame_review.reviewed_video(folder, key, fingerprint, options)
         if video is None and recipe.get('dish_id') and source_output_folder(folder) != folder:
             video = douyin.saved_video(_inside(source_output_folder(folder), root), source_url)
         pdf_pages = []
@@ -768,6 +823,11 @@ def generate_frame_candidate(folder: str | Path, *, out_dir: str | Path, options
         result = _validate_result(output, video, effective_options, exit_code,
                                   require_dish_assessment=options["requirement"] == frame_selection.DEFAULT_REQUIREMENT,
                                   time_ranges=time_ranges)
+        if options["backend"] == "reviewed" and result["status"] == "ok":
+            selected = result['selected']
+            scope.update(frame_index=selected['frame_index'], pts=selected['pts'], time_base=selected['time_base'])
+            if 'display_crop' in result:
+                scope['display_crop'] = validate_display_crop(result['display_crop'])
         if pdf_pages and result.get("timestamp") is not None:
             index = int(result["timestamp"])
             if not 0 <= index < len(pdf_pages):
@@ -778,12 +838,14 @@ def generate_frame_candidate(folder: str | Path, *, out_dir: str | Path, options
                           dimensions=page["dimensions"])
             _image(Path(result["image"]), output, result["dimensions"])
             atomic_write_json(output / "result.json", result, backup=False)
-        current, _ = _fingerprint(folder)
+        current, current_inputs = _fingerprint(folder)
+        if scope.get('whole_source'):
+            frame_review.cover_inputs(folder, current_inputs, scope['video_sha256'])
         if current != fingerprint:
             raise FrameSelectionError("选图期间菜谱、字幕或来源已改变，结果未应用")
         manifest = {"schema_version": SCHEMA_VERSION, "status": "needs_review" if result["status"] == "fallback" else result["status"],
                     "selection_strategy_version": SELECTION_STRATEGY_VERSION,
-                    "time_ranges": time_ranges,
+                    "time_ranges": time_ranges, **scope,
                     "folder": folder.relative_to(root).as_posix(), "fingerprint": fingerprint,
                     "title": str(recipe.get("title") or folder.name), "source_url": source_url,
                     "image_path": Path(result["image"]).relative_to(selection).as_posix() if result.get("image") else None,
@@ -807,6 +869,7 @@ def generate_frame_candidate(folder: str | Path, *, out_dir: str | Path, options
             raise
         raise FrameSelectionError(str(exc)) from exc
     finally:
+        resources.close()
         if not options["keep_video"] and work.exists():
             # This directory was created exclusively for this attempt. Never
             # remove media found in the recipe, or any user-provided input.

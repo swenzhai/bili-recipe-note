@@ -119,6 +119,11 @@ def _text(value, limit: int) -> str:
     return value.strip()
 
 
+def _compact_evidence(text: str) -> str:
+    # Keep adjacent values distinct, e.g. a temperature followed by a duration.
+    return re.sub(r'\s+', '', re.sub(r'(?<=\d)\s+(?=\d)', '，', text))
+
+
 def _validate(data: dict, lines: list[dict]) -> dict:
     if not isinstance(data, dict) or not isinstance(data.get('questions'), list):
         raise ValueError('整理建议格式错误')
@@ -135,16 +140,18 @@ def _validate(data: dict, lines: list[dict]) -> dict:
             name = _text(name, 40)
             if not isinstance(refs, list) or not refs or not all(
                     type(index) is int and 0 <= index < len(lines) and lines[index]['text'].strip() for index in refs):
-                raise ValueError(f'{name} 的字幕引用无效')
+                source = '书页' if any('page' in line for line in lines) else '字幕'
+                raise ValueError(f'{name} 的{source}引用无效')
             refs = sorted(set(refs))
-            evidence = re.sub(r'\s+', '', ''.join(lines[index]['text'] for index in refs))
+            evidence = _compact_evidence(' '.join(lines[index]['text'] for index in refs))
             if section == 'steps':
                 value = _text(value, 360)
-                parameters = _MEASURES.findall(re.sub(r'\s+', '', name + value).translate(_UNITS))
+                parameters = _MEASURES.findall(_compact_evidence(name + ' ' + value).translate(_UNITS))
                 if re.fullmatch(r'步骤\s*\d+', name) or not set(parameters) <= set(_MEASURES.findall(evidence.translate(_UNITS))):
                     raise ValueError(f'{name} 的参数或标题需要核对')
-            elif value and re.sub(r'\s+', '', _text(value, 60)) not in evidence:
-                result['questions'].append(f'{name}的用量需核对原视频。')
+            elif value and _compact_evidence(_text(value, 60)) not in evidence:
+                source = '原书' if any('page' in lines[index] for index in refs) else '原视频'
+                result['questions'].append(f'{name}的用量需核对{source}。')
                 value = ''
             result[section].append([name, value or '', refs])
     if not result['steps'] and not result['questions']:
@@ -179,9 +186,27 @@ def _source_lines(folder, inputs, frames):
     from .frame_selection_service import _in_ranges, _recipe_time_ranges
     from .step_media import image_path
 
-    if not isinstance(frames, list):
+    if not isinstance(frames, list) or not all(isinstance(frame, dict) for frame in frames):
         raise ValueError('补充画面字幕无效')
     lines = list(inputs['transcript'])
+    if frames and str(inputs['recipe'].get('source_url', '')).startswith('pdf:'):
+        scope = read_json_cached(folder / 'recipe.json').get('pdf_pages')
+        last_page = None
+        for frame in frames:
+            if (not isinstance(scope, dict) or frame.get('scope') != scope or type(frame.get('page')) is not int
+                    or not re.fullmatch('[a-f0-9]{64}', str(frame.get('page_sha256')))
+                    or file_sha256(image_path(folder, frame['sha256'])) != frame['sha256']):
+                raise ValueError('补充书页证据已失效')
+            if 'continuation_of' in frame:
+                if (frame['page'] != scope['end'] + 1 or not last_page
+                        or frame['continuation_of'] != last_page):
+                    raise ValueError('补充书页与前页不一致')
+            elif not scope['start'] <= frame['page'] <= scope['end']:
+                raise ValueError('补充书页超出范围')
+            elif frame['page'] == scope['end']:
+                last_page = frame['page_sha256']
+            lines.append({'page': frame['page'], 'text': _text(frame['text'], 500), 'image': frame['sha256']})
+        return lines
     ranges = _recipe_time_ranges(inputs['recipe']) if frames else None
     for frame in frames:
         when = frame['time']
@@ -224,9 +249,13 @@ def reading_document(folder: Path, recipe: dict, state: dict) -> dict | None:
         return None
     lines = reading['lines']
 
+    def excerpt(line):
+        if 'page' in line:
+            return f"PDF 第 {line['page']} 页：{line['text']}"
+        return ('画面字幕：' if 'frame' in line or 'image' in line else '') + line['text']
+
     def evidence(refs):
-        return ' / '.join(('画面字幕：' if 'frame' in lines[index] or 'image' in lines[index] else '') +
-                          lines[index]['text'] for index in refs)
+        return ' / '.join(excerpt(lines[index]) for index in refs)
 
     result = {**recipe, 'title': reading['title'], 'reading_suggestion': True, 'steps': [],
               'uncertain_points': reading['questions'], 'summary_tips': [], 'shopping_list': [],
@@ -240,6 +269,9 @@ def reading_document(folder: Path, recipe: dict, state: dict) -> dict | None:
         start = _time(lines[refs[0]], 'start')
         end = _time(lines[refs[-1]], 'end')
         step = {'title': title, 'action': action, 'start_time': start, 'end_time': end, 'evidence': evidence(refs)}
+        if any('page' in lines[index] for index in refs):
+            result['steps'].append(step)
+            continue
         if any('image' in lines[index] for index in refs):
             step['caption_frames'] = [lines[index]['image'] for index in refs if 'image' in lines[index]]
             result['steps'].append(step)

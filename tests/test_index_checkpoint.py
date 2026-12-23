@@ -94,6 +94,102 @@ def test_idle_poll_does_not_wait_for_another_full_scan(tmp_path, monkeypatch):
     assert store.index_recipes(pending_only=True)['idle']
 
 
+@pytest.mark.parametrize('book', [True, False])
+def test_legacy_page_and_bv_collisions_keep_the_published_id_and_separate_new_sources(tmp_path, book):
+    def add(name, second):
+        folder = _recipe(tmp_path, name, bvid='BV1ZW411x7AZ' if second else 'BV1ZW411x7aZ', cid='')
+        if book:
+            (folder / 'job.json').unlink()
+            recipe = json.loads((folder / 'recipe.json').read_text())
+            recipe['source_url'] = 'pdf:///书.pdf#page=' + ('16' if second else '3')
+            atomic_write_json(folder / 'recipe.json', recipe)
+        return folder
+
+    original = add('第一道', False)
+    store = MobileSyncStore(tmp_path)
+    store.index_recipes()
+    first = identity(original)
+    device, _ = _paired(store)
+    cursor = store.current_revision()
+    archived = (original / 'sync-meta.json').read_bytes()
+    second = add('第二道', True)
+    (second / 'sync-meta.json').write_bytes(archived)
+    index_queue.notify(second / 'recipe.json', {})
+    report = store.index_recipes(pending_only=True)
+    assert not report['errors'] and not report['duplicates']
+    assert report['changed'] == 1 and report['deleted'] == 0
+    added, = store.sync(device, cursor, [])['changes']
+    other = added['entity_id']
+    assert added['action'] == 'upsert' and other != first
+    assert store.management_recipe_folder(first) == original
+    assert store.management_recipe_folder(other) == second
+    assert (second / 'sync-meta.json').read_bytes() == (original / 'sync-meta.json').read_bytes() == archived
+    payload = store.recipe_details([other])[0]
+    assert payload['title'] == '第二道' and payload['id'] == other
+    assert {asset['recipe_id'] for asset in payload['assets']} == {other}
+    store.set_recipe_publications({other: False})
+    new = second.rename(second.with_name('移到这里'))
+    assert not store.recipe_visibility_states([new])[str(new)]['published']
+    restarted, report = restart(tmp_path)
+    assert restarted.management_recipe_folder(other) == new and report['deleted'] == 0
+    assert not restarted.recipe_details([other])
+    restarted.set_recipe_publications({other: True})
+    copy = add('第二道新版', True)
+    result = restarted.index_recipes()
+    assert result['indexed'] == 2 and result['duplicates'][0]['recipe_id'] == other
+    assert restarted.management_recipe_folder(other) == copy
+    set_ai_review_visibility(copy, 'hidden')
+    assert restarted.index_recipes(pending_only=True)['deleted'] == 1
+    assert [row['id'] for row in restarted.list_recipes()] == [first]
+    set_ai_review_visibility(copy, 'visible')
+    original.rename(tmp_path / '移走')
+    assert restarted.index_recipes()['deleted'] == 1
+    assert [row['id'] for row in restarted.list_recipes()] == [other]
+    assert restarted.index_recipes()['changed'] == 0
+
+
+def test_legacy_id_stays_with_removed_video_until_it_returns(tmp_path):
+    first = _recipe(tmp_path, '原菜', bvid='BV1ZW411x7aZ', cid='')
+    store = MobileSyncStore(tmp_path)
+    store.index_recipes()
+    old_id = identity(first)
+    store.set_recipe_publications({old_id: False})
+    moved = first.rename(tmp_path / '移出菜谱库')
+    assert store.index_recipes()['deleted'] == 1
+    second = _recipe(tmp_path, '后来添加', bvid='BV1ZW411x7AZ', cid='')
+    cold, result = restart(tmp_path)
+    assert result['changed'] == 1 and identity(second) == old_id
+    added, = cold.list_recipes()
+    assert added['id'] != old_id and added['title'] == '后来添加'
+    moved.rename(first)
+    cold, result = restart(tmp_path)
+    assert not result['errors'] and cold.management_recipe_folder(old_id) == first
+    assert not cold.recipe_visibility_states([first])[str(first)]['published']
+    assert [row['id'] for row in cold.recipe_details([old_id, added['id']])] == [added['id']]
+
+
+def test_failed_legacy_copy_only_protects_its_own_menu_entry(tmp_path):
+    first = _recipe(tmp_path, '第一道', bvid='BV1ZW411x7aZ')
+    store = MobileSyncStore(tmp_path)
+    store.index_recipes()
+    second = _recipe(tmp_path, '第二道', bvid='BV1ZW411x7AZ')
+    store.index_recipes()
+    first_id = identity(first)
+    titles = {row['title']: row['id'] for row in store.list_management_recipes()}
+    assert titles['第一道'] == first_id and titles['第二道'] != first_id
+    update_title(first, '只更新第一道', queue=True)
+    path = second / 'recipe.json'
+    recipe = json.loads(path.read_text())
+    atomic_write_json(path, {**recipe, 'source_url': 'https://[无效的链接'})
+    report = store.index_recipes(pending_only=True)
+    assert len(report['errors']) == 1 and report['changed'] == 1 and not report['deleted']
+    assert store.recipe_details([first_id])[0]['title'] == '只更新第一道'
+    assert store.recipe_details([titles['第二道']])[0]['title'] == '第二道'
+    atomic_write_json(path, {**recipe, 'title': '第二道已恢复'})
+    assert store.index_recipes(pending_only=True)['changed'] == 1
+    assert store.recipe_details([titles['第二道']])[0]['title'] == '第二道已恢复'
+
+
 def test_visibility_one_folder_is_indexed_and_does_not_resolve_unrelated_paths(tmp_path, monkeypatch):
     first = _recipe(tmp_path, '一')
     _recipe(tmp_path, '二', cid='202')

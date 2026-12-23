@@ -20,7 +20,7 @@ from .ai_review import _now, review_recipe
 from .batch_runner import _pid_is_alive, _process_start_id
 from .data_paths import DATA_DIR_ENV, data_root
 from .llm import SUPPORTED_LLM_PROVIDERS
-from .review_policy import load_ai_review
+from .review_policy import load_ai_review, read_review_inputs
 from .reading_review import load_reading, save_revision, suggest_reading
 from .storage import atomic_write_json, file_lock
 
@@ -88,7 +88,7 @@ def _state_path(root: Path, batch_id: str) -> Path:
     return path
 
 
-def _folder(root: Path, value: str | Path) -> Path:
+def _folder(root: Path, value: str | Path, *, allow_raw: bool = False) -> Path:
     candidate = Path(value)
     if not candidate.is_absolute():
         candidate = root / candidate
@@ -99,6 +99,12 @@ def _folder(root: Path, value: str | Path) -> Path:
         part.startswith(".") for part in candidate.relative_to(root).parts
     ):
         raise ValueError("AI 审核只能处理输出目录内的菜谱子目录")
+    if allow_raw and not (candidate / "recipe.json").exists():
+        for name in ("source.json", "transcript.json", "dish-plan.json", "recipe.json"):
+            if (candidate / name).is_symlink():
+                raise ValueError("审核拒绝符号链接文件")
+        if read_review_inputs(candidate)['transcript']:
+            return candidate
     if not candidate.is_dir() or not (candidate / "recipe.json").is_file():
         raise ValueError("仅支持已生成 recipe.json 的菜谱目录")
     return candidate
@@ -110,6 +116,17 @@ def _read(root: Path, batch_id: str) -> dict:
     if not isinstance(state, dict) or state.get("batch_id") != batch_id or state.get("out_dir") != str(root):
         raise ValueError("AI 审核任务状态无效")
     return state
+
+
+def reviewed_source_folder(out_dir: Path, state: dict, index: int) -> Path:
+    root = _root(out_dir)
+    if not state or state['out_dir'] != str(root) or not 0 <= index < len(state["items"]):
+        raise ValueError('审核范围无效')
+    item = state['items'][index]
+    folder = _folder(root, item['folder'], allow_raw=True)
+    if 'prepared_review' not in item or item.get('status') != 'completed' or (folder / 'recipe.json').exists():
+        raise ValueError('仅支持已审核的独立字幕来源')
+    return folder
 
 
 def _counts(state: dict) -> dict:
@@ -269,6 +286,7 @@ def start_ai_review_batch(
     folders: list[str | Path] | None = None,
     reading: bool = False,
     reading_revisions: dict[str | Path, dict] | None = None,
+    prepared_reviews: dict[str | Path, dict] | None = None,
     workers: int = 1,
     max_attempts: int = 3,
     consecutive_failure_limit: int = 5,
@@ -276,6 +294,11 @@ def start_ai_review_batch(
     **llm_options: Any,
 ) -> dict:
     root = _root(out_dir)
+    if prepared_reviews is not None:
+        if reading or folders is not None or reading_revisions is not None or not prepared_reviews:
+            raise ValueError('预先核对的审核不能与其他范围或整理任务混用')
+        prepared_reviews = {_folder(root, path, allow_raw=True): value for path, value in prepared_reviews.items()}
+        folders = list(prepared_reviews)
     if reading_revisions is not None:
         if not reading or only_pending or folders is not None or not reading_revisions:
             raise ValueError('仅明确指定的整理建议可使用画面核对修订')
@@ -306,7 +329,7 @@ def start_ai_review_batch(
         active = next((state for state in batches if state["active"]), None)
         if active and not create_only:
             return active
-        candidates = ([_folder(root, item) for item in folders] if folders is not None else
+        candidates = ([_folder(root, item, allow_raw=prepared_reviews is not None) for item in folders] if folders is not None else
                       [_folder(root, path) for path in sorted(iter_output_folders(root))
                        if (path / "recipe.json").is_file()])
         candidates = list(dict.fromkeys(candidates))
@@ -338,6 +361,9 @@ def start_ai_review_batch(
         if reading_revisions:
             for item, path in zip(state['items'], candidates):
                 item['reading_revision'] = reading_revisions[path]
+        if prepared_reviews:
+            for item, path in zip(state['items'], candidates):
+                item['prepared_review'] = prepared_reviews[path]
         if not candidates:
             state["finished_at"] = _now()
             return _decorate(_write(root, state))
@@ -435,7 +461,8 @@ def run_ai_review_batch(out_dir: str | Path, batch_id: str, run_token: str) -> d
             current["current_folder"] = name
         _update(root, batch_id, starting)
         try:
-            folder = _folder(root, name)
+            item = state['items'][pending]
+            folder = _folder(root, name, allow_raw='prepared_review' in item and not reading)
             if state["only_pending"] and existing(folder) is not None:
                 result = {"status": "skipped", "error": None, "error_kind": None}
             else:
@@ -449,6 +476,9 @@ def run_ai_review_batch(out_dir: str | Path, batch_id: str, run_token: str) -> d
                     try:
                         if reading and 'reading_revision' in state['items'][pending]:
                             review = save_revision(folder, state['items'][pending]['reading_revision'], provider=state['provider'])
+                        elif not reading and 'prepared_review' in item:
+                            review = review_recipe(folder, provider=state["provider"], only_pending=state["only_pending"],
+                                                   prepared=item['prepared_review'], **state["llm_options"])
                         else:
                             review = process(folder, provider=state["provider"], only_pending=state["only_pending"], **state["llm_options"])
                     except Exception as exc:

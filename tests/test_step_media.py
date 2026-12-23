@@ -1,3 +1,6 @@
+from copy import deepcopy
+from pathlib import Path
+
 import av
 import pytest
 from fastapi.testclient import TestClient
@@ -6,11 +9,12 @@ from PIL import Image
 from bili_recipe_notes import admin_settings, ai_review, ai_review_runner, frame_review, frame_selection_service
 from bili_recipe_notes import dish_info, reading_review, step_media
 from bili_recipe_notes.admin_common import AdminContext
+from bili_recipe_notes.cover_policy import automatic_cover
 from bili_recipe_notes.file_cache import file_sha256
 from bili_recipe_notes.mobile_api import create_app
 from bili_recipe_notes.mobile_sync import MobileSyncStore
 from bili_recipe_notes.review_policy import list_review_history, load_ai_review, set_ai_review_visibility
-from bili_recipe_notes.storage import atomic_write_json
+from bili_recipe_notes.storage import atomic_write_json, read_json
 from test_ai_review import answer, mock_answer
 from test_ai_review_runner import launch_without_worker
 
@@ -42,11 +46,48 @@ def kitchen(tmp_path, monkeypatch):
     return AdminContext(store, None), folder, store.list_recipes()[0]['id']
 
 
-def stage_frames(ctx, identities, interval=None):
-    operation = step_media.start_step_media_batch(ctx, identities, interval=interval)
+def stage_frames(ctx, identities, interval=None, **kwargs):
+    operation = step_media.start_step_media_batch(ctx, identities, interval=interval, **kwargs)
     path = ctx.store.database_path.parent / 'admin-operations' / (operation['id'] + '.json')
     admin_settings._RUNNING[str(path)].join(20)
     return admin_settings.get_settings_operation(ctx, operation['id'])
+
+
+def test_staged_raw_video_bound_to_source_and_reusable_by_selector(kitchen, monkeypatch):
+    import shutil
+    ctx, folder, _ = kitchen
+    url = 'https://www.bilibili.com/video/BV13p411d7oQ'
+    source = folder / 'media/video.mkv'
+    monkeypatch.setattr(step_media, 'download_cover_video',
+                        lambda url, stage, **kw: shutil.copyfile(source, stage / 'source.mkv'))
+    operation = step_media.start_source_media_batch(ctx, [url, url], interval=.5)
+    batch = operation['id']
+    admin_settings._RUNNING[str(ctx.store.database_path.parent / 'admin-operations' / (batch + '.json'))].join(20)
+    state = admin_settings.get_settings_operation(ctx, batch)
+    assert state['status'] == 'completed' and state['total'] == 1, state
+    assert step_media.contact_sheet(ctx, batch, url).width
+    path = step_media.source_video(ctx, batch, url)
+    assert path.read_bytes() == source.read_bytes()
+    identity = ctx.store.list_recipes()[0]['id']
+    atomic_write_json(folder / 'source.json', {'source_url': url, 'video_sha256': '0' * 64})
+    with pytest.raises(ValueError, match='原片'):
+        step_media.retain_captions(ctx, batch, identity, [(2, '鸡蛋两个')], source_media=True)
+    atomic_write_json(folder / 'source.json', {'source_url': url, 'video_sha256': file_sha256(path)})
+    with pytest.raises(ValueError, match='画面字幕无效'):
+        step_media.retain_captions(ctx, batch, identity, [(0, '鸡蛋两个')], source_media=True)
+    saved = step_media.retain_captions(ctx, batch, identity, [(2, '鸡蛋两个')], source_media=True)
+    assert saved['frames'][0]['time'] == 1
+    step_media.prepare_source_media(ctx, 'c' * 32, url, media_batch=batch, interval=.25)
+    assert step_media.source_video(ctx, 'c' * 32, url).samefile(path)
+    assert len(step_media.candidates(ctx, 'c' * 32, url)[1]['frames']) == 16
+    step_media.discard_candidates(ctx, 'c' * 32, url)
+    frame_review.prepare(ctx, 'a' * 32, folder, media_batch=batch, interval=1, top_k=2, fine_limit=4,
+                         fine_fps=5, coarse_limit=8, requirement=frame_selection_service.frame_selection.DEFAULT_REQUIREMENT)
+    path.write_bytes(b'changed')
+    with pytest.raises(ValueError, match='原片'):
+        step_media.source_video(ctx, batch, url)
+    step_media.discard_candidates(ctx, batch, url)
+    assert source.exists()
 
 
 def test_queue_captures_verified_frames_in_range_and_continues_after_error(kitchen):
@@ -73,6 +114,115 @@ def test_step_start_allows_one_float_rounding_unit_only():
     for when in (182.99999999999997, 183.9, 184):
         with pytest.raises(ValueError, match='时间范围'):
             step_media._check_step(document, 0, {**frame, 'time': when})
+
+
+def test_book_excerpts_support_reading_only_and_expire_with_scope_or_image(tmp_path, monkeypatch, launch_without_worker):
+    data = tmp_path / 'data'
+    monkeypatch.setenv('BILI_RECIPE_DATA_DIR', str(data))
+    ctx = AdminContext(MobileSyncStore(tmp_path), None)
+    folder = ctx.root / 'author/book'
+    book = data / 'sources/book.pdf'
+    book.parent.mkdir(parents=True, exist_ok=True)
+    Image.new('RGB', (120, 80), 'white').save(book, 'PDF')
+    source = {'title': '面包', 'source_url': f'pdf://{book}#page=1', 'pdf_pages': {'start': 1, 'end': 1},
+              'steps': [{'title': '烘焙', 'action': '烘烤。'}], 'ingredients': [{'name': '面粉'}]}
+    atomic_write_json(folder / 'recipe.json', source)
+    mock_answer(monkeypatch, answer('uncertain'))
+    ai_review.review_recipe(folder)
+    set_ai_review_visibility(folder, 'visible')
+    assert ctx.store.index_recipes()['indexed'] == 1
+    identity = ctx.store.list_recipes()[0]['id']
+    original = (folder / 'recipe.json').read_bytes()
+    digest = file_sha256(folder / 'recipe.ai-review.json')
+    operation = stage_frames(ctx, [identity], interval=1)['id']
+    crop = [0.1, 0.2, 0.9, 0.6]
+    with pytest.raises(ValueError, match='裁剪范围'):
+        step_media.retain_page_excerpts(ctx, operation, identity, [(0, [0, 0, 1, 2], '错误')])
+    evidence = step_media.retain_page_excerpts(ctx, operation, identity, [(0, crop, '面粉100g，预热至191℃')])
+    frame = evidence['frames'][0]
+    assert frame['page'] == 1 and frame['crop'] == crop and frame['sha256'] != frame['page_sha256']
+    content = {'title': '小面包', 'ingredients': [['面粉', '100g', [0]]], 'seasonings': [],
+               'steps': [['预热', '预热至191℃。', [0]]], 'questions': []}
+    with pytest.raises(ValueError, match='书页'):
+        reading_review.prepare_revision(folder, content, review_sha256=digest,
+                                        evidence={**evidence, 'frames': [dict(frame, page=2)]})
+    with pytest.raises(ValueError, match='参数'):
+        reading_review.prepare_revision(folder, dict(content, steps=[['预热', '预热至177℃。', [0]]]),
+                                        review_sha256=digest, evidence=evidence)
+    revision = reading_review.prepare_revision(folder, content, review_sha256=digest, evidence=evidence)
+    batch = ai_review_runner.start_ai_review_batch(ctx.root, reading=True, only_pending=False,
+                                                 reading_revisions={folder: revision})
+    assert ai_review_runner.run_ai_review_batch(ctx.root, batch['batch_id'], batch['run_token'])['completed'] == 1
+    images = step_media.publish_steps(ctx, operation, identity, {0: 0}, crops={0: crop})
+    assert images[0]['sha256'] == frame['sha256']
+    step_media.discard_candidates(ctx, operation, identity)
+    ctx.store.index_recipes(pending_only=True)
+    doc = ctx.store.recipe_details([identity])[0]
+    assert doc['title'] == '小面包' and doc['steps'][0]['screenshot_page'] == 1
+    assert 'PDF 第 1 页' in doc['steps'][0]['evidence'] and '字幕' not in doc['steps'][0]['evidence']
+    assert doc['steps'][0]['start_time'] is None
+    assert not (folder / 'transcript.json').exists() and (folder / 'recipe.json').read_bytes() == original
+    assert load_ai_review(folder)['visibility_override'] == 'visible'
+    atomic_write_json(folder / 'recipe.json', {**source, 'pdf_pages': {'start': 1, 'end': 2}})
+    assert reading_review.load_reading(folder) is None
+    atomic_write_json(folder / 'recipe.json', source)
+    assert reading_review.load_reading(folder)
+    step_media.image_path(folder, frame['sha256']).write_bytes(b'bad')
+    assert reading_review.load_reading(folder) is None
+    ctx.store.index_recipes()
+    assert ctx.store.recipe_details([identity])[0]['title'] == '面包'
+
+
+def test_book_continuation_requires_same_book_adjacent_page_and_end_evidence(tmp_path, monkeypatch):
+    data = tmp_path / 'data'
+    monkeypatch.setenv('BILI_RECIPE_DATA_DIR', str(data))
+    ctx = AdminContext(MobileSyncStore(tmp_path), None)
+    source = data / 'sources'
+    source.mkdir(parents=True, exist_ok=True)
+    pages = [Image.new('RGB', (120, 120), color) for color in ('red', 'green', 'blue')]
+    for book in ['book.pdf', 'other.pdf']:
+        pages[0].save(source / book, 'PDF', save_all=True, append_images=pages[1:])
+    folders = {}
+    mock_answer(monkeypatch, answer('uncertain'))
+    for name, book, page in [('面包', 'book.pdf', 1), ('面饼', 'book.pdf', 2),
+                             ('酵头', 'book.pdf', 3), ('蛋糕', 'other.pdf', 2)]:
+        folder = folders[name] = ctx.root / 'author' / name
+        atomic_write_json(folder / 'recipe.json', {
+            'title': name, 'source_url': f'pdf://{source / book}#page={page}',
+            'pdf_pages': {'start': page, 'end': page}, 'steps': [{'title': '制作', 'action': '制作。'}],
+            'ingredients': [{'name': '面粉'}],
+        })
+        ai_review.review_recipe(folder)
+    ctx.store.index_recipes()
+    ids = {row['title']: row['id'] for row in ctx.store.list_recipes()}
+    batch = stage_frames(ctx, list(ids.values()), interval=1)['id']
+    crops = [(0, [.1, .6, .9, .95], '预热至210℃'), (1, [.1, .1, .4, .3], '烤8分钟')]
+    for name in ['蛋糕', '酵头']:
+        with pytest.raises(ValueError, match='紧邻'):
+            step_media.retain_page_excerpts(ctx, batch, ids['面包'], crops, continuation_id=ids[name])
+    with pytest.raises(ValueError, match='末页'):
+        step_media.retain_page_excerpts(ctx, batch, ids['面包'], crops[1:], continuation_id=ids['面饼'])
+    with pytest.raises(ValueError, match='候选编号'):
+        step_media.retain_page_excerpts(ctx, batch, ids['面包'], crops)
+    evidence = step_media.retain_page_excerpts(ctx, batch, ids['面包'], crops, continuation_id=ids['面饼'])
+    first, last = evidence['frames']
+    assert last['page'] == 2 and last['continuation_of'] == first['page_sha256']
+    folder = folders['面包']
+    content = {'title': '面包', 'steps': [['烘焙', '预热至210℃，烤8分钟。', [0, 1]]],
+               'ingredients': [], 'seasonings': [], 'questions': []}
+    sha = file_sha256(folder / 'recipe.ai-review.json')
+    for edit in [dict(page=3), dict(continuation_of='a' * 64)]:
+        with pytest.raises(ValueError, match='前页'):
+            reading_review.prepare_revision(folder, content, review_sha256=sha,
+                                            evidence={**evidence, 'frames': [first, {**last, **edit}]})
+    revision = reading_review.prepare_revision(folder, content, review_sha256=sha, evidence=evidence)
+    reading_review.save_revision(folder, revision, provider='codex')
+    step_media.discard_candidates(ctx, batch, ids['面饼'])
+    assert reading_review.load_reading(folder)['lines'][-1]['page'] == 2
+    with pytest.raises(ValueError, match='配图'):
+        step_media._check_step(read_json(folder / 'recipe.json'), 0, last)
+    step_media.image_path(folder, last['sha256']).unlink()
+    assert reading_review.load_reading(folder) is None
 
 
 def test_reject_stale_or_modified_media(kitchen):
@@ -156,6 +306,32 @@ def test_sidecar_guards_missing_out_of_range_untrusted_and_changed_images(kitche
     assert ctx.store.recipe_details([identity])[0]['steps'][0]['image_sha256'] == selected['sha256']
 
 
+def test_introductions_follow_the_active_version_without_overwriting_the_original(kitchen, monkeypatch):
+    ctx, folder, identity = kitchen
+    prepared = dish_info.prepare_dish_info(folder, summary='原始介绍', method='下锅炒')
+    original = dish_info.generate_dish_info(folder, prepared=prepared)
+    path = folder / dish_info.DISH_INFO_FILE_NAME
+    before = path.read_bytes()
+    mock_answer(monkeypatch, answer('uncertain'))
+    ai_review.review_recipe(folder)
+    content = {'title': '鸡蛋', 'steps': [['炒制', '把鸡蛋下锅炒。', [0]]],
+               'ingredients': [['鸡蛋', '', [0]]], 'seasonings': [], 'questions': []}
+    revision = reading_review.prepare_revision(
+        folder, content, review_sha256=file_sha256(folder / 'recipe.ai-review.json'), evidence=None)
+    reading_review.save_revision(folder, revision, provider='codex')
+    assert dish_info.load_dish_info(folder) is None
+    ctx.store.index_recipes()
+    prepared = dish_info.prepare_dish_info(folder, summary='整理介绍', method='把鸡蛋下锅炒。')
+    revised = dish_info.generate_dish_info(folder, prepared=prepared)
+    assert revised['based_on_reading'] and dish_info.load_dish_info(folder) == revised
+    assert dish_info.load_dish_info(folder, original=True) == original and path.read_bytes() == before
+    ctx.store.index_recipes(pending_only=True)
+    assert ctx.store.recipe_details([identity])[0]['dish_info']['summary'] == '整理介绍'
+    (folder / dish_info.READING_INFO_FILE_NAME).replace(path)
+    assert dish_info.load_dish_info(folder) == revised
+    assert dish_info.load_dish_info(folder, original=True) is None
+
+
 def test_source_subtitle_revision_queue_is_independent_and_expires(kitchen, monkeypatch, launch_without_worker):
     ctx, folder, identity = kitchen
     mock_answer(monkeypatch, answer('uncertain'))
@@ -204,7 +380,36 @@ def test_source_subtitle_revision_queue_is_independent_and_expires(kitchen, monk
     assert reverted['title'] == '炒鸡蛋' and not reverted['steps'][0].get('image_sha256')
 
 
-def test_full_resolution_review_requires_both_passes_and_exact_video(kitchen):
+def test_whole_source_only_for_verified_complete_single_dish(kitchen):
+    ctx, folder, _ = kitchen
+    video_hash = file_sha256(folder / 'media/video.mkv')
+    source = dict(video_sha256=video_hash, recovery_fingerprint='f' * 64, transcript_source='screen_captions',
+                  source_url=read_json(folder / 'recipe.json')['source_url'], caption_frames=[{'time': 1}])
+    recipe = dict(read_json(folder / 'recipe.json'), dish_count=1, dish_index=1,
+                  source_segment_ranges=[dict(start_index=0, end_index=0)])
+
+    def scope(raw, metadata):
+        atomic_write_json(folder / 'source.json', metadata)
+        atomic_write_json(folder / 'recipe.json', raw)
+        inputs = frame_selection_service._fingerprint(folder)[1]
+        result = frame_review.cover_inputs(folder, inputs, video_hash)
+        assert inputs['recipe']['source_time_ranges'] and result['recipe']['source_time_ranges'] is None
+
+    scope(recipe, source)
+    for changes in ({'dish_id': 'side'}, {'dish_count': 2}, {'dish_index': 2},
+                    {'source_segment_ranges': []}, {'source_time_ranges': [{'start': 0, 'end': 4}]}):
+        with pytest.raises(ValueError, match='独立菜谱'):
+            scope({**recipe, **changes}, source)
+    for changes in ({'caption_frames': []}, {'video_sha256': '0' * 64}, {'transcript_source': 'auto'},
+                    {'source_url': 'other'}, {'source_time_ranges': [{'start': 1, 'end': 3}]}):
+        with pytest.raises(ValueError, match='独立菜谱'):
+            scope(recipe, {**source, **changes})
+    (folder / 'dishes').mkdir()
+    with pytest.raises(ValueError, match='独立菜谱'):
+        scope(recipe, source)
+
+
+def test_full_resolution_review_requires_both_passes_and_exact_video(kitchen, tmp_path):
     pytest.importorskip('external.video-frame-choose.video_frame_choose.pipeline')
     ctx, folder, identity = kitchen
     sampling = dict(coarse_limit=4, fine_limit=3, top_k=1, interval=0.4)
@@ -212,6 +417,14 @@ def test_full_resolution_review_requires_both_passes_and_exact_video(kitchen):
     batch = operation['id']
     admin_settings._RUNNING[str(ctx.store.database_path.parent / 'admin-operations' / (batch + '.json'))].join(30)
     options = dict(sampling, backend='reviewed', review_batch=batch)
+    video = folder / 'media/video.mkv'
+    with frame_review.staged_video(ctx, folder, batch) as reused:
+        assert reused == video
+        with pytest.raises(RuntimeError, match='正在核对'):
+            frame_review.discard(ctx, batch, identity)
+    staged = stage_frames(ctx, [identity], interval=.5, frame_batch=batch)
+    assert staged['status'] == 'completed'
+    assert len(step_media.candidates(ctx, staged['id'], identity)[1]['frames']) == 4
     with pytest.raises(ValueError, match='逐帧'):
         frame_review.assess(ctx, batch, identity, 'coarse', {})
     with pytest.raises(frame_selection_service.FrameSelectionError, match='两轮'):
@@ -226,14 +439,57 @@ def test_full_resolution_review_requires_both_passes_and_exact_video(kitchen):
                     for index, row in enumerate(frames)}
         with pytest.raises(ValueError, match='不一致'):
             frame_review.assess(ctx, batch, identity, phase, {**opinions, 0: {**opinions[0], 'pts': -1}})
+        if phase == 'fine':
+            with pytest.raises(ValueError, match='展示区域'):
+                frame_review.assess(ctx, batch, identity, phase, {**opinions, 0: {**opinions[0], 'display_crop': [0, 1, 1, 0]}})
+            for decision in opinions.values():
+                decision['display_crop'] = [.25, .25, .75, 1]
         frame_review.assess(ctx, batch, identity, phase, opinions)
+    fingerprint, inputs = frame_selection_service._fingerprint(folder)
+    _, _, selection, key = frame_selection_service._locations(ctx.root, folder)
+    stage = frame_review._stage(key, batch, ctx.store.project_root)
+    checked = frame_review._load(stage, fingerprint)
+    different = deepcopy(checked)
+    different['coarse'][0]['pts'] += 1
+    atomic_write_json(stage / 'index.json', different)
+    with pytest.raises(ValueError, match='清单已更改'):
+        frame_review.previews(ctx, batch, identity, 'coarse')
+    atomic_write_json(stage / 'index.json', checked)
+    for field, value in [('pts', -1), ('pixels', 'x'), ('context', {}), ('sharpness', -1), ('time_base', '1')]:
+        rows = deepcopy(checked['coarse'])
+        rows[-1][field] = value
+        with pytest.raises(ValueError, match='不一致'):
+            frame_review._verified_frame(video, inputs, rows, rows[0]['frame_index'])
+    old = deepcopy(checked)
+    old.pop('manifest_sha256')
+    replay = tmp_path / 'legacy'
+    reporter = frame_selection_service._Progress(None, frame_selection_service.normalize_frame_options(options))
+    assert frame_review.select(video, replay, inputs, old, reporter) == 0
     view = frame_selection_service.generate_frame_candidate(folder, out_dir=ctx.root, options=options)
     assert view['status'] == 'ok' and view['timestamp'] in {row['context']['timestamp'] for row in frames}
+    assert view['pts'] == read_json(replay / 'result.json')['selected']['pts']
+    display = automatic_cover(folder, ctx.root)
+    assert display['dimensions'] == [40, 48] and view['dimensions'] == [80, 64]
+    path = Path(display['image_path'])
+    assert path == selection / view['display_image_path']
     with Image.open(view['image_path']) as image:
         assert image.size == (80, 64)
-    video = folder / 'media/video.mkv'
+        with Image.open(path) as cropped:
+            assert cropped.convert('RGB').tobytes() == image.crop((20, 16, 60, 64)).convert('RGB').tobytes()
+    ctx.store.index_recipes()
+    assert ctx.store.recipe_details([identity])[0]['cover_image_sha256'] == path.stem
+    before = path.read_bytes()
+    Image.new('RGB', (40, 48), (1, 2, 3)).save(path, lossless=True)
+    assert not automatic_cover(folder, ctx.root)
+    assert not frame_selection_service.load_frame_candidate(ctx.root, folder)
+    ctx.store.index_recipes()
+    assert ctx.store.recipe_details([identity])[0].get('cover_image_sha256') != path.stem
+    path.write_bytes(before)
+    ctx.store.index_recipes()
+    assert ctx.store.recipe_details([identity])[0]['cover_image_sha256'] == path.stem
     video.write_bytes(video.read_bytes() + b'tamper')
     with pytest.raises(frame_selection_service.FrameSelectionError, match='原视频'):
         frame_selection_service.generate_frame_candidate(folder, out_dir=ctx.root, options=options)
     frame_review.discard(ctx, batch, identity)
-    assert video.exists()
+    assert video.exists() and path.exists() and not stage.exists()
+    assert Path(automatic_cover(folder, ctx.root)['image_path']) == path

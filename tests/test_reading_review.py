@@ -68,6 +68,18 @@ def test_reject_unsupported_parameters_and_bad_source_rows():
         reading_review._validate(data, [{'text': '中火炒熟'}])
 
 
+def test_separate_temperature_and_duration_in_evidence():
+    data = suggestion()
+    data['steps'] = [['烤制', '上火180、下火160，烤12分钟。', [0, 1]]]
+    lines = [{'text': '上火180 下火160'}, {'text': '12 分钟'}]
+    assert reading_review._validate(data, lines)['steps'] == data['steps']
+    data['steps'][0][1] = '烤16012分钟'
+    with pytest.raises(ValueError, match='参数'):
+        reading_review._validate(data, lines)
+    data['steps'] = [['分剂', '每份约24至25克。', [0]]]
+    assert reading_review._validate(data, [{'text': '24 25克左右'}])['steps'] == data['steps']
+
+
 def test_frame_subtitles_refine_suggestion_only(monkeypatch, tmp_path):
     folder = write_recipe(tmp_path)
     recipe = json.loads((folder / 'recipe.json').read_text())

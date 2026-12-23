@@ -1,10 +1,24 @@
 from __future__ import annotations
 
-import os
 import json
+import os
 import stat
 from collections import defaultdict
 from pathlib import Path
+from shutil import disk_usage
+
+
+def media_space_warning(directory: Path, project_root: Path | None = None) -> str | None:
+    """Check the actual staging volume between items, including custom output paths."""
+    from .automation import read_state
+
+    minimum = read_state(project_root)['policy']['minimum_free_gib']
+    if minimum:
+        free = disk_usage(directory if directory.is_dir() else directory.parent).free
+        if free < minimum * 2**30:
+            return (f'任务目录 {directory} 所在磁盘仅剩 {free / 2**30:.2f} GiB，'
+                    f'低于设置的 {minimum} GiB。已保留进度，请释放空间后继续任务。')
+    return None
 
 
 def storage_usage(data: Path, library: Path) -> dict:
@@ -34,6 +48,11 @@ def storage_usage(data: Path, library: Path) -> dict:
                 return {'covers': '长期封面', 'candidates': '待审核封面'}.get(parts[1] if len(parts) > 1 else '', '选帧状态和记录')
             return '菜谱与来源记录'
         parts = path.relative_to(data).parts
+        if parts[:2] == ('exports', 'backups'):
+            return '数据备份包'
+        if parts[:1] == ('tmp',) and len(parts) > 1:
+            return {'frame-review': '分轮选帧临时文件', 'step-media': '原片与补图临时文件',
+                    'source-recovery': '补采临时文件'}.get(parts[1], '临时文件')
         if parts[:1] == ('state',):
             if parts[1:2] == ('database-backups',):
                 return '数据库备份'

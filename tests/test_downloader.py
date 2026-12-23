@@ -201,6 +201,7 @@ def test_cover_video_prefers_up_to_1080p_without_replacing_step_video(monkeypatc
     assert result.read_bytes() == b"cover-video"
     assert step_video.read_bytes() == b"step-video"
     assert captured["format"].startswith("bestvideo[height<=1080]/best[height<=1080]")
+    assert captured["format_sort"] == ["res", "fps", "vcodec:h264"]
 
 
 def test_creator_crawl_recursively_expands_collections_and_deduplicates(monkeypatch) -> None:

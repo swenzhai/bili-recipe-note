@@ -213,6 +213,13 @@ def _process_batch_url(
             _emit(log, f"Raw material ready: {folder}")
             return BatchJobItemResult(url=url, status="raw_ready", output_folder=folder)
 
+        if options.skip_existing:
+            from .review_policy import reviewed_source_outcome
+            outcome = reviewed_source_outcome(Path(folder))
+            if outcome in {"non_recipe", "technique"}:
+                notify("recipe", "skipped", folder)
+                return BatchJobItemResult(url=url, status=outcome, output_folder=folder)
+
         complete = find_history_by_url(options.out, url) if options.skip_existing else None
         if (
             complete

@@ -72,10 +72,15 @@ def read_review_inputs(output_folder: str | Path) -> dict[str, Any]:
 
 
 def _review_recipe_input(folder: Path) -> dict:
-    if not (folder / "recipe.json").exists():
-        plan = read_json_cached(folder / "dish-plan.json")
-        if isinstance(plan, dict) and plan.get("status") == "needs_review" and (folder / "transcript.json").is_file():
-            return {}
+    if not (folder / "recipe.json").exists() and (folder / "transcript.json").is_file():
+        if (folder / "dish-plan.json").exists():
+            plan = read_json_cached(folder / "dish-plan.json")
+            if isinstance(plan, dict) and plan.get("status") == "needs_review":
+                return {}
+        elif (folder / "source.json").is_file() and not (folder / "dishes").exists():
+            source = read_json_cached(folder / "source.json")
+            if isinstance(source, dict) and str(source.get("source_url") or "").strip():
+                return {}
     return read_json_cached(folder / "recipe.json")
 
 
@@ -355,20 +360,26 @@ def list_review_history(output_folder: str | Path) -> list[dict]:
 
 
 def _manual_record(folder: Path) -> dict:
-    if not (folder / "recipe.json").is_file():
-        raise ValueError("菜谱不存在")
     if (folder / AI_REVIEW_FILE_NAME).is_symlink():
         raise ValueError("审核记录不能是符号链接")
+    if not (folder / "recipe.json").is_file():
+        if not (folder / AI_REVIEW_FILE_NAME).is_file() or any(
+                (folder / name).is_symlink() for name in ('recipe.json', 'source.json', 'transcript.json', 'dish-plan.json')):
+            raise ValueError("菜谱不存在")
+        read_review_inputs(folder)
     return load_review_record(folder) or {"schema_version": 2}
 
 
-def set_ai_review_visibility(output_folder: str | Path, visibility: str | None) -> dict:
+def set_ai_review_visibility(output_folder: str | Path, visibility: str | None, *,
+                             expected_review_sha256: str | None = None) -> dict:
     if visibility not in (None, "visible", "hidden"):
         raise ValueError("展示状态必须是 visible、hidden 或 None")
     folder = Path(output_folder)
     path = folder / AI_REVIEW_FILE_NAME
     with file_lock(path):
         record = _manual_record(folder)
+        if expected_review_sha256 is not None and file_sha256(path) != expected_review_sha256:
+            raise ValueError('展示决定已更新，请刷新任务后重试')
         archive_review(folder, load_review_record(folder), event="manual_visibility")
         record.update(visibility_override=visibility, override_at=_now())
         atomic_write_json(path, record, backup=False)

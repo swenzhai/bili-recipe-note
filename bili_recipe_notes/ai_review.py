@@ -5,10 +5,12 @@ from __future__ import annotations
 import json
 import math
 import re
+from copy import deepcopy
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
+from .file_cache import file_sha256
 from .llm import complete_markdown_prompt, get_last_llm_error
 from .review_policy import (
     AI_REVIEW_FILE_NAME, AI_REVIEW_RULES_VERSION, AI_REVIEW_PROMPT_VERSION, archive_review,
@@ -170,17 +172,33 @@ def validate_ai_review(value: Any, recipe: dict, transcript: list[dict]) -> dict
     return value
 
 
+def _review_digest(folder: Path) -> str | None:
+    target = folder / AI_REVIEW_FILE_NAME
+    if target.is_symlink():
+        raise ValueError("审核拒绝符号链接文件")
+    return file_sha256(target) if target.exists() else None
+
+
+def prepare_review(folder: Path, decision: dict, *, keep_reading_gap: bool = False) -> dict:
+    """Bind an individually checked decision to the exact source and previous review."""
+    inputs = read_review_inputs(folder)
+    validate_ai_review(deepcopy(decision), inputs['recipe'], inputs['transcript'])
+    return {'input_fingerprint': fingerprint_review_inputs(inputs), 'review_sha256': _review_digest(folder),
+            'decision': deepcopy(decision), 'keep_reading_gap': keep_reading_gap}
+
+
 def review_recipe(
     output_folder: str | Path,
     *,
     provider: str = "codex",
     only_pending: bool = True,
+    prepared: dict | None = None,
     **llm_options: Any,
 ) -> dict:
     """Review one generated recipe; never write any input or existing report."""
 
     folder = Path(output_folder).resolve()
-    for name in ("recipe.json", "transcript.json", "source.json", "note.md", AI_REVIEW_FILE_NAME):
+    for name in ("recipe.json", "transcript.json", "source.json", "dish-plan.json", "note.md", AI_REVIEW_FILE_NAME):
         if (folder / name).is_symlink():
             raise ValueError(f"审核拒绝符号链接文件：{name}")
     previous = load_ai_review(folder)
@@ -190,14 +208,20 @@ def review_recipe(
     fingerprint = fingerprint_review_inputs(inputs)
     source_hash = review_recipe_hash(folder) if (folder / "recipe.json").exists() else None
     recipe, transcript, source = inputs["recipe"], inputs["transcript"], inputs["source"]
-    response = complete_markdown_prompt(build_ai_review_prompt(recipe, transcript, source), provider=provider, **llm_options)
-    if not response:
-        raise RuntimeError(get_last_llm_error() or "AI 未返回审核结果")
-    cleaned = response.strip()
-    fenced = re.fullmatch(r"```(?:json)?\s*\n(.*?)\n```", cleaned, flags=re.S | re.I)
-    if fenced:
-        cleaned = fenced.group(1)
-    payload = validate_ai_review(json.loads(cleaned), recipe, transcript)
+    if prepared is not None:
+        if (not isinstance(prepared, dict)
+                or set(prepared) != {'input_fingerprint', 'review_sha256', 'decision', 'keep_reading_gap'}
+                or type(prepared['keep_reading_gap']) is not bool or prepared['input_fingerprint'] != fingerprint):
+            raise ValueError('核对结果与当前来源或审核规则不一致')
+        decision = deepcopy(prepared['decision'])
+    else:
+        response = complete_markdown_prompt(build_ai_review_prompt(recipe, transcript, source), provider=provider, **llm_options)
+        if not response:
+            raise RuntimeError(get_last_llm_error() or "AI 未返回审核结果")
+        cleaned = response.strip()
+        fenced = re.fullmatch(r"```(?:json)?\s*\n(.*?)\n```", cleaned, flags=re.S | re.I)
+        decision = json.loads(fenced.group(1) if fenced else cleaned)
+    payload = validate_ai_review(decision, recipe, transcript)
     payload.update(schema_version=2, source_recipe_sha256=source_hash, reviewed_at=_now(), provider=provider,
                    input_fingerprint=fingerprint, rules_version=AI_REVIEW_RULES_VERSION,
                    prompt_version=AI_REVIEW_PROMPT_VERSION, model_config={"provider": provider, **llm_options})
@@ -208,6 +232,10 @@ def review_recipe(
         # A user may change visibility during a slow model call. Preserve the
         # latest manual decision even when an old source hash became stale.
         current = load_review_record(folder) or {}
+        if prepared and prepared['review_sha256'] != _review_digest(folder):
+            if current.get('input_fingerprint') == fingerprint and all(current.get(k) == payload[k] for k in _FIELDS):
+                return current
+            raise ValueError('审核记录已更新，请按最新记录核对')
         override = current.get("visibility_override") if isinstance(current, dict) else None
         if isinstance(current, dict) and (override is None or (isinstance(override, str) and override in {"visible", "hidden"})):
             for key in ("visibility_override", "override_at"):
@@ -221,6 +249,15 @@ def review_recipe(
             payload["manual_review"] = current["manual_review"]
         if isinstance(current.get('reading_suggestion'), dict) and current.get('input_fingerprint') == fingerprint:
             payload['reading_suggestion'] = current['reading_suggestion']
+        if prepared and prepared['keep_reading_gap']:
+            from .reading_review import load_reading
+
+            gap = load_reading(folder)
+            classification = payload.get('classification_override') or payload['classification']
+            if (not gap or any(gap[key] for key in _SECTIONS) or classification == 'recipe'
+                    or not gap['questions'] or 'reading_suggestion' not in payload):
+                raise ValueError('只允许保留已核对且没有烹饪条目的缺口说明')
+            payload['reading_suggestion'] = {**payload['reading_suggestion'], 'classification': classification}
         archive_review(folder, current or None, event="ai_rereview")
         atomic_write_json(target, payload, backup=False)
     return payload

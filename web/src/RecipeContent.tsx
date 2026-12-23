@@ -27,7 +27,7 @@ export function RecipeContent({ recipe, renderImage }: { recipe: Recipe; renderI
   return <>
     {recipe.reading_suggestion && <section className="dishTips">
       <strong>AI 整理建议 · 待核对</strong>
-      {recipe.uncertain_points?.length ? <details open={!recipe.steps?.length}><summary>需对照原视频确认的内容（{recipe.uncertain_points.length}）</summary>
+      {recipe.uncertain_points?.length ? <details open={!recipe.steps?.length}><summary>需对照{recipe.source_url?.startsWith("pdf:") ? "原书" : "原视频"}确认的内容（{recipe.uncertain_points.length}）</summary>
         <ul>{recipe.uncertain_points.map((point, index) => <li key={index}>{point}</li>)}</ul></details> : null}
     </section>}
     <section className="dishIntroduction" aria-labelledby="dish-introduction-heading">

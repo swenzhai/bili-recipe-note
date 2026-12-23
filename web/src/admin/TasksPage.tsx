@@ -19,6 +19,37 @@ type Task = TaskSummary & {
 };
 type ConsolidationResult = { groups: number; removed_tasks: number; recovered_items: number; removed_files: number; skipped_groups: number };
 
+type SourceReview = {
+  index: number; revision: string; hidden: boolean; override?: string | null;
+  classification: string; reason?: string; evidence: {text: string; start?: number}[];
+};
+
+function SourceDecision({ task, review }: {task: string; review: SourceReview}) {
+  const [saved, setSaved] = useState<SourceReview>();
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
+  const current = saved || review;
+  const change = async (visibility: string | null) => {
+    setBusy(true); setError('');
+    try {
+      setSaved(await post<SourceReview>(`/tasks/review/${encodeURIComponent(task)}/sources/${review.index}`, {
+        visibility, revision: current.revision,
+      }));
+    } catch (err) { setError(err instanceof Error ? err.message : '无法修改展示决定'); }
+    finally { setBusy(false); }
+  };
+  const label: Record<string, string> = {recipe: '菜谱', technique: '烹饪技巧', non_recipe: '非菜谱', uncertain: '待核实'};
+  return <details>
+    <summary>{label[current.classification]} · {current.hidden ? '已排除' : '保留来源'} · 查看审核依据</summary>
+    <p>{current.reason || '来源或审核规则已变化，需重新审核。'}</p>
+    {current.evidence.map((row, i) => <p key={i}>{row.start != null && `${row.start.toFixed(1)} 秒 `}“{row.text}”</p>)}
+    {current.hidden && <button className="adm-btn secondary" disabled={busy} onClick={() => change('visible')}>恢复此来源</button>}
+    {current.override && <button className="adm-btn secondary" disabled={busy} onClick={() => change(null)}>清除人工展示决定</button>}
+    <p className="adm-muted">恢复后可重新处理此来源，已有菜谱的上下架状态保持不变。</p>
+    {error && <p role="alert">{error}</p>}
+  </details>;
+}
+
 function duration(value: number | null | undefined) {
   if (value == null) return '待估算';
   if (value < 60) return '不到 1 分钟';
@@ -299,7 +330,7 @@ export default function TasksPage({ navigate, search = window.location.search }:
         {detail.can_retry && executionLabels?.retryHint && <p className="adm-muted">{executionLabels.retryHint}</p>}
         {(detail.can_resume || detail.can_retry || detail.can_retry_not_found) && !['creators', 'settings'].includes(detail.kind) && <label className="adm-task-check"><input type="checkbox" checked={useCurrent} onChange={event => setUseCurrent(event.target.checked)} />续跑使用当前设置（默认沿用原任务）</label>}
         {detail.result?.url && <a className="adm-btn primary" href={detail.result.url} download>下载{detail.result.name || '结果'}</a>}
-        <details open={Boolean(detail.failed)}><summary>{detail.kind === 'generation' ? '视频最终结果' : '逐条结果与错误'}（{detail.items?.length || 0}）</summary>{aiKinds.has(detail.kind) && <label className="adm-field">条目状态<select value={itemFilter} onChange={event => setItemFilter(event.target.value)}><option value="all">全部条目</option><option value="pending">待执行</option><option value="failed">失败</option>{detail.kind === 'frames' && <><option value="not_found">无匹配</option><option value="needs_review">候选待确认</option></>}</select></label>}<div className="adm-task-results">{(aiKinds.has(detail.kind) ? visibleItems : detail.items)?.map((item, index) => <div key={index} className="adm-task-result"><strong>{String(item.folder || item.url || item.id || `条目 ${index + 1}`)}</strong><span className="adm-badge">{statuses[String(item.status)] || String(item.status)}</span>{Boolean(item.error) && <p className="adm-error">{String(item.error)}</p>}{detail.kind === 'generation' && <GenerationDishes item={item} />}{Array.isArray(item.warnings) && item.warnings.length > 0 && <p className="adm-notice">{item.warnings.join('；')}</p>}{item.complete === false && <p className="adm-notice">该 UP 主链接可能未抓取完整，请检查日志后重新更新。</p>}</div>)}</div></details>
+        <details open={Boolean(detail.failed)}><summary>{detail.kind === 'generation' ? '视频最终结果' : '逐条结果与错误'}（{detail.items?.length || 0}）</summary>{aiKinds.has(detail.kind) && <label className="adm-field">条目状态<select value={itemFilter} onChange={event => setItemFilter(event.target.value)}><option value="all">全部条目</option><option value="pending">待执行</option><option value="failed">失败</option>{detail.kind === 'frames' && <><option value="not_found">无匹配</option><option value="needs_review">候选待确认</option></>}</select></label>}<div className="adm-task-results">{(aiKinds.has(detail.kind) ? visibleItems : detail.items)?.map((item, index) => <div key={index} className="adm-task-result"><strong>{String(item.folder || item.url || item.id || `条目 ${index + 1}`)}</strong><span className="adm-badge">{statuses[String(item.status)] || String(item.status)}</span>{Boolean(item.error) && <p className="adm-error">{String(item.error)}</p>}{detail.kind === 'generation' && <GenerationDishes item={item} />}{detail.kind === 'review' && Boolean(item.source_review) && <SourceDecision key={detail.id + String(item.folder) + String((item.source_review as SourceReview).revision)} task={detail.id} review={item.source_review as SourceReview} />}{Array.isArray(item.warnings) && item.warnings.length > 0 && <p className="adm-notice">{item.warnings.join('；')}</p>}{item.complete === false && <p className="adm-notice">该 UP 主链接可能未抓取完整，请检查日志后重新更新。</p>}</div>)}</div></details>
         {(detail.log?.trim() || detail.status !== 'completed') && <details><summary>运行日志</summary><pre className="adm-task-log">{detail.log || '暂无日志。任务执行后会在这里显示。'}</pre></details>}
         <details><summary>本次参数</summary><pre className="adm-task-log">{JSON.stringify(detail.options || {}, null, 2)}</pre></details>
       </> : !error && <p role="status">正在读取任务详情…</p>}</section>}

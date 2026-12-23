@@ -72,6 +72,31 @@ def test_all_items_are_queued_and_execution_limit_resets_on_resume(monkeypatch, 
     assert original_bytes(tmp_path) == before
 
 
+def test_low_space_pauses_before_next_download_and_keeps_completed_frames(monkeypatch, tmp_path):
+    from bili_recipe_notes import automation, storage_usage
+
+    for name in 'ab':
+        recipe(tmp_path, name)
+    state = prepare(monkeypatch, tmp_path, limit=None)
+    calls = []
+
+    def usage(path):
+        assert path == tmp_path / '.frame-selection'
+        return SimpleNamespace(free=(6 if not calls else 4) * 2**30)
+
+    monkeypatch.setattr(storage_usage, 'disk_usage', usage)
+    monkeypatch.setattr(runner, 'generate_frame_candidate',
+                        lambda folder, **kwargs: calls.append(folder.name) or {'status': 'ok'})
+    paused = run(tmp_path, state)
+    assert paused['status'] == 'paused' and paused['pause_reason'] == 'low_disk_space'
+    assert '5 GiB' in paused['error'] and paused['run_processed'] == 1
+    assert paused['completed'] == paused['pending'] == 1 and not paused['failed']
+    assert calls == ['a'] and not paused['items'][1].get('attempts')
+    automation.configure(tmp_path, automation.Automation(minimum_free_gib=0))
+    final = run(tmp_path, runner.resume_frame_selection_batch(tmp_path, state['batch_id']))
+    assert final['status'] == 'completed' and calls == ['a', 'b']
+
+
 def test_execution_limit_counts_failures_not_found_and_skips_once(monkeypatch, tmp_path):
     for name in "abcd":
         recipe(tmp_path, name)

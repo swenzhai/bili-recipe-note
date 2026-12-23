@@ -9,7 +9,7 @@ from pathlib import Path
 from typing import Any, Iterable
 from urllib.parse import parse_qs, urlparse
 
-from . import catalog, index_checkpoint, index_queue, link_only
+from . import catalog, index_checkpoint, index_queue, link_only, sync_identity
 from .video_sources import platform_identity
 from .cover_policy import has_manually_approved_cover
 from .file_cache import file_fingerprint, file_sha256, read_json_cached
@@ -107,11 +107,15 @@ class RecipeIndex:
         return identity
 
     def _video_identity(self, recipe: dict[str, Any], job: dict[str, Any]) -> str | None:
+        # Keep the persisted namespace for transfers and duplicate archives.
+        # sync_identity separates distinct pages and case-sensitive BV codes.
         bvid = str(job.get("bvid") or "").strip().lower()
         cid = str(job.get("cid") or "").strip()
         part_id = str(job.get("part_id") or "").strip()
         part_label = str(job.get("part_label") or "").strip().lower()
         source_url = str(recipe.get("source_url") or job.get("source_url") or "").strip()
+        # Parse inside the per-folder error boundary even when the video ID is known.
+        parsed = urlparse(source_url)
         identity = platform_identity(job, source_url)
         if identity:
             return identity
@@ -121,10 +125,9 @@ class RecipeIndex:
             label = part_label if part_label in {"p", "cid"} else "p"
             return f"bilibili:{bvid}:{label}:{part_id}"
         if bvid:
-            page = (parse_qs(urlparse(source_url).query).get("p") or [None])[0]
+            page = (parse_qs(parsed.query).get("p") or [None])[0]
             return f"bilibili:{bvid}:p:{page}" if page else f"bilibili:{bvid}"
         if source_url:
-            parsed = urlparse(source_url)
             return f"url:{parsed._replace(fragment='').geturl().rstrip('/')}"
         return None
 
@@ -353,9 +356,9 @@ class RecipeIndex:
                 candidates.setdefault(candidate.recipe_id, []).append(candidate)
             except (OSError, UnicodeError, ValueError, TypeError) as exc:
                 failed_folders.add(folder)
-                if folder in self._recipe_candidates:
-                    protected_ids.add(self._recipe_candidates[folder].recipe_id)
                 errors.append({"folder": str(folder), "error": f"{type(exc).__name__}: {exc}"})
+        with self._connect() as connection:
+            candidates, new_owners = sync_identity.separate_sources(connection, candidates)
         if partial:
             with self._connect() as connection:
                 scope_names = {folder.relative_to(self.out_dir).as_posix() for folder in folders}
@@ -405,11 +408,16 @@ class RecipeIndex:
         with self._write_connection() as connection:
             if not root_identity or index_checkpoint.root_identity(self.out_dir) != root_identity:
                 raise OSError('索引过程中菜谱目录发生变化，保留现有菜单')
+            connection.executemany('INSERT INTO meta(key,value) VALUES(?,?)', new_owners.items())
             # A dish hidden at its first scan has a card but no public payload.
             # It must stay available for admin recovery after a cold read error.
             for folder in failed_folders:
+                # Only the committed index knows the resolved ID of a legacy copy.
+                # The in-memory candidate still carries its original, possibly shared ID.
                 protected_ids.update(row[0] for row in connection.execute(
-                    'SELECT id FROM admin_recipe_cards WHERE output_folder=?', (str(folder),)))
+                    'SELECT id FROM admin_recipe_cards WHERE output_folder=? UNION ALL '
+                    'SELECT recipe_id FROM index_folders WHERE folder=?',
+                    (str(folder), folder.relative_to(self.out_dir).as_posix())))
             scope = index_queue.set_scope(connection, self.out_dir, folders, candidates, failed_folders, partial)
             existing = {str(row["id"]): row for row in connection.execute(
                 "SELECT id,output_folder,content_hash,published,recommended,deleted_at,revision FROM recipes" + scope)}
@@ -652,6 +660,7 @@ class RecipeIndex:
         """
         with self._connect() as connection:
             records = connection.execute("SELECT * FROM recipes").fetchall()
+            owners = sync_identity.owners(connection)
             classifications = {
                 str(row["source_key"]): str(row["classification"])
                 for row in connection.execute("SELECT source_key,classification FROM video_sources")
@@ -661,7 +670,8 @@ class RecipeIndex:
             for row in records
         }
         latest: dict[str, _RecipeCandidate] = {}
-        for candidate in dict(self._recipe_candidates).values():
+        for item in dict(self._recipe_candidates).values():
+            candidate = sync_identity.resolve_candidate(owners, item)
             if candidate.recipe_id not in latest or candidate.modified_ns > latest[candidate.recipe_id].modified_ns:
                 latest[candidate.recipe_id] = candidate
         for recipe_id, candidate in latest.items():

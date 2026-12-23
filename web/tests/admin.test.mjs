@@ -24,6 +24,15 @@ async function compiledModule(name) {
 
 const { RecipeContents, scaledAmount } = await import(await compiledModule("RecipePage.tsx"));
 
+test('book readings distinguish page excerpts from video subtitles', () => {
+  const recipe = { title: '面包', reading_suggestion: true, source_url: 'pdf:///book.pdf#page=1',
+    steps: [{ title: '预热', action: '预热烤箱', evidence: 'PDF 第 2 页' }] };
+  const html = renderToStaticMarkup(React.createElement(RecipeContents, { recipe }));
+  assert.match(html, /核对书页/);
+  assert.match(html, /PDF 第 2 页/);
+  assert.doesNotMatch(html, /核对字幕/);
+});
+
 test('reading suggestions link the action to its source and distinguish incomplete footage', () => {
   const recipe = { title: '炒蛋', reading_suggestion: true, uncertain_points: ['食材不详'] };
   const empty = renderToStaticMarkup(React.createElement(RecipeContents, { recipe }));

@@ -48,6 +48,31 @@ def test_video_links_are_deduplicated_and_multi_part_identity_is_retained():
     ]) == ["https://www.bilibili.com/video/BV13p411d7oQ", "https://www.bilibili.com/video/BV13p411d7oQ?p=2", "https://b23.tv/AbCd1"]
 
 
+def test_source_review_detail_and_manual_recovery(setup):
+    from bili_recipe_notes import ai_review, review_policy
+    from test_ai_review import write_recipe, answer
+
+    raw = write_recipe(setup.root, 'source')
+    (raw / 'recipe.json').unlink()
+    atomic_write_json(raw / 'source.json', {'source_url': 'https://www.bilibili.com/video/BV13p411d7oQ'})
+    data = answer('non_recipe', 'hidden')
+    data['evidence'] = [{'text': '今天我们来这家饭店品尝招牌菜，只吃饭不介绍做法。'}]
+    task = tasks.reviews.start_ai_review_batch(setup.root, create_only=True,
+                prepared_reviews={raw: ai_review.prepare_review(raw, data)})
+    task.update(run_token='test', status='queued')
+    tasks.reviews._write(setup.root, task)
+    tasks.reviews.run_ai_review_batch(setup.root, task['batch_id'], 'test')
+    path = '/api/admin/v1/tasks/review/' + task['batch_id']
+    state = setup.client.get(path).json()['items'][0]['source_review']
+    assert state['hidden'] and state['evidence'] == data['evidence']
+    body = {'visibility': 'visible', 'revision': state['revision']}
+    assert setup.client.post(path + '/sources/-1', json=body).status_code == 400
+    result = setup.client.post(path + '/sources/0', json=body)
+    assert not result.json()['hidden'] and review_policy.reviewed_source_outcome(raw) == 'uncertain'
+    assert setup.client.post(path + '/sources/0', json=body).status_code == 400
+    assert review_policy.list_review_history(raw)[0]['event'] == 'manual_visibility'
+
+
 def test_reading_queue_selects_only_visible_drafts_and_preserves_source(setup):
     for folder in (setup.first, setup.second):
         recipe_path = folder / 'recipe.json'

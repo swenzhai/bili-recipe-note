@@ -28,6 +28,7 @@ export default function AutomationSettings() {
   }}>
     <h2>完整更新与资源调度</h2>
     <p>按服务器当地时间逐个刷新已登记 UP 主的清单，只处理新增视频。手动完整更新也使用这里的选帧和介绍设置。</p>
+    <p>补采、补图和选帧批次也会在每条开始前检查最低剩余空间。空间不足时暂停，清理后可在任务中心继续。设为 0 可关闭检查。</p>
     <div className="adm-check-list">
       <label className="adm-check"><input type="checkbox" checked={policy.enabled} onChange={event => change({ enabled: event.target.checked })}/>每天自动更新</label>
       <label className="adm-check"><input type="checkbox" checked={policy.generate_missing} onChange={event => change({ generate_missing: event.target.checked })}/>无合适封面时调用生图服务</label>
