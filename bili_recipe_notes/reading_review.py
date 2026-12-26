@@ -90,6 +90,9 @@ def reading_dependencies(folder: Path, state: dict) -> list[Path]:
             paths.extend(reading_files(_sibling(folder, reading['sibling'])))
     frames = reading.get('source_captions')
     for frame in frames if isinstance(frames, list) else ():
+        if isinstance(frame, dict) and 'original_step' in frame:
+            # The index already tracks every screenshot on the original recipe.
+            continue
         with suppress(ValueError, OSError, KeyError, TypeError):
             paths.append(image_path(folder, frame['sha256']))
     return paths
@@ -163,10 +166,28 @@ def _frame_digest(folder: Path, index: int) -> str:
     steps = read_json_cached(folder / 'recipe.json')['steps']
     if type(index) is not int or not 0 <= index < len(steps):
         raise ValueError('步骤截图不存在')
-    path = (folder / steps[index]['screenshot_path']).resolve()
+    name = steps[index].get('screenshot_path')
+    if not isinstance(name, str) or not name:
+        raise ValueError('步骤截图不存在')
+    path = (folder / name).resolve()
     if not path.is_relative_to(folder.resolve()) or not path.is_file():
         raise ValueError('步骤截图路径无效')
     return file_sha256(path)
+
+
+def original_caption(folder: Path, index: int, *, sha256: str, text: str) -> dict:
+    """Bind a checked caption to an original screenshot, including older untimed imports."""
+    from .frame_selection_service import _in_ranges, _recipe_time_ranges
+
+    recipe = read_json_cached(folder / 'recipe.json')
+    if _frame_digest(folder, index) != sha256 or str(recipe.get('source_url', '')).startswith('pdf:'):
+        raise ValueError('原步骤截图证据已失效')
+    when = recipe['steps'][index].get('screenshot_time')
+    ranges = _recipe_time_ranges(recipe)
+    if (when is None and ranges) or (when is not None and (
+            type(when) not in (int, float) or not math.isfinite(when) or when < 0 or not _in_ranges(when, ranges))):
+        raise ValueError('原步骤截图不在本菜时间范围内')
+    return {'original_step': index, 'sha256': sha256, 'time': when, 'text': _text(text, 250)}
 
 
 def _with_captions(folder: Path, lines: list[dict], captions: list[dict]) -> list[dict]:
@@ -174,7 +195,7 @@ def _with_captions(folder: Path, lines: list[dict], captions: list[dict]) -> lis
     for caption in captions:
         row = caption['line']
         if (type(row) is not int or not 0 <= row < len(lines)
-                or row in corrected or 'image' in lines[row]
+                or row in corrected or 'image' in lines[row] or 'original_step' in lines[row]
                 or caption['sha256'] != _frame_digest(folder, caption['step'])):
             raise ValueError('画面证据已失效')
         lines[row] = {**lines[row], 'text': _text(caption['text'], 120), 'frame': caption['step']}
@@ -208,7 +229,17 @@ def _source_lines(folder, inputs, frames):
             lines.append({'page': frame['page'], 'text': _text(frame['text'], 500), 'image': frame['sha256']})
         return lines
     ranges = _recipe_time_ranges(inputs['recipe']) if frames else None
+    originals = set()
     for frame in frames:
+        if 'original_step' in frame:
+            index = frame['original_step']
+            checked = original_caption(folder, index, sha256=frame.get('sha256'), text=frame.get('text'))
+            if frame != checked or isinstance(frame.get('time'), bool) or index in originals:
+                raise ValueError('原步骤截图的时间、内容或编号无效')
+            originals.add(index)
+            lines.append({'original_step': index, 'sha256': checked['sha256'], 'text': checked['text'],
+                          'start': checked['time'], 'end': checked['time']})
+            continue
         when = frame['time']
         if (type(when) not in (int, float) or not math.isfinite(when) or when < 0
                 or type(frame['pts']) is not int or not _in_ranges(when, ranges)
@@ -252,7 +283,7 @@ def reading_document(folder: Path, recipe: dict, state: dict) -> dict | None:
     def excerpt(line):
         if 'page' in line:
             return f"PDF 第 {line['page']} 页：{line['text']}"
-        return ('画面字幕：' if 'frame' in line or 'image' in line else '') + line['text']
+        return ('画面字幕：' if 'frame' in line or 'image' in line or 'original_step' in line else '') + line['text']
 
     def evidence(refs):
         return ' / '.join(excerpt(lines[index]) for index in refs)
@@ -266,8 +297,12 @@ def reading_document(folder: Path, recipe: dict, state: dict) -> dict | None:
     used = set()
     for title, action, refs in reading['steps']:
         refs = sorted(refs, key=lambda index: _time(lines[index], 'start') or 0)
-        start = _time(lines[refs[0]], 'start')
-        end = _time(lines[refs[-1]], 'end')
+        # Additional evidence should not shift existing step times or change their illustrations.
+        timed = [index for index in refs if 'original_step' not in lines[index]]
+        if not timed:
+            timed = [index for index in refs if _time(lines[index], 'start') is not None] or refs
+        start = _time(lines[timed[0]], 'start')
+        end = _time(lines[timed[-1]], 'end')
         step = {'title': title, 'action': action, 'start_time': start, 'end_time': end, 'evidence': evidence(refs)}
         if any('page' in lines[index] for index in refs):
             result['steps'].append(step)

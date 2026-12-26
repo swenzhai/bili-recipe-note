@@ -457,7 +457,9 @@ def _wait(root, batch_id, predicate, timeout=10):
     raise AssertionError(f"worker timeout; last state: {state}")
 
 
-def test_real_subprocess_survives_ui_restart_and_rejects_duplicate_start(tmp_path):
+def test_real_subprocess_survives_ui_restart_and_rejects_duplicate_start(tmp_path, monkeypatch):
+    # The worker inherits the model slots resolved from the caller's data root.
+    monkeypatch.chdir(tmp_path)
     root = tmp_path / "outputs"
     root.mkdir()
     write_recipe(root, "a")

@@ -91,6 +91,9 @@ def _reading_sources(folder: Path, recipe: dict, state: dict, recipe_id: str):
         digest = line.get('image') or frames.get(index)
         if 'image' in line:
             path = step_media.image_path(folder, digest)
+        elif 'original_step' in line:
+            digest = line['sha256']
+            path = _image_path(folder, recipe['steps'][line['original_step']].get('screenshot_path'))
         elif 'frame' in line:
             path = _image_path(folder, recipe['steps'][line['frame']].get('screenshot_path'))
         elif not saved.get('sibling') or index not in references:

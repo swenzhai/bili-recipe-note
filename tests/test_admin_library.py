@@ -782,3 +782,35 @@ def test_cover_assessment_binds_display_without_changing_manual_decisions_or_mob
         ai_cover_review.save_cover_review(folder, prepared, provider='codex')
     assert not store.index_recipes()['errors']
     assert not store.list_management_cards()[0].get('cover_verdict')
+
+
+def test_untimed_original_caption_is_separate_and_expires_on_image_change(library):
+    from datetime import datetime
+
+    from bili_recipe_notes import ai_review, reading_review
+    from bili_recipe_notes.file_cache import file_sha256
+    from bili_recipe_notes.review_policy import get_review_state
+    from test_ai_review import answer
+
+    app, client, folder, identity = library
+    ai_review.review_recipe(folder, prepared=ai_review.prepare_review(folder, answer('uncertain')))
+    image = folder / 'images/step.jpg'
+    caption = reading_review.original_caption(folder, 0, sha256=file_sha256(image), text='盐3克')
+    content = {'title': '炒鸡蛋', 'ingredients': [['鸡蛋', '两个', [0]]], 'seasonings': [['盐', '3克', [1]]],
+               'steps': [['下锅', '加盐，中火炒熟。', [0, 1]]], 'questions': []}
+    checks = {'frames': [caption], 'fingerprint': get_review_state(folder)['content_fingerprint']}
+    revision = reading_review.prepare_revision(folder, content, review_sha256=file_sha256(folder / 'recipe.ai-review.json'),
+                                               evidence=checks)
+    reading_review.save_revision(folder, revision, provider='codex')
+    route = ROOT + f'/recipes/{identity}'
+    store = app.state.store
+    assert not store.index_recipes()['errors']
+    [source] = client.get(route).json()['reading_sources']
+    assert source['kind'] == 'frame' and source['start'] is None and source['used_by'] == ['盐', '下锅']
+    assert client.get(source['url']).content == image.read_bytes()
+    assert store.recipe_details([identity])[0]['seasonings'][0]['amount'] == '3克'
+    Image.new('RGB', (100, 80), 'red').save(image)
+    assert client.get(source['url']).status_code == 404
+    assert not store.scheduled_index(datetime.now().astimezone())['errors']
+    assert not store.recipe_details([identity])[0]['seasonings']
+    assert not client.get(route).json()['reading_sources']

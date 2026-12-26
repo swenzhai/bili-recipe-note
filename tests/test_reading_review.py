@@ -163,3 +163,76 @@ def test_frame_subtitles_refine_suggestion_only(monkeypatch, tmp_path):
     (folder / 'step.jpg').write_bytes(b'changed-frame')
     assert reading_review.load_reading(folder) is None
     assert load_ai_review(folder)['status'] == 'completed'
+
+
+def test_original_step_captions_bind_time_and_pixels_without_rewriting_the_transcript(
+        monkeypatch, tmp_path, launch_without_worker):
+    from bili_recipe_notes.file_cache import file_sha256
+
+    folder = _uncertain_reading(monkeypatch, tmp_path)
+    recipe_path = folder / 'recipe.json'
+    recipe = json.loads(recipe_path.read_text())
+    recipe['steps'][0].update(screenshot_path='step.jpg', screenshot_time=4.5)
+    recipe_path.write_text(json.dumps(recipe))
+    image = folder / 'step.jpg'
+    image.write_bytes(b'checked')
+    raw = {path: path.read_bytes() for path in folder.iterdir() if path.is_file()
+           and path.name != 'recipe.ai-review.json'}
+    before = load_ai_review(folder)
+    digest = file_sha256(folder / 'recipe.ai-review.json')
+    caption = reading_review.original_caption(folder, 0, sha256=file_sha256(image), text='盐少许，炒15秒')
+    content = suggestion()
+    content['steps'] = [['炒制', '加少许盐，中火炒15秒。', [0, 3]]]
+
+    def prepare(*frames):
+        evidence = {'frames': list(frames), 'fingerprint': get_review_state(folder)['content_fingerprint']}
+        return reading_review.prepare_revision(folder, content, review_sha256=digest, evidence=evidence)
+
+    for bad in (dict(caption, original_step=True), dict(caption, time=None),
+                dict(caption, sha256='a' * 64), dict(caption, time=3), dict(caption, pts=1)):
+        with pytest.raises(ValueError, match='截图'):
+            prepare(bad)
+    with pytest.raises(ValueError, match='截图'):
+        prepare(caption, caption)
+    revision = prepare(caption)
+    image.write_bytes(b'changed')
+    with pytest.raises(ValueError, match='截图'):
+        reading_review.save_revision(folder, revision, provider='codex')
+    assert load_ai_review(folder) == before
+    image.write_bytes(raw[image])
+    batch = ai_review_runner.start_ai_review_batch(tmp_path, only_pending=False, reading=True,
+                                                 reading_revisions={folder: revision})
+    done = ai_review_runner.run_ai_review_batch(tmp_path, batch['batch_id'], batch['run_token'])
+    assert done['completed'] == 1
+    reading = reading_review.load_reading(folder)
+    assert reading['lines'][:3] == json.loads(raw[folder / 'transcript.json'])
+    assert reading['lines'][3]['start'] == 4.5 and reading['lines'][3]['original_step'] == 0
+    step = reading_review.reading_document(folder, recipe, get_review_state(folder))['steps'][0]
+    assert step['start_time'] == 0 and step['end_time'] is None
+    assert step['evidence'].endswith('画面字幕：盐少许，炒15秒')
+    assert list_review_history(folder)[0]['review'] == before
+    assert all(path.read_bytes() == original for path, original in raw.items())
+    assert get_review_state(folder)['needs_confirmation']
+    recipe['steps'][0]['screenshot_time'] = 3
+    recipe_path.write_text(json.dumps(recipe))
+    assert not reading_review.load_reading(folder)
+    assert get_review_state(folder)['ai_valid']
+
+
+def test_original_caption_never_guesses_times_for_dish_segments(tmp_path):
+    from bili_recipe_notes.file_cache import file_sha256
+
+    folder = write_recipe(tmp_path)
+    recipe_path = folder / 'recipe.json'
+    recipe = json.loads(recipe_path.read_text())
+    recipe.update(dish_id='dish-a', source_time_ranges=[{'start': 3, 'end': 8}])
+    image = folder / 'step.jpg'
+    image.write_bytes(b'image')
+    for when in (None, 2.5, 8, True, '3', -1, 3):
+        recipe['steps'][0].update(screenshot_path=image.name, screenshot_time=when)
+        recipe_path.write_text(json.dumps(recipe))
+        if when == 3:
+            assert reading_review.original_caption(folder, 0, sha256=file_sha256(image), text='用盐')['time'] == 3
+        else:
+            with pytest.raises(ValueError, match='范围'):
+                reading_review.original_caption(folder, 0, sha256=file_sha256(image), text='用盐')
