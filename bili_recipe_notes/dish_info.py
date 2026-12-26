@@ -158,13 +158,16 @@ def _reading_inputs(inputs: dict, reading: dict) -> dict:
     }
 
 
-def checked_info_digest(folder: Path, reading: dict, *, expected: dict | None = None) -> str:
-    """Bind a rechecked, currently valid introduction to a specific proposed reading."""
-    info = load_dish_info(folder)
-    if not info or (expected is not None and info != expected):
-        raise ValueError('已核对的菜品介绍发生变化或已失效')
+def checked_info_digest(folder: Path, reading: dict, *, expected: dict | str) -> str:
+    """Validate the exact selected introduction at preparation and again at commit."""
     inputs = _reading_inputs(read_review_inputs(folder), reading)
-    return _binding(info, inputs, reading)
+    for original in (False, True):
+        info = load_dish_info(folder, original=original)
+        if info:
+            digest = _binding(info, inputs, reading)
+            if expected == info or expected == digest:
+                return digest
+    raise ValueError('已核对的菜品介绍或整理稿已变化')
 
 
 def _binding(record: dict, inputs: dict, reading: dict) -> str:

@@ -392,6 +392,42 @@ def test_only_explicitly_checked_intro_survives_revision(kitchen, monkeypatch, l
     assert reading_review.load_reading(folder) and dish_info.load_dish_info(folder) is None
 
 
+def test_revision_can_select_verified_original_when_current_intro_is_inaccurate(kitchen, monkeypatch):
+    ctx, folder, identity = kitchen
+    mock_answer(monkeypatch, answer('uncertain'))
+    ai_review.review_recipe(folder)
+    review_path = folder / 'recipe.ai-review.json'
+
+    def introduce(summary):
+        prepared = dish_info.prepare_dish_info(folder, summary=summary, method='把鸡蛋下锅炒。')
+        return dish_info.generate_dish_info(folder, prepared=prepared, only_pending=False)
+
+    original = introduce('原稿介绍')
+    content = {'title': '炒鸡蛋', 'steps': [['炒制', '把鸡蛋下锅炒。', [0]]],
+               'ingredients': [['鸡蛋', '', [0]]], 'seasonings': [], 'questions': []}
+    first = reading_review.prepare_revision(folder, content, review_sha256=file_sha256(review_path))
+    reading_review.save_revision(folder, first, provider='codex')
+    active = introduce('旧整理介绍')
+    assert dish_info.load_dish_info(folder) == active
+    paths = [folder / name for name in (dish_info.DISH_INFO_FILE_NAME, dish_info.READING_INFO_FILE_NAME)]
+    before = [path.read_bytes() for path in paths]
+    revised = {**content, 'steps': [['下锅', '鸡蛋下锅炒。', [0]]]}
+    sha = file_sha256(review_path)
+    with pytest.raises(ValueError, match='完整菜品介绍'):
+        reading_review.prepare_revision(folder, revised, review_sha256=sha, checked_info='a' * 64)
+    proposal = reading_review.prepare_revision(folder, revised, review_sha256=sha, checked_info=original)
+    with pytest.raises(ValueError, match='介绍摘要'):
+        reading_review.save_revision(folder, {**proposal, 'checked_info_sha256': original}, provider='codex')
+    reading_review.save_revision(folder, proposal, provider='codex')
+    assert [path.read_bytes() for path in paths] == before
+    assert dish_info.load_dish_info(folder) == dish_info.load_dish_info(folder, original=True) == original
+    ctx.store.index_recipes()
+    assert ctx.store.recipe_details([identity])[0]['dish_info']['summary'] == '原稿介绍'
+    fresh = introduce('最新介绍')
+    assert fresh == dish_info.load_dish_info(folder)
+    assert dish_info.load_dish_info(folder, original=True) == original
+
+
 def test_source_subtitle_revision_queue_is_independent_and_expires(kitchen, monkeypatch, launch_without_worker):
     ctx, folder, identity = kitchen
     mock_answer(monkeypatch, answer('uncertain'))

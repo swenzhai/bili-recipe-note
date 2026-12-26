@@ -312,6 +312,8 @@ def prepare_revision(folder: Path, content: dict, *, review_sha256: str, evidenc
     if checked_info is not None:
         from .dish_info import checked_info_digest
 
+        if not isinstance(checked_info, dict):
+            raise ValueError('请提供已核对的完整菜品介绍')
         revision['checked_info_sha256'] = checked_info_digest(folder, {**checked, 'lines': lines}, expected=checked_info)
     return revision
 
@@ -321,6 +323,8 @@ def save_revision(folder: Path, revision: dict, *, provider: str) -> dict:
               'classification', 'source_captions', 'content'}
     if not isinstance(revision, dict) or set(revision) not in (fields, fields | {'checked_info_sha256'}):
         raise ValueError('整理修订字段无效')
+    if 'checked_info_sha256' in revision and not re.fullmatch('[a-f0-9]{64}', str(revision['checked_info_sha256'])):
+        raise ValueError('已核对的菜品介绍摘要无效')
     target = folder / AI_REVIEW_FILE_NAME
     with file_lock(target):
         state = get_review_state(folder)
@@ -347,8 +351,7 @@ def save_revision(folder: Path, revision: dict, *, provider: str) -> dict:
         if 'checked_info_sha256' in revision:
             from .dish_info import checked_info_digest
 
-            if checked_info_digest(folder, {**content, 'lines': lines}) != revision['checked_info_sha256']:
-                raise ValueError('已核对的菜品介绍或整理稿已变化')
+            checked_info_digest(folder, {**content, 'lines': lines}, expected=revision['checked_info_sha256'])
         reading = {**suggestion, 'content': content, 'provider': provider, 'generated_at': _now()}
         archive_review(folder, current, event='reading_revision')
         payload = {**current, 'reading_suggestion': reading}
