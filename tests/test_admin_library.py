@@ -796,16 +796,22 @@ def test_untimed_original_caption_is_separate_and_expires_on_image_change(librar
     ai_review.review_recipe(folder, prepared=ai_review.prepare_review(folder, answer('uncertain')))
     image = folder / 'images/step.jpg'
     caption = reading_review.original_caption(folder, 0, sha256=file_sha256(image), text='盐3克')
+    observation = reading_review.original_observation(folder, 0, sha256=file_sha256(image), text='蛋液已入锅')
     content = {'title': '炒鸡蛋', 'ingredients': [['鸡蛋', '两个', [0]]], 'seasonings': [['盐', '3克', [1]]],
-               'steps': [['下锅', '加盐，中火炒熟。', [0, 1]]], 'questions': []}
-    checks = {'frames': [caption], 'fingerprint': get_review_state(folder)['content_fingerprint']}
+               'steps': [['下锅', '加盐，中火炒熟。', [0, 1, 2]]], 'questions': []}
+    checks = {'frames': [caption, observation], 'fingerprint': get_review_state(folder)['content_fingerprint']}
     revision = reading_review.prepare_revision(folder, content, review_sha256=file_sha256(folder / 'recipe.ai-review.json'),
                                                evidence=checks)
     reading_review.save_revision(folder, revision, provider='codex')
     route = ROOT + f'/recipes/{identity}'
     store = app.state.store
     assert not store.index_recipes()['errors']
-    [source] = client.get(route).json()['reading_sources']
+    detail = client.get(route).json()
+    source, visual = detail['reading_sources']
+    assert visual['kind'] == 'observation' and visual['used_by'] == ['下锅'] and visual['url'] == source['url']
+    assert detail['reading_recipe']['steps'][0]['evidence'].endswith('画面字幕：盐3克 / 画面观察：蛋液已入锅')
+    assert '蛋液已入锅' not in str(detail['transcript'])
+    assert get_review_state(folder)['needs_confirmation']
     assert source['kind'] == 'frame' and source['start'] is None and source['used_by'] == ['盐', '下锅']
     assert client.get(source['url']).content == image.read_bytes()
     assert store.recipe_details([identity])[0]['seasonings'][0]['amount'] == '3克'

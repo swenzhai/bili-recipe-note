@@ -99,6 +99,8 @@ def _reading_sources(folder: Path, recipe: dict, state: dict, recipe_id: str):
         elif not saved.get('sibling') or index not in references:
             continue
         kind = 'page' if 'page' in line else 'frame' if path else 'archive'
+        if kind == 'frame' and line.get('observation'):
+            kind = 'observation'
         yield {
             'kind': kind, 'text': line['text'], 'used_by': references.get(index, []),
             'start': line.get('start', line.get('start_time')), 'page': line.get('page'),

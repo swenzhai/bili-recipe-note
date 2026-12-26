@@ -94,7 +94,7 @@ export type RecipeDetail = {
   recipe: RecipeDocument;
   reading_recipe?: RecipeDocument | null;
   reading_sources?: {
-    kind: 'frame' | 'page' | 'archive';
+    kind: 'frame' | 'observation' | 'page' | 'archive';
     text: string;
     used_by: string[];
     start?: number | null;

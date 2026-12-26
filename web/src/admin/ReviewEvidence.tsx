@@ -36,11 +36,12 @@ function Reading({ dish, source, search }: { dish: RecipeDocument; source?: stri
 
 export function ReadingSources({ data, search = '' }: { data: RecipeDetail; search?: string }) {
   const source = safeUrl(data.recipe.source_url);
+  const labels = { archive: '同源存档字幕', frame: '画面字幕', observation: '画面观察' };
   const rows = (data.reading_sources || []).filter(row =>
     [row.text, ...row.used_by, row.page != null ? String(row.page) : ''].some(value => value.includes(search)));
   return <>
     {rows.map((row, i) => <div className="adm-transcript-line" key={i}>
-      <strong>{row.kind === 'page' ? `原书第 ${row.page} 页` : row.kind === 'archive' ? '同源存档字幕' : '画面字幕'}</strong>{' '}
+      <strong>{row.kind === 'page' ? `原书第 ${row.page} 页` : labels[row.kind]}</strong>{' '}
       <TimeLink source={source} start={row.start}/>
       {row.url && <a href={row.url} target="_blank" rel="noreferrer" aria-label="放大查看原始依据">
         <img className="adm-source-image" src={row.url} alt={row.kind === 'page' ? '书页摘图' : '原片截图'} loading="lazy"/>

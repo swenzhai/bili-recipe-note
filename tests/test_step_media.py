@@ -357,6 +357,35 @@ def test_illustrations_follow_menu_visibility_and_admin_detail(kitchen, authoriz
         assert 'image_sha256' not in ctx.store.recipe_details([identity])[0]['steps'][0]
 
 
+def test_supplemental_observation_is_bound_to_selected_frame_and_text(kitchen, monkeypatch):
+    ctx, folder, identity = kitchen
+    operation = stage_frames(ctx, [identity], interval=0.5)
+    frame = step_media.publish_steps(ctx, operation['id'], identity, {0: 2})[0]
+    mock_answer(monkeypatch, answer('uncertain'))
+    ai_review.review_recipe(folder)
+    photo = {k: frame[k] for k in ('sha256', 'time', 'pts')}
+    photo.update(text='锅里可见蛋液', observation=True)
+    content = {'title': '炒蛋', 'ingredients': [['鸡蛋', '', [0]]], 'seasonings': [], 'questions': [],
+               'steps': [['下锅', '把鸡蛋下锅炒。', [0, 1]]]}
+    _, fingerprint = step_media._document(ctx, folder)
+
+    def prepare(item):
+        return reading_review.prepare_revision(folder, content, review_sha256=file_sha256(folder / 'recipe.ai-review.json'),
+                                               checked_images={0: frame['sha256']},
+                                               evidence={'fingerprint': fingerprint, 'frames': [item]})
+
+    for bad in [dict(photo, observation=1), dict(photo, time=1.15), dict(photo, pts=frame['pts'] + 1)]:
+        with pytest.raises(ValueError, match='画面观察'):
+            prepare(bad)
+    reading_review.save_revision(folder, prepare(photo), provider='codex')
+    doc, _ = step_media._document(ctx, folder)
+    assert doc['steps'][0]['evidence'] == '把鸡蛋下锅炒 / 画面观察：锅里可见蛋液'
+    assert doc['steps'][0]['end_time'] == 3
+    assert step_media.verified_images(folder, doc, fingerprint) == {0: frame}
+    step_media.image_path(folder, frame['sha256']).write_bytes(b'changed')
+    assert not reading_review.load_reading(folder)
+
+
 def test_sidecar_guards_missing_out_of_range_untrusted_and_changed_images(kitchen, tmp_path):
     ctx, folder, identity = kitchen
     operation = stage_frames(ctx, [identity], interval=0.5)

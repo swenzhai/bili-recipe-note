@@ -143,6 +143,32 @@ def test_separate_temperature_and_duration_in_evidence():
     assert reading_review._validate(data, [{'text': '24 25克左右'}])['steps'] == data['steps']
 
 
+@pytest.mark.parametrize('amount,text,expected', [
+    ('5克', '加15克', ''), ('5克', '加0.5克', ''), ('2勺', '加1/2勺', ''),
+    ('一克', '十一克', ''), ('5克', '盐5 克，糖15克', '5克'),
+    ('少许', '食用鹽少許', '少许'), ('适量', '加適量清水', '适量'),
+    ('两个', '兩個', '两个'), ('两勺', '兩個', ''),
+])
+def test_quantity_matches_complete_values_without_converting_units(amount, text, expected):
+    data = {**suggestion(), 'ingredients': [], 'seasonings': [['盐', amount, [0]]]}
+    checked = reading_review._validate(data, [{'text': text + '，中火炒熟'}])
+    assert checked['seasonings'][0][1] == expected
+    assert bool(checked['questions']) == (not expected)
+
+
+def test_observation_can_only_clarify_written_steps():
+    lines = [{'text': '加盐炒熟'}, {'text': '锅中有盐，小火炒15秒', 'observation': True}]
+    data = {**suggestion(), 'ingredients': [], 'seasonings': [], 'steps': [['炒制', '加盐炒熟。', [0, 1]]]}
+    assert reading_review._validate(data, lines) == data
+    with pytest.raises(ValueError, match='画面观察'):
+        reading_review._validate({**data, 'steps': [['炒制', '加盐炒熟。', [1]]]}, lines)
+    with pytest.raises(ValueError, match='画面观察'):
+        reading_review._validate({**data, 'seasonings': [['盐', '', [0, 1]]]}, lines)
+    for action in ('小火炒熟', '炒15秒'):
+        with pytest.raises(ValueError, match='参数'):
+            reading_review._validate({**data, 'steps': [['炒制', action, [0, 1]]]}, lines)
+
+
 def test_frame_subtitles_refine_suggestion_only(monkeypatch, tmp_path):
     folder = write_recipe(tmp_path)
     recipe = json.loads((folder / 'recipe.json').read_text())
