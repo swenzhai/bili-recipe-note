@@ -53,6 +53,77 @@ def stage_frames(ctx, identities, interval=None, **kwargs):
     return admin_settings.get_settings_operation(ctx, operation['id'])
 
 
+def test_inspected_screenshot_follows_its_cue_in_menu_without_replacing_other_images(
+        kitchen, monkeypatch, launch_without_worker):
+    ctx, folder, identity = kitchen
+    recipe = read_json(folder / 'recipe.json')
+    image = folder / 'step.jpg'
+    Image.new('RGB', (32, 32), 'yellow').save(image)
+    recipe['steps'][0].update(screenshot_path=image.name, screenshot_time=1.8)
+    atomic_write_json(folder / 'recipe.json', recipe)
+    atomic_write_json(folder / 'transcript.json', [
+        {'text': '打鸡蛋，加少许盐', 'start': 1, 'end': 1.5},
+        {'text': '鸡蛋下锅炒', 'start': 1.5, 'end': 2},
+        {'text': '炒熟出锅', 'start': 2, 'end': 2.5},
+        {'text': '打蛋时要搅匀', 'start': 2.5, 'end': 3},
+    ])
+    mock_answer(monkeypatch, answer('uncertain'))
+    ai_review.review_recipe(folder)
+    set_ai_review_visibility(folder, 'visible')
+    review = folder / 'recipe.ai-review.json'
+    content = {'title': '炒蛋', 'ingredients': [['鸡蛋', '', [0]]], 'seasonings': [], 'questions': [],
+               'steps': [['打蛋', '打蛋搅匀', [0, 3]], ['炒蛋', '鸡蛋下锅炒', [1]], ['出锅', '炒熟出锅', [2]]]}
+    before = reading_review.prepare_revision(folder, content, review_sha256=file_sha256(review))
+    initial = reading_review.save_revision(folder, before, provider='codex')
+    ctx.store.index_recipes()
+    original = {p: p.read_bytes() for p in [image, folder / 'recipe.json', folder / 'transcript.json']}
+    digest = file_sha256(image)
+
+    def menu():
+        return [s.get('image_sha256') for s in ctx.store.recipe_details([identity])[0]['steps']]
+
+    def prepare(choices):
+        return reading_review.prepare_revision(folder, content, review_sha256=file_sha256(review),
+                                               checked_placements=choices)
+
+    assert menu() == [digest, None, None]
+    for bad in [{2: (0, digest)}, {1: (0, 'a' * 64)}, {1: (True, digest)}, {True: (0, digest)}, {},
+                {1: (0, digest), 2: (0, digest)}, {0: (0, digest)}]:
+        with pytest.raises(ValueError):
+            prepare(bad)
+    placement = prepare({1: (0, digest)})
+    manifest = folder / '.step-media/steps.json'
+    atomic_write_json(manifest, {'images': [{'step': 1}]})
+    with pytest.raises(ValueError, match='冲突'):
+        reading_review.save_revision(folder, placement, provider='codex')
+    manifest.unlink()
+    changed = deepcopy(placement)
+    changed['content']['steps'][1][1] = '炒鸡蛋'
+    with pytest.raises(ValueError, match='已改变'):
+        reading_review.save_revision(folder, changed, provider='codex')
+    image.write_bytes(b'changed')
+    with pytest.raises(ValueError, match='截图'):
+        reading_review.save_revision(folder, placement, provider='codex')
+    image.write_bytes(original[image])
+    assert load_ai_review(folder) == initial
+    task = ai_review_runner.start_ai_review_batch(ctx.root, only_pending=False, reading=True,
+                                                 reading_revisions={folder: placement})
+    result = ai_review_runner.run_ai_review_batch(ctx.root, task['batch_id'], task['run_token'])
+    assert result['completed'] == 1
+    assert ctx.store.index_recipes(pending_only=True)['indexed'] == 1
+    assert menu() == [None, digest, None]
+    assert load_ai_review(folder)['visibility_override'] == 'visible'
+    assert list_review_history(folder)[0]['review'] == initial
+    assert reading_review.save_revision(folder, placement, provider='codex') == load_ai_review(folder)
+    assert all(p.read_bytes() == v for p, v in original.items())
+    image.write_bytes(b'new')
+    ctx.store.index_recipes()
+    assert menu() == [file_sha256(image), None, None]
+    image.write_bytes(original[image])
+    ctx.store.index_recipes()
+    assert menu() == [None, digest, None]
+
+
 def test_staged_raw_video_bound_to_source_and_reusable_by_selector(kitchen, monkeypatch):
     import shutil
     ctx, folder, _ = kitchen

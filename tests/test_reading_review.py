@@ -236,3 +236,42 @@ def test_original_caption_never_guesses_times_for_dish_segments(tmp_path):
         else:
             with pytest.raises(ValueError, match='范围'):
                 reading_review.original_caption(folder, 0, sha256=file_sha256(image), text='用盐')
+
+
+def test_checked_screenshot_swap_is_atomic_and_never_drops_an_existing_image(tmp_path, monkeypatch):
+    from bili_recipe_notes.file_cache import file_sha256
+
+    folder = write_recipe(tmp_path)
+    recipe_path = folder / 'recipe.json'
+    recipe = json.loads(recipe_path.read_text())
+    recipe['steps'].append({'title': '加盐', 'action': '加少许盐'})
+    for i, when in enumerate([1.5, 2.5]):
+        path = folder / f'{i}.jpg'
+        path.write_bytes(bytes([i]))
+        recipe['steps'][i].update(screenshot_path=path.name, screenshot_time=when)
+    recipe_path.write_text(json.dumps(recipe))
+    (folder / 'transcript.json').write_text(json.dumps([
+        {'text': '准备鸡蛋', 'start': 0, 'end': 1},
+        {'text': '下锅炒鸡蛋', 'start': 1, 'end': 2},
+        {'text': '准备时加少许盐', 'start': 2, 'end': 3},
+        {'text': '炒熟出锅', 'start': 3, 'end': 4},
+    ]))
+    mock_answer(monkeypatch, answer('uncertain'))
+    ai_review.review_recipe(folder)
+    rows = {**suggestion(), 'ingredients': [['鸡蛋', '', [0]]], 'seasonings': [['盐', '少许', [2]]],
+            'steps': [['准备', '鸡蛋加盐', [0, 2]], ['炒制', '下锅炒熟', [1, 3]]]}
+    sha = file_sha256(folder / 'recipe.ai-review.json')
+    first, second = [file_sha256(folder / f'{i}.jpg') for i in range(2)]
+    with pytest.raises(ValueError, match='覆盖'):
+        reading_review.prepare_revision(folder, rows, review_sha256=sha, checked_placements={1: (0, first)})
+    revision = reading_review.prepare_revision(folder, rows, review_sha256=sha,
+                                                checked_placements={1: (0, first), 0: (1, second)})
+    reading_review.save_revision(folder, revision, provider='codex')
+
+    def placement():
+        view = reading_review.reading_document(folder, recipe, get_review_state(folder))
+        return [(s['original_step_index'], s['screenshot_path']) for s in view['steps']]
+
+    assert placement() == [(1, '1.jpg'), (0, '0.jpg')]
+    (folder / '1.jpg').write_bytes(b'changed')
+    assert placement() == [(0, '0.jpg'), (1, '1.jpg')]

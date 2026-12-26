@@ -1,6 +1,7 @@
 """Source-linked reading suggestions for unedited recipes, separate from the original."""
 from __future__ import annotations
 
+import hashlib
 import json
 import math
 import re
@@ -175,8 +176,7 @@ def _frame_digest(folder: Path, index: int) -> str:
     return file_sha256(path)
 
 
-def original_caption(folder: Path, index: int, *, sha256: str, text: str) -> dict:
-    """Bind a checked caption to an original screenshot, including older untimed imports."""
+def _original_frame(folder: Path, index: int, sha256: str) -> dict:
     from .frame_selection_service import _in_ranges, _recipe_time_ranges
 
     recipe = read_json_cached(folder / 'recipe.json')
@@ -187,7 +187,12 @@ def original_caption(folder: Path, index: int, *, sha256: str, text: str) -> dic
     if (when is None and ranges) or (when is not None and (
             type(when) not in (int, float) or not math.isfinite(when) or when < 0 or not _in_ranges(when, ranges))):
         raise ValueError('原步骤截图不在本菜时间范围内')
-    return {'original_step': index, 'sha256': sha256, 'time': when, 'text': _text(text, 250)}
+    return {'original_step': index, 'sha256': sha256, 'time': when}
+
+
+def original_caption(folder: Path, index: int, *, sha256: str, text: str) -> dict:
+    """Bind a checked caption to an original screenshot, including older untimed imports."""
+    return {**_original_frame(folder, index, sha256), 'text': _text(text, 250)}
 
 
 def _with_captions(folder: Path, lines: list[dict], captions: list[dict]) -> list[dict]:
@@ -278,6 +283,16 @@ def reading_document(folder: Path, recipe: dict, state: dict) -> dict | None:
     reading = load_reading(folder, state)
     if not reading:
         return None
+    result = _reading_document(recipe, reading, state['ai_review']['tags'])
+    placements = state['ai_review']['reading_suggestion'].get('checked_placements')
+    if placements:
+        # A changed photo must not invalidate otherwise valid text or hide an existing illustration.
+        with suppress(OSError, ValueError, TypeError, KeyError, IndexError, AttributeError):
+            _place_screenshots(folder, reading, result, placements)
+    return result
+
+
+def _reading_document(recipe, reading, tags):
     lines = reading['lines']
 
     def excerpt(line):
@@ -290,7 +305,7 @@ def reading_document(folder: Path, recipe: dict, state: dict) -> dict | None:
 
     result = {**recipe, 'title': reading['title'], 'reading_suggestion': True, 'steps': [],
               'uncertain_points': reading['questions'], 'summary_tips': [], 'shopping_list': [],
-              'prep_items': [], 'tools': [], 'tags': state['ai_review']['tags']}
+              'prep_items': [], 'tools': [], 'tags': tags}
     for section in ('ingredients', 'seasonings'):
         result[section] = [{'name': name, 'amount': amount or None, 'source_time': _time(lines[refs[0]], 'start'),
                             'evidence': evidence(refs)} for name, amount, refs in reading[section]]
@@ -327,8 +342,57 @@ def reading_document(folder: Path, recipe: dict, state: dict) -> dict | None:
     return result
 
 
+def _placement(folder, steps, step, original, digest):
+    if type(step) is not int or not 0 <= step < len(steps):
+        raise ValueError('整理稿步骤不存在')
+    binding = hashlib.sha256(json.dumps(steps[step], ensure_ascii=False).encode()).hexdigest()
+    return {**_original_frame(folder, original, digest), 'step': step, 'step_sha256': binding}
+
+
+def _place_screenshots(folder, reading, document, placements):
+    """Move only explicitly inspected illustrations, never infer an action from a broad time span."""
+    from .step_media import _manifest
+
+    steps = document['steps']
+    if not isinstance(placements, list) or not 0 < len(placements) <= len(steps):
+        raise ValueError('步骤图对应关系无效')
+    reserved = set()
+    if (folder / '.step-media/steps.json').exists():
+        reserved = {item['step'] for item in _manifest(folder)['images']}
+    fields = ('original_step_index', 'screenshot_path', 'screenshot_time')
+    existing = {step['original_step_index']: i for i, step in enumerate(steps) if 'original_step_index' in step}
+    sources, targets = set(), {}
+    for row in placements:
+        if not isinstance(row, dict):
+            raise ValueError('步骤图对应关系无效')
+        index, original = row.get('step'), row.get('original_step')
+        if (_placement(folder, reading['steps'], index, original, row.get('sha256')) != row
+                or type(row.get('time')) not in (float, int) or original not in existing):
+            raise ValueError('原步骤截图、时间或对应步骤已改变')
+        source = existing[original]
+        if (source in sources or index in targets or index in reserved or source == index
+                or steps[index].get('caption_frames') or steps[source]['screenshot_time'] != row['time']):
+            raise ValueError('步骤图对应关系重复或冲突')
+        refs = (reading['lines'][ref] for ref in reading['steps'][index][2])
+        if not any(line.get('original_step', line.get('frame')) == original or (
+                _time(line, 'start') is not None and _time(line, 'end') is not None
+                and _time(line, 'start') <= row['time'] < _time(line, 'end')) for line in refs):
+            raise ValueError('截图不在该步骤引用的字幕内')
+        sources.add(source)
+        targets[index] = {field: steps[source][field] for field in fields}
+    if any(steps[index].get('screenshot_path') for index in targets.keys() - sources):
+        raise ValueError('不能覆盖已有配图')
+    # Validate the entire set first, including both ends of any swaps.
+    for index in sources:
+        for field in fields:
+            del steps[index][field]
+    for index, image in targets.items():
+        steps[index].update(image)
+
+
 def prepare_revision(folder: Path, content: dict, *, review_sha256: str, evidence: dict | None = None,
-                     checked_info: dict | None = None, checked_images: dict[int, str] | None = None) -> dict:
+                     checked_info: dict | None = None, checked_images: dict[int, str] | None = None,
+                     checked_placements: dict[int, tuple[int, str]] | None = None) -> dict:
     state = get_review_state(folder)
     review = state['ai_review']
     target = folder / AI_REVIEW_FILE_NAME
@@ -344,6 +408,15 @@ def prepare_revision(folder: Path, content: dict, *, review_sha256: str, evidenc
     revision = {'review_sha256': review_sha256, 'version': VERSION, 'sibling': sibling,
                 'input_fingerprint': review['input_fingerprint'], 'source_fingerprint': fingerprint_review_inputs(inputs),
                 'classification': state['classification'], 'source_captions': frames, 'content': checked}
+    if checked_placements is not None:
+        if not isinstance(checked_placements, dict) or not all(
+                isinstance(pair, tuple) and len(pair) == 2 for pair in checked_placements.values()):
+            raise ValueError('请按整理稿步骤提供原步骤编号和截图摘要')
+        placements = [_placement(folder, checked['steps'], i, *pair) for i, pair in checked_placements.items()]
+        reading = {**checked, 'lines': lines}
+        document = _reading_document(read_json_cached(folder / 'recipe.json'), reading, review['tags'])
+        _place_screenshots(folder, reading, document, placements)
+        revision['checked_placements'] = placements
     if checked_info is not None:
         from .dish_info import checked_info_digest
 
@@ -363,7 +436,7 @@ def save_revision(folder: Path, revision: dict, *, provider: str) -> dict:
     fields = {'review_sha256', 'version', 'sibling', 'input_fingerprint', 'source_fingerprint',
               'classification', 'source_captions', 'content'}
     optional = {'checked_info_sha256': '菜品介绍', 'checked_images_sha256': '步骤图'}
-    if not isinstance(revision, dict) or not fields <= set(revision) <= fields | set(optional):
+    if not isinstance(revision, dict) or not fields <= set(revision) <= fields | set(optional) | {'checked_placements'}:
         raise ValueError('整理修订字段无效')
     for key, label in optional.items():
         if key in revision and not (isinstance(revision[key], str) and re.fullmatch('[a-f0-9]{64}', revision[key])):
@@ -377,6 +450,12 @@ def save_revision(folder: Path, revision: dict, *, provider: str) -> dict:
         same = current and all(reading.get(key) == value for key, value in suggestion.items()) and load_reading(folder, state)
         if not current or target.is_symlink() or (not same and file_sha256(target) != revision['review_sha256']):
             raise ValueError('审核记录已更新或失效，请重新核对')
+        if 'checked_placements' in revision:
+            candidate = load_reading(folder, {**state, 'ai_review': {**current, 'reading_suggestion': suggestion}})
+            if not candidate:
+                raise ValueError('步骤图缺少有效的整理稿')
+            document = _reading_document(read_json_cached(folder / 'recipe.json'), candidate, current['tags'])
+            _place_screenshots(folder, candidate, document, revision['checked_placements'])
         if 'checked_images_sha256' in revision:
             from .step_media import checked_images_digest
 
