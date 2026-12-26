@@ -292,7 +292,8 @@ def reading_document(folder: Path, recipe: dict, state: dict) -> dict | None:
     return result
 
 
-def prepare_revision(folder: Path, content: dict, *, review_sha256: str, evidence: dict | None = None) -> dict:
+def prepare_revision(folder: Path, content: dict, *, review_sha256: str, evidence: dict | None = None,
+                     checked_info: dict | None = None) -> dict:
     state = get_review_state(folder)
     review = state['ai_review']
     target = folder / AI_REVIEW_FILE_NAME
@@ -305,16 +306,20 @@ def prepare_revision(folder: Path, content: dict, *, review_sha256: str, evidenc
     inputs = _inputs(folder, sibling)
     lines = _source_lines(folder, inputs, frames)
     checked = _validate(content, lines)
-    return {'review_sha256': review_sha256, 'version': VERSION, 'sibling': sibling,
-            'input_fingerprint': review['input_fingerprint'], 'source_fingerprint': fingerprint_review_inputs(inputs),
-            'classification': state['classification'], 'source_captions': frames, 'content': checked}
+    revision = {'review_sha256': review_sha256, 'version': VERSION, 'sibling': sibling,
+                'input_fingerprint': review['input_fingerprint'], 'source_fingerprint': fingerprint_review_inputs(inputs),
+                'classification': state['classification'], 'source_captions': frames, 'content': checked}
+    if checked_info is not None:
+        from .dish_info import checked_info_digest
+
+        revision['checked_info_sha256'] = checked_info_digest(folder, {**checked, 'lines': lines}, expected=checked_info)
+    return revision
 
 
 def save_revision(folder: Path, revision: dict, *, provider: str) -> dict:
-    if not isinstance(revision, dict) or set(revision) != {
-        'review_sha256', 'version', 'sibling', 'input_fingerprint', 'source_fingerprint',
-        'classification', 'source_captions', 'content',
-    }:
+    fields = {'review_sha256', 'version', 'sibling', 'input_fingerprint', 'source_fingerprint',
+              'classification', 'source_captions', 'content'}
+    if not isinstance(revision, dict) or set(revision) not in (fields, fields | {'checked_info_sha256'}):
         raise ValueError('整理修订字段无效')
     target = folder / AI_REVIEW_FILE_NAME
     with file_lock(target):
@@ -322,8 +327,14 @@ def save_revision(folder: Path, revision: dict, *, provider: str) -> dict:
         current = state['ai_review']
         suggestion = {key: value for key, value in revision.items() if key != 'review_sha256'}
         reading = (current or {}).get('reading_suggestion') or {}
-        if current and suggestion and all(reading.get(key) == value for key, value in suggestion.items()) and load_reading(folder, state):
-            return current
+        if current and all(reading.get(key) == value for key, value in suggestion.items()) and load_reading(folder, state):
+            if 'checked_info_sha256' not in suggestion:
+                return current
+            from .dish_info import load_dish_info
+
+            if load_dish_info(folder):
+                return current
+            raise ValueError('已核对的菜品介绍发生变化或已失效')
         if not current or target.is_symlink() or file_sha256(target) != revision['review_sha256']:
             raise ValueError('审核记录已更新或失效，请重新核对')
         inputs = _inputs(folder, revision['sibling'])
@@ -332,7 +343,13 @@ def save_revision(folder: Path, revision: dict, *, provider: str) -> dict:
                 or revision['classification'] != state['classification']):
             raise ValueError('整理期间来源或分类已改变')
         lines = _source_lines(folder, inputs, revision['source_captions'])
-        reading = {**suggestion, 'content': _validate(revision['content'], lines), 'provider': provider, 'generated_at': _now()}
+        content = _validate(revision['content'], lines)
+        if 'checked_info_sha256' in revision:
+            from .dish_info import checked_info_digest
+
+            if checked_info_digest(folder, {**content, 'lines': lines}) != revision['checked_info_sha256']:
+                raise ValueError('已核对的菜品介绍或整理稿已变化')
+        reading = {**suggestion, 'content': content, 'provider': provider, 'generated_at': _now()}
         archive_review(folder, current, event='reading_revision')
         payload = {**current, 'reading_suggestion': reading}
         atomic_write_json(target, payload, backup=False)

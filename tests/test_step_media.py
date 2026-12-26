@@ -332,6 +332,66 @@ def test_introductions_follow_the_active_version_without_overwriting_the_origina
     assert dish_info.load_dish_info(folder, original=True) is None
 
 
+@pytest.mark.parametrize('prior_reading', [True, False])
+def test_only_explicitly_checked_intro_survives_revision(kitchen, monkeypatch, launch_without_worker, prior_reading):
+    ctx, folder, identity = kitchen
+    mock_answer(monkeypatch, answer('uncertain'))
+    ai_review.review_recipe(folder)
+    review_path = folder / 'recipe.ai-review.json'
+    suggestion = {'title': '炒鸡蛋', 'steps': [['炒制', '把鸡蛋下锅炒。', [0]]],
+                  'ingredients': [['鸡蛋', '', [0]]], 'seasonings': [], 'questions': []}
+    if prior_reading:
+        initial = reading_review.prepare_revision(folder, suggestion, review_sha256=file_sha256(review_path))
+        reading_review.save_revision(folder, initial, provider='codex')
+    prepared = dish_info.prepare_dish_info(folder, summary='鸡蛋炒制。', method='把鸡蛋下锅炒。')
+    info = dish_info.generate_dish_info(folder, prepared=prepared)
+    path = folder / (dish_info.READING_INFO_FILE_NAME if prior_reading else dish_info.DISH_INFO_FILE_NAME)
+    set_ai_review_visibility(folder, 'visible')
+    previous = load_ai_review(folder)
+    content = {**suggestion, 'steps': [['下锅', '鸡蛋下锅炒。', [0]]]}
+    original = path.read_bytes()
+    sha = file_sha256(review_path)
+    with pytest.raises(ValueError, match='介绍'):
+        reading_review.prepare_revision(folder, content, review_sha256=sha, checked_info={**info, 'summary': '不符'})
+    revision = reading_review.prepare_revision(folder, content, review_sha256=sha, checked_info=info)
+    with pytest.raises(ValueError, match='介绍'):
+        reading_review.save_revision(folder, {**revision, 'content': suggestion}, provider='codex')
+    atomic_write_json(path, {**info, 'method': '已被修改'})
+    with pytest.raises(ValueError, match='介绍'):
+        reading_review.save_revision(folder, revision, provider='codex')
+    assert file_sha256(review_path) == sha
+    path.write_bytes(original)
+    ctx.store.index_recipes()
+    task = ai_review_runner.start_ai_review_batch(ctx.root, reading=True, reading_revisions={folder: revision},
+                                                 only_pending=False)
+    done = ai_review_runner.run_ai_review_batch(ctx.root, task['batch_id'], task['run_token'])
+    assert done['completed'] == 1, done
+    assert load_ai_review(folder)['visibility_override'] == 'visible'
+    assert list_review_history(folder)[0]['review'] == previous
+    assert dish_info.load_dish_info(folder) == info
+    assert path.read_bytes() == original
+    assert reading_review.save_revision(folder, revision, provider='codex') == load_ai_review(folder)
+    assert list_review_history(folder)[0]['review'] == previous
+    ctx.store.index_recipes(pending_only=True)
+    updated = ctx.store.recipe_details([identity])[0]
+    assert updated['steps'][0]['title'] == '下锅'
+    assert updated['dish_info']['method'] == info['method']
+    atomic_write_json(path, {**info, 'summary': '新内容'})
+    assert dish_info.load_dish_info(folder) is None
+    with pytest.raises(ValueError, match='介绍'):
+        reading_review.save_revision(folder, revision, provider='codex')
+    ctx.store.index_recipes()
+    assert not ctx.store.recipe_details([identity])[0].get('dish_info')
+    path.write_bytes(original)
+    ctx.store.index_recipes()
+    assert ctx.store.recipe_details([identity])[0]['dish_info']['summary'] == info['summary']
+    # Even valid source rows do not authorize an unrelated change in the reading.
+    changed = deepcopy(load_ai_review(folder))
+    changed['reading_suggestion']['content']['questions'].append('另一次核对')
+    atomic_write_json(review_path, changed)
+    assert reading_review.load_reading(folder) and dish_info.load_dish_info(folder) is None
+
+
 def test_source_subtitle_revision_queue_is_independent_and_expires(kitchen, monkeypatch, launch_without_worker):
     ctx, folder, identity = kitchen
     mock_answer(monkeypatch, answer('uncertain'))

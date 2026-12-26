@@ -18,7 +18,7 @@ from urllib.request import Request, urlopen
 
 from .file_cache import read_json_cached
 from .llm import complete_markdown_prompt, get_last_llm_error
-from .review_policy import read_review_inputs
+from .review_policy import fingerprint_review_content, get_review_state, read_review_inputs
 from .storage import atomic_write_bytes, atomic_write_json, file_lock
 
 DISH_INFO_FILE_NAME = "recipe.dish-info.json"
@@ -140,18 +140,36 @@ def _inputs(folder: Path, *, prefer_reading: bool = False) -> dict:
 
         reading = load_reading(folder)
         if reading is not None:
-            if not reading['steps']:
-                raise ValueError('没有可用于菜品介绍的整理步骤')
-            inputs = {
-                'recipe': {'title': reading['title'], **{
-                    key: [{'name': name, 'amount': amount} for name, amount, _ in reading[key]]
-                    for key in ('ingredients', 'seasonings')
-                }, 'steps': [{'title': title, 'action': action} for title, action, _ in reading['steps']],
-                    'uncertain_points': reading['questions']},
-                'source': inputs['source'], 'original_fingerprint': _fingerprint(inputs),
-                'transcript': reading['lines'], 'based_on_reading': True,
-            }
+            return _reading_inputs(inputs, reading)
     return inputs
+
+
+def _reading_inputs(inputs: dict, reading: dict) -> dict:
+    if not reading['steps']:
+        raise ValueError('没有可用于菜品介绍的整理步骤')
+    return {
+        'recipe': {'title': reading['title'], **{
+            key: [{'name': name, 'amount': amount} for name, amount, _ in reading[key]]
+            for key in ('ingredients', 'seasonings')
+        }, 'steps': [{'title': title, 'action': action} for title, action, _ in reading['steps']],
+            'uncertain_points': reading['questions']},
+        'source': inputs['source'], 'original_fingerprint': _fingerprint(inputs),
+        'transcript': reading['lines'], 'based_on_reading': True,
+    }
+
+
+def checked_info_digest(folder: Path, reading: dict, *, expected: dict | None = None) -> str:
+    """Bind a rechecked, currently valid introduction to a specific proposed reading."""
+    info = load_dish_info(folder)
+    if not info or (expected is not None and info != expected):
+        raise ValueError('已核对的菜品介绍发生变化或已失效')
+    inputs = _reading_inputs(read_review_inputs(folder), reading)
+    return _binding(info, inputs, reading)
+
+
+def _binding(record: dict, inputs: dict, reading: dict) -> str:
+    # Include the actual row references, which the introduction prompt omits.
+    return fingerprint_review_content({'record': record, 'target': _fingerprint(inputs), 'reading': reading})
 
 
 def _fingerprint(inputs: dict) -> str:
@@ -190,16 +208,33 @@ def load_dish_info(folder: str | Path, *, original: bool = False) -> dict | None
         if not any((target / name).is_file() for name in (READING_INFO_FILE_NAME, DISH_INFO_FILE_NAME)):
             return None
         inputs = _inputs(target, prefer_reading=not original)
-        if inputs.get("based_on_reading"):
-            record = _load_record(target / READING_INFO_FILE_NAME, inputs)
+        if not inputs.get("based_on_reading"):
+            return _load_record(target / DISH_INFO_FILE_NAME, inputs)
+        paths = [target / READING_INFO_FILE_NAME, target / DISH_INFO_FILE_NAME]
+        for path in paths:
+            record = _load_record(path, inputs)
             if record:
                 return record
-        return _load_record(target / DISH_INFO_FILE_NAME, inputs)
+        # A fresh introduction always wins. A revision may explicitly retain
+        # one exact prior record without changing its file or provenance.
+        state = get_review_state(target)
+        review = state['ai_review'] or {}
+        digest = (review.get('reading_suggestion') or {}).get('checked_info_sha256')
+        if digest:
+            from .reading_review import load_reading
+
+            reading = load_reading(target, state)
+            if reading:
+                for path in paths:
+                    record = _load_record(path, inputs, checked=(reading, digest))
+                    if record:
+                        return record
+        return None
     except (OSError, ValueError, TypeError, KeyError):
         return None
 
 
-def _load_record(path: Path, inputs: dict) -> dict | None:
+def _load_record(path: Path, inputs: dict, *, checked: tuple[dict, str] | None = None) -> dict | None:
     try:
         record = read_json_cached(path)
         if not isinstance(record, dict) or record.get("schema_version") != DISH_INFO_SCHEMA_VERSION:
@@ -211,7 +246,8 @@ def _load_record(path: Path, inputs: dict) -> dict | None:
         if type(based_on_reading) is not bool or record.get("prompt_version") != DISH_INFO_PROMPT_VERSION:
             return None
         if based_on_reading != inputs.get('based_on_reading', False) or record.get("input_fingerprint") != _fingerprint(inputs):
-            return None
+            if not checked or _binding(record, inputs, checked[0]) != checked[1]:
+                return None
         for field in ("summary", "method", "generated_at"):
             _text(record.get(field), field)
         if record.get("search_status") not in _SEARCH_STATUSES or record.get("match_status") not in _MATCH_STATUSES:
