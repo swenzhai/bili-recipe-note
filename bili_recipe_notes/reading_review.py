@@ -428,7 +428,8 @@ def _place_screenshots(folder, reading, document, placements):
 def prepare_revision(folder: Path, content: dict, *, review_sha256: str, evidence: dict | None = None,
                      checked_info: dict | None = None, checked_images: dict[int, str] | None = None,
                      checked_placements: dict[int, tuple[int, str]] | None = None,
-                     checked_supplements: dict[int, int] | None = None) -> dict:
+                     checked_supplements: dict[int, int] | None = None,
+                     grouped_steps: list[int] | None = None) -> dict:
     state = get_review_state(folder)
     review = state['ai_review']
     target = folder / AI_REVIEW_FILE_NAME
@@ -465,13 +466,13 @@ def prepare_revision(folder: Path, content: dict, *, review_sha256: str, evidenc
         if not isinstance(checked_images, dict) or not all(type(k) is int for k in checked_images):
             raise ValueError('请按步骤编号提供已核对的图片摘要')
         revision['checked_images_sha256'] = checked_images_digest(folder, state, revision, expected=checked_images)
-    if checked_supplements is not None:
+    if checked_supplements is not None or grouped_steps is not None:
         from .step_media import checked_supplement_layout
 
         if not isinstance(checked_supplements, dict):
             raise ValueError('请按补充步骤图原步骤编号提供目标步骤')
         moves = [[src, dest] for src, dest in checked_supplements.items()]
-        revision['checked_supplements'] = checked_supplement_layout(folder, state, revision, moves)
+        revision['checked_supplements'] = checked_supplement_layout(folder, state, revision, moves, grouped_steps)
     return revision
 
 
@@ -509,7 +510,8 @@ def save_revision(folder: Path, revision: dict, *, provider: str) -> dict:
 
             layout = revision['checked_supplements']
             if (not isinstance(layout, dict)
-                    or layout != checked_supplement_layout(folder, state, revision, layout.get('moves'))):
+                    or layout != checked_supplement_layout(folder, state, revision, layout.get('moves'),
+                                                           layout.get('together'))):
                 raise ValueError('补充步骤图的对应关系已改变')
         if same:
             if 'checked_info_sha256' not in suggestion:

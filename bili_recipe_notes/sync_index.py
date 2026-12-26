@@ -161,7 +161,8 @@ class RecipeIndex:
         )
         return recipe_id
 
-    def _assets_for_recipe(self, folder: Path, payload: dict[str, Any], recipe_id: str, *, automatic=_UNCHECKED) -> list[dict[str, Any]]:
+    def _assets_for_recipe(self, folder: Path, payload: dict[str, Any], recipe_id: str, *,
+                           automatic=_UNCHECKED, extra_images=()) -> list[dict[str, Any]]:
         found: list[dict[str, Any]] = []
         root = folder.resolve()
         payload.pop("cover_image_sha256", None)
@@ -200,22 +201,12 @@ class RecipeIndex:
                         "_path": str(cover_path),
                     }
                 )
-        for index, step in enumerate(payload.get("steps") or []):
-            if not isinstance(step, dict):
-                continue
-            step.pop("image_sha256", None)
-            raw = str(step.get("screenshot_path") or "").strip()
-            if not raw or "://" in raw:
-                continue
-            path = (folder / raw).resolve()
-            try:
-                path.relative_to(root)
-            except ValueError:
-                continue
-            if not path.is_file():
-                continue
+
+        def add_image(index, path):
+            path = path.resolve()
+            if not path.is_relative_to(root) or not path.is_file():
+                return None
             digest = _sha256_file(path)
-            step["image_sha256"] = digest
             found.append(
                 {
                     "sha256": digest,
@@ -227,6 +218,19 @@ class RecipeIndex:
                     "_path": str(path),
                 }
             )
+            return digest
+
+        for index, step in enumerate(payload.get("steps") or []):
+            if not isinstance(step, dict):
+                continue
+            step.pop("image_sha256", None)
+            raw = str(step.get("screenshot_path") or "").strip()
+            if raw and "://" not in raw:
+                digest = add_image(index, folder / raw)
+                if digest:
+                    step["image_sha256"] = digest
+        for index, path in extra_images:
+            add_image(index, path)
         return found
 
 

@@ -664,9 +664,10 @@ class MobileSyncStore(RecipeIndex, MealOperations, PracticeOperations):
         for section in ('ingredients', 'seasonings'):
             if isinstance(payload.get(section), list):
                 payload[section] = [{'name': item} if isinstance(item, str) else item for item in payload[section]]
+        extra_images = []
         if has_supplements:
             payload["steps"] = step_media.illustrated_steps(folder, payload, review_state["content_fingerprint"],
-                                                             state=review_state)
+                                                             state=review_state, extra_images=extra_images)
         payload.pop("dish_info", None)
         dish_info = load_dish_info(folder, original=reading is None, for_display=True)
         if dish_info:
@@ -682,7 +683,7 @@ class MobileSyncStore(RecipeIndex, MealOperations, PracticeOperations):
                 tag.strip() for tag in [*original_tags, *review["tags"]]
                 if isinstance(tag, str) and tag.strip()
             ))
-        assets = self._assets_for_recipe(folder, payload, recipe_id, automatic=automatic)
+        assets = self._assets_for_recipe(folder, payload, recipe_id, automatic=automatic, extra_images=extra_images)
         from .quality import browsing_quality
         score = browsing_quality(folder).score
         payload["assets"] = [{key: value for key, value in item.items() if key != "_path"} for item in assets]

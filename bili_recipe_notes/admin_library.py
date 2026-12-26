@@ -4,6 +4,7 @@ from __future__ import annotations
 import base64
 import hashlib
 import io
+import re
 import uuid
 from dataclasses import asdict
 from functools import lru_cache
@@ -306,13 +307,15 @@ def create_router(ctx: AdminContext) -> APIRouter:
         note_path = inside(folder / "note.md", folder)
         reading = reading_document(folder, recipe, state)
         state['cover_review'] = load_cover_review(folder, state)
-        supplements = step_media.display_images(folder, reading or recipe, state)
+        supplements = step_media.display_image_groups(folder, reading or recipe, state)
         result = {"id": recipe_id, "recipe": recipe, "revision": version, "review": state,
                 'reading_recipe': reading,
                 'reading_sources': [item for item, _, _ in _reading_sources(folder, recipe, state, recipe_id)] if reading else [],
                 'supplemental_images': [
-                    {'index': index, 'url': media_url(recipe_id, f"supplement-{index}", frame['sha256']),
-                     'sha256': frame['sha256'], 'page': frame.get('page')} for index, frame in supplements.items()
+                    {'index': index, 'url': media_url(recipe_id, f"supplement-{index}" + (f"-{pos}" if pos else ""),
+                                                       frame['sha256']),
+                     'sha256': frame['sha256'], 'page': frame.get('page')}
+                    for index, group in supplements.items() for pos, frame in enumerate(group)
                 ],
                 'quality': asdict(browsing_quality(folder)),
                 "visibility": policy, "note": note_path.read_text(encoding="utf-8") if note_path.is_file() else "",
@@ -341,12 +344,13 @@ def create_router(ctx: AdminContext) -> APIRouter:
             steps = recipe.get("steps", [])
             if index < len(steps):
                 path = _image_path(folder, steps[index].get("screenshot_path"))
-        elif kind.startswith('supplement-') and kind[11:].isdecimal() and len(kind) < 18:
+        elif match := re.fullmatch(r'supplement-([0-9]{1,6})(?:-([1-3]))?', kind):
             state = get_review_state(folder)
             document = reading_document(folder, recipe, state) or recipe
-            frame = step_media.display_images(folder, document, state).get(int(kind[11:]))
-            if frame:
-                path = step_media.image_path(folder, frame['sha256'])
+            frames = step_media.display_image_groups(folder, document, state).get(int(match[1]), [])
+            pos = int(match[2] or 0)
+            if pos < len(frames):
+                path = step_media.image_path(folder, frames[pos]['sha256'])
         elif kind.startswith('evidence-') and len(kind) == 73:
             state = get_review_state(folder)
             path = next((path for _, digest, path in _reading_sources(folder, recipe, state, recipe_id)

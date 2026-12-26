@@ -212,6 +212,86 @@ def test_reviewed_supplements_pin_one_frame_to_its_cited_step_in_menu_and_admin(
     assert menu() == [None, checked[0], None, checked[3]]
 
 
+@pytest.mark.parametrize('original', [False, True])
+def test_explicit_multi_frame_step_keeps_every_image_and_expires_safely(
+        kitchen, monkeypatch, authorize_client, launch_without_worker, original):
+    from bili_recipe_notes.web_export import build_web_library_payload
+
+    ctx, folder, identity = kitchen
+    photo = folder / 'media/original.jpg'
+    if original:
+        recipe = read_json(folder / 'recipe.json')
+        Image.new('RGB', (80, 64), 'green').save(photo)
+        recipe['steps'][0].update(screenshot_path='media/original.jpg', screenshot_time=1.3)
+        atomic_write_json(folder / 'recipe.json', recipe)
+    mock_answer(monkeypatch, answer('uncertain'))
+    ai_review.review_recipe(folder)
+    review = folder / 'recipe.ai-review.json'
+    content = {'title': '炒蛋', 'ingredients': [['鸡蛋', '', [0]]], 'seasonings': [], 'questions': [],
+               'steps': [['下锅', '把鸡蛋下锅', [0]], ['炒制', '炒鸡蛋', [0]], ['提示', '鸡蛋下锅炒', [0]]]}
+    initial = reading_review.prepare_revision(folder, content, review_sha256=file_sha256(review))
+    reading_review.save_revision(folder, initial, provider='codex')
+    ctx.store.index_recipes()
+    operation = stage_frames(ctx, [identity], interval=.5)
+    frames = step_media.publish_steps(ctx, operation['id'], identity, {1: 2, 2: 0})
+    checked = {v['step']: v['sha256'] for v in frames}
+    paths = [folder / '.step-media/steps.json', folder / 'recipe.json', folder / 'transcript.json',
+             *(step_media.image_path(folder, h) for h in checked.values())]
+    before = {p: p.read_bytes() for p in paths}
+    moves = {1: 0, 2: 0} if original else {1: 2}
+    dest = 0 if original else 2
+
+    def prepare(grouped):
+        return reading_review.prepare_revision(folder, content, review_sha256=file_sha256(review),
+                                               checked_images=checked, checked_supplements=moves,
+                                               grouped_steps=grouped)
+
+    for invalid in (None, [], [dest, dest], [True], [1], ['2']):
+        with pytest.raises(ValueError):
+            prepare(invalid)
+    prepared = prepare([dest])
+    tampered = deepcopy(prepared)
+    tampered['checked_supplements']['together'] = []
+    with pytest.raises(ValueError):
+        reading_review.save_revision(folder, tampered, provider='codex')
+    batch = ai_review_runner.start_ai_review_batch(ctx.root, only_pending=False, reading=True,
+                                                  reading_revisions={folder: prepared})
+    assert ai_review_runner.run_ai_review_batch(ctx.root, batch['batch_id'], batch['run_token'])['completed'] == 1
+    assert ctx.store.index_recipes(pending_only=True)['indexed'] == 1
+
+    def assets():
+        result = ctx.store.recipe_details([identity])[0]
+        return [(v['step_index'], v['sha256']) for v in result['assets'] if v['kind'] == 'recipe_image']
+
+    expected = ([(dest, file_sha256(photo))] if original else []) + [(dest, checked[2]), (dest, checked[1])]
+    assert assets() == expected
+    assert ctx.store.recipe_details([identity])[0]['steps'][dest]['image_sha256'] == expected[0][1]
+    for mode, size in [('all', len(expected)), ('first', 1), ('none', 0)]:
+        export = build_web_library_payload(ctx.store, image_mode=mode)
+        assert len(export['assets']) == size
+        assert len(export['recipes'][0]['assets']) == size
+    app = create_app(ctx.store.project_root, out_dir=ctx.root, start_background_indexer=False)
+    with TestClient(app) as client:
+        authorize_client(client)
+        client.headers.update({'X-Admin-Request': '1'})
+        root = f'/api/admin/v1/recipes/{identity}'
+        records = client.get(root).json()['supplemental_images']
+        assert [(v['index'], v['sha256']) for v in records] == expected[-2:]
+        for v in records:
+            assert client.get(v['url']).content == before[step_media.image_path(folder, v['sha256'])]
+        assert client.get(root + f'/media/supplement-{dest}-2').status_code == 404
+    assert all(p.read_bytes() == v for p, v in before.items())
+    changed = photo if original else step_media.image_path(folder, checked[2])
+    previous = changed.read_bytes()
+    Image.new('RGB', (80, 64), 'blue').save(changed)
+    ctx.store.index_recipes()
+    assert assets() == ([(0, file_sha256(photo)), (1, checked[1]), (2, checked[2])]
+                        if original else [(1, checked[1])])
+    changed.write_bytes(previous)
+    ctx.store.index_recipes()
+    assert assets() == expected
+
+
 def test_staged_raw_video_bound_to_source_and_reusable_by_selector(kitchen, monkeypatch):
     import shutil
     ctx, folder, _ = kitchen

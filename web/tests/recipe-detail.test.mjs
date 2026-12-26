@@ -23,6 +23,18 @@ test('shared images stay available without displaying duplicate photos in the st
   assert.equal(html.match(/src="\/test\/shared"/g)?.length, 2);
 });
 
+test('multiple verified photos share one step and keep the original first', () => {
+  const html = render({ title: '炒蛋', steps: [{title: '搅拌'}, {title: '入锅', image_sha256: 'egg'}],
+    assets: [
+      {sha256: 'egg', kind: 'recipe_image', step_index: 1},
+      {sha256: 'pan', kind: 'recipe_image', step_index: 1},
+      {sha256: 'other', kind: 'recipe_cover', step_index: 1},
+      {sha256: 'stale', kind: 'recipe_image', step_index: 0},
+    ] });
+  assert.match(html, /入锅.*test\/egg.*图 1.*test\/pan.*图 2/);
+  assert.equal(html.match(/<img/g)?.length, 2);
+});
+
 test('menu distinguishes suggestions from confirmed instructions and stale introductions', () => {
   const html = render({title: '炒蛋', reading_suggestion: true, uncertain_points: ['油量待确认'],
     summary: '原稿错误', dish_info: {method: '原稿错误'}, steps: [{ title: '翻炒', action: '炒匀' }]});

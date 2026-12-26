@@ -338,9 +338,9 @@ def test_incremental_index_reuses_unchanged_candidates_and_detects_changed_image
     calls = []
     build_assets = store._assets_for_recipe
 
-    def assets(folder, payload, recipe_id, *, automatic):
+    def assets(folder, payload, recipe_id, *, automatic, extra_images=()):
         calls.append(folder)
-        return build_assets(folder, payload, recipe_id, automatic=automatic)
+        return build_assets(folder, payload, recipe_id, automatic=automatic, extra_images=extra_images)
 
     monkeypatch.setattr(store, "_assets_for_recipe", assets)
     stable = store.index_recipes()
