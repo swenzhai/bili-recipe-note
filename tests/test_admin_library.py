@@ -185,6 +185,8 @@ def test_browse_is_readonly_uses_index_and_renders_safe_media(library, monkeypat
     assert detail["recipe"]["title"] == "番茄炒蛋"
     assert detail["transcript"][0]["text"] == "准备两个鸡蛋，中火炒熟。"
     assert detail["step_images"][0]["index"] == 0
+    preview = detail["step_images"][0]
+    assert preview["sha256"] == hashlib.sha256(client.get(preview["url"]).content).hexdigest()
     assert client.get(detail["cover_url"], headers={"X-Admin-Request": ""}).status_code == 200
     assert client.get(ROOT + f"/recipes/{recipe_id}/media/step-999").status_code == 404
     assert client.get(ROOT + "/overview").json()["counts"]["total"] == 1

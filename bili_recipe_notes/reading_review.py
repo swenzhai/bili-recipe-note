@@ -427,7 +427,8 @@ def _place_screenshots(folder, reading, document, placements):
 
 def prepare_revision(folder: Path, content: dict, *, review_sha256: str, evidence: dict | None = None,
                      checked_info: dict | None = None, checked_images: dict[int, str] | None = None,
-                     checked_placements: dict[int, tuple[int, str]] | None = None) -> dict:
+                     checked_placements: dict[int, tuple[int, str]] | None = None,
+                     checked_supplements: dict[int, int] | None = None) -> dict:
     state = get_review_state(folder)
     review = state['ai_review']
     target = folder / AI_REVIEW_FILE_NAME
@@ -464,6 +465,13 @@ def prepare_revision(folder: Path, content: dict, *, review_sha256: str, evidenc
         if not isinstance(checked_images, dict) or not all(type(k) is int for k in checked_images):
             raise ValueError('请按步骤编号提供已核对的图片摘要')
         revision['checked_images_sha256'] = checked_images_digest(folder, state, revision, expected=checked_images)
+    if checked_supplements is not None:
+        from .step_media import checked_supplement_layout
+
+        if not isinstance(checked_supplements, dict):
+            raise ValueError('请按补充步骤图原步骤编号提供目标步骤')
+        moves = [[src, dest] for src, dest in checked_supplements.items()]
+        revision['checked_supplements'] = checked_supplement_layout(folder, state, revision, moves)
     return revision
 
 
@@ -471,7 +479,8 @@ def save_revision(folder: Path, revision: dict, *, provider: str) -> dict:
     fields = {'review_sha256', 'version', 'sibling', 'input_fingerprint', 'source_fingerprint',
               'classification', 'source_captions', 'content'}
     optional = {'checked_info_sha256': '菜品介绍', 'checked_images_sha256': '步骤图'}
-    if not isinstance(revision, dict) or not fields <= set(revision) <= fields | set(optional) | {'checked_placements'}:
+    allowed = fields | set(optional) | {'checked_placements', 'checked_supplements'}
+    if not isinstance(revision, dict) or not fields <= set(revision) <= allowed:
         raise ValueError('整理修订字段无效')
     for key, label in optional.items():
         if key in revision and not (isinstance(revision[key], str) and re.fullmatch('[a-f0-9]{64}', revision[key])):
@@ -495,6 +504,13 @@ def save_revision(folder: Path, revision: dict, *, provider: str) -> dict:
             from .step_media import checked_images_digest
 
             checked_images_digest(folder, state, revision, expected=revision['checked_images_sha256'])
+        if 'checked_supplements' in revision:
+            from .step_media import checked_supplement_layout
+
+            layout = revision['checked_supplements']
+            if (not isinstance(layout, dict)
+                    or layout != checked_supplement_layout(folder, state, revision, layout.get('moves'))):
+                raise ValueError('补充步骤图的对应关系已改变')
         if same:
             if 'checked_info_sha256' not in suggestion:
                 return current

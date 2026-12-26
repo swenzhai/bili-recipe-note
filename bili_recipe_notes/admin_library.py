@@ -20,7 +20,7 @@ from .admin_common import AdminContext, inside, read_object, revision
 from . import catalog
 from .cover_policy import MANUALLY_APPROVED_COVER_STATUSES
 from .dish_info import load_dish_info
-from .file_cache import FileFingerprint, file_fingerprint, fingerprint_is_stable
+from .file_cache import FileFingerprint, file_fingerprint, file_sha256, fingerprint_is_stable
 from .frame_selection_service import load_frame_candidate
 from .markdown_writer import render_markdown
 from .obsidian_archive import archive_recipe_to_obsidian, recipe_archive_status
@@ -306,21 +306,23 @@ def create_router(ctx: AdminContext) -> APIRouter:
         note_path = inside(folder / "note.md", folder)
         reading = reading_document(folder, recipe, state)
         state['cover_review'] = load_cover_review(folder, state)
-        supplements = step_media.verified_images(folder, reading or recipe, state['content_fingerprint'])
+        supplements = step_media.display_images(folder, reading or recipe, state)
         result = {"id": recipe_id, "recipe": recipe, "revision": version, "review": state,
                 'reading_recipe': reading,
                 'reading_sources': [item for item, _, _ in _reading_sources(folder, recipe, state, recipe_id)] if reading else [],
                 'supplemental_images': [
                     {'index': index, 'url': media_url(recipe_id, f"supplement-{index}", frame['sha256']),
-                     'page': frame.get('page')} for index, frame in supplements.items()
+                     'sha256': frame['sha256'], 'page': frame.get('page')} for index, frame in supplements.items()
                 ],
                 'quality': asdict(browsing_quality(folder)),
                 "visibility": policy, "note": note_path.read_text(encoding="utf-8") if note_path.is_file() else "",
                 "source": read_object(inside(folder / "source.json", folder), {}),
                 "transcript": read_object(inside(folder / "transcript.json", folder), []),
                 "cover_url": media_url(recipe_id, "cover", version) if _cover_path(folder, recipe) else None,
-                "step_images": [{"index": i, "url": media_url(recipe_id, f"step-{i}", version)}
-                                for i, step in enumerate(recipe.get("steps", [])) if _image_path(folder, step.get("screenshot_path"))],
+                "step_images": [{"index": i, "url": media_url(recipe_id, f"step-{i}", version),
+                                 "sha256": file_sha256(path)}
+                                for i, step in enumerate(recipe.get("steps", []))
+                                if (path := _image_path(folder, step.get("screenshot_path")))],
                 "frame_candidate": candidate, "dish_info": load_dish_info(folder, for_display=True),
                 "original_dish_info": load_dish_info(folder, original=True) if reading else None,
                 "archive_status": recipe_archive_status(folder)}
@@ -342,7 +344,7 @@ def create_router(ctx: AdminContext) -> APIRouter:
         elif kind.startswith('supplement-') and kind[11:].isdecimal() and len(kind) < 18:
             state = get_review_state(folder)
             document = reading_document(folder, recipe, state) or recipe
-            frame = step_media.verified_images(folder, document, state['content_fingerprint']).get(int(kind[11:]))
+            frame = step_media.display_images(folder, document, state).get(int(kind[11:]))
             if frame:
                 path = step_media.image_path(folder, frame['sha256'])
         elif kind.startswith('evidence-') and len(kind) == 73:

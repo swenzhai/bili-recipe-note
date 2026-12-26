@@ -24,6 +24,16 @@ async function compiledModule(name) {
 
 const { RecipeContents, scaledAmount } = await import(await compiledModule("RecipePage.tsx"));
 
+test('step photos are collapsed by digest even when the original URLs differ', () => {
+  const recipe = { title: '炖汤', steps: [{}, {}, {}, {}] };
+  const images = [{ index: 0, url: '/step-0' }, { index: 1, url: '/step-1', sha256: 'shared' },
+    { index: 2, url: '/step-2' }, { index: 3, url: '/step-3', sha256: 'shared' }];
+  const html = renderToStaticMarkup(React.createElement(RecipeContents, { recipe, images }));
+  assert.equal(html.match(/共用配图/g)?.length, 1);
+  assert.match(html, /与第 2 步共用配图<\/summary><img[^>]+step-3/);
+  assert.equal(html.match(/class="adm-step-image"/g)?.length, 4);
+});
+
 test('reading introductions require a matching version or an explicit recheck', () => {
   const recipe = { title: '面包', reading_suggestion: true, steps: [{ title: '预热' }] };
   const render = info => renderToStaticMarkup(React.createElement(RecipeContents, { recipe, info }));

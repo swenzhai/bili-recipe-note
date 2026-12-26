@@ -108,8 +108,8 @@ export type RecipeDetail = {
   source?: Record<string, unknown>;
   transcript?: unknown;
   cover_url?: string | null;
-  step_images?: { index: number; url: string }[];
-  supplemental_images?: { index: number; url: string; page?: number | null }[];
+  step_images?: { index: number; url: string; sha256?: string }[];
+  supplemental_images?: { index: number; url: string; sha256?: string; page?: number | null }[];
   frame_candidate?: Record<string, unknown> | null;
   dish_info?: DishInfo | null;
   original_dish_info?: DishInfo | null;

@@ -13,6 +13,16 @@ const compiled = ts.transpileModule(source, {
 const { RecipeContent, safeSourceUrl } = await import(`data:text/javascript;base64,${Buffer.from(compiled).toString("base64")}`);
 const render = recipe => renderToStaticMarkup(React.createElement(RecipeContent, { recipe, renderImage: (digest, alt) => React.createElement("img", { src: `/test/${digest}`, alt }) }));
 
+test('shared images stay available without displaying duplicate photos in the step list', () => {
+  const html = render({ title: '炖汤', steps: [
+    { title: '备料', image_sha256: 'shared' }, { title: '加水', image_sha256: 'water' },
+    { title: '慢炖', image_sha256: 'shared' },
+  ] });
+  assert.equal(html.match(/共用配图/g)?.length, 1);
+  assert.match(html, /与第 1 步共用配图<\/summary><img[^>]+shared/);
+  assert.equal(html.match(/src="\/test\/shared"/g)?.length, 2);
+});
+
 test('menu distinguishes suggestions from confirmed instructions and stale introductions', () => {
   const html = render({title: '炒蛋', reading_suggestion: true, uncertain_points: ['油量待确认'],
     summary: '原稿错误', dish_info: {method: '原稿错误'}, steps: [{ title: '翻炒', action: '炒匀' }]});

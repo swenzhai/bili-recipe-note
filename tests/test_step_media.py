@@ -124,6 +124,94 @@ def test_inspected_screenshot_follows_its_cue_in_menu_without_replacing_other_im
     assert menu() == [None, digest, None]
 
 
+def test_reviewed_supplements_pin_one_frame_to_its_cited_step_in_menu_and_admin(
+        kitchen, monkeypatch, launch_without_worker, authorize_client):
+    ctx, folder, identity = kitchen
+    atomic_write_json(folder / 'transcript.json', [
+        {'text': '把鸡蛋搅匀', 'start': 1, 'end': 1.5},
+        {'text': '下锅炒', 'start': 1.5, 'end': 2.5},
+        {'text': '搅匀再出锅', 'start': 2.5, 'end': 3},
+    ])
+    mock_answer(monkeypatch, answer('uncertain'))
+    ai_review.review_recipe(folder)
+    set_ai_review_visibility(folder, 'visible')
+    review = folder / 'recipe.ai-review.json'
+    content = {'title': '炒蛋', 'ingredients': [['鸡蛋', '', [0]]], 'seasonings': [], 'questions': [],
+               'steps': [['搅匀', '把鸡蛋搅匀', [0, 2]], ['炒蛋', '下锅炒', [1]],
+                         ['出锅', '搅匀再出锅', [0, 2]], ['提示', '鸡蛋要搅匀', [0, 2]]]}
+    initial = reading_review.prepare_revision(folder, content, review_sha256=file_sha256(review))
+    before = reading_review.save_revision(folder, initial, provider='codex')
+    ctx.store.index_recipes()
+    operation = stage_frames(ctx, [identity], interval=0.5)
+    frames = step_media.publish_steps(ctx, operation['id'], identity, {0: 2, 2: 2, 3: 0})
+    checked = {v['step']: v['sha256'] for v in frames}
+    assert checked[0] == checked[2] != checked[3]
+    manifest = folder / '.step-media/steps.json'
+    original = {p: p.read_bytes() for p in [manifest, folder / 'recipe.json', folder / 'transcript.json',
+                                           *(step_media.image_path(folder, h) for h in checked.values())]}
+
+    def prepare(moves, images=checked):
+        return reading_review.prepare_revision(folder, content, review_sha256=file_sha256(review),
+                                               checked_images=images, checked_supplements=moves)
+
+    for moves in [{}, {False: 1}, {0: True}, {0: 0}, {0: 4}, {5: 0}, {0: 2}, {3: 2}]:
+        with pytest.raises(ValueError):
+            prepare(moves)
+    with pytest.raises(ValueError, match='完整步骤图'):
+        prepare({0: 1}, None)
+    candidate = prepare({0: 1, 2: 1})
+    changed = deepcopy(candidate)
+    changed['checked_supplements']['moves'].pop()
+    with pytest.raises(ValueError, match='对应关系'):
+        reading_review.save_revision(folder, changed, provider='codex')
+    changed = deepcopy(candidate)
+    changed['content']['steps'][0][2].insert(1, 1)
+    with pytest.raises(ValueError, match='对应关系'):
+        reading_review.save_revision(folder, changed, provider='codex')
+    assert load_ai_review(folder) == before
+    task = ai_review_runner.start_ai_review_batch(ctx.root, only_pending=False, reading=True,
+                                                 reading_revisions={folder: candidate})
+    batch = ai_review_runner.run_ai_review_batch(ctx.root, task['batch_id'], task['run_token'])
+    assert batch['completed'] == 1
+    assert list_review_history(folder)[0]['review'] == before
+    assert load_ai_review(folder)['visibility_override'] == 'visible'
+    assert ctx.store.index_recipes(pending_only=True)['indexed'] == 1
+
+    def menu():
+        return [s.get('image_sha256') for s in ctx.store.recipe_details([identity])[0]['steps']]
+
+    assert menu() == [None, checked[0], None, checked[3]]
+    assert set(step_media.verified_images(folder, *step_media._document(ctx, folder))) == set(checked)
+    app = create_app(ctx.store.project_root, out_dir=ctx.root, start_background_indexer=False)
+    with TestClient(app) as client:
+        authorize_client(client)
+        client.headers.update({'X-Admin-Request': '1'})
+        root = f'/api/admin/v1/recipes/{identity}'
+        data = client.get(root).json()
+        urls = {image['index']: image['url'] for image in data['supplemental_images']}
+        assert set(urls) == {1, 3}
+        assert client.get(urls[1]).content == original[step_media.image_path(folder, checked[0])]
+        assert client.get(root + '/media/supplement-0').status_code == 404
+    assert all(p.read_bytes() == content for p, content in original.items())
+    changed = read_json(manifest)
+    changed['images'][0]['pts'] += 1
+    atomic_write_json(manifest, changed)
+    ctx.store.index_recipes()
+    assert menu() == [checked[0], None, checked[2], checked[3]]
+    with pytest.raises(ValueError, match='覆盖'):
+        prepare({0: 1, 2: 1})
+    manifest.write_bytes(original[manifest])
+    ctx.store.index_recipes()
+    assert menu() == [None, checked[0], None, checked[3]]
+    photo = step_media.image_path(folder, checked[0])
+    photo.write_bytes(b'broken')
+    ctx.store.index_recipes()
+    assert menu() == [None, None, None, checked[3]]
+    photo.write_bytes(original[photo])
+    ctx.store.index_recipes()
+    assert menu() == [None, checked[0], None, checked[3]]
+
+
 def test_staged_raw_video_bound_to_source_and_reusable_by_selector(kitchen, monkeypatch):
     import shutil
     ctx, folder, _ = kitchen

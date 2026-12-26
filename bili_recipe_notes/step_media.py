@@ -530,9 +530,89 @@ def verified_images(folder, document, fingerprint):
     return images
 
 
-def illustrated_steps(folder, document, fingerprint):
+def _arrange_supplements(images, document, reading, moves):
+    """Project verified video frames onto individually checked reading steps."""
+    from .reading_review import _time
+
+    if not isinstance(moves, list) or not 0 < len(moves) <= len(images):
+        raise ValueError('补充步骤图对应关系无效')
+    targets = {}
+    for pair in moves:
+        if not isinstance(pair, list) or len(pair) != 2 or not all(type(i) is int for i in pair):
+            raise ValueError('补充步骤图的步骤编号无效')
+        source, dest = pair
+        if source not in images or source in targets or dest == source or not 0 <= dest < len(reading['steps']):
+            raise ValueError('补充步骤图的来源或目标步骤无效')
+        frame = images[source]
+        if 'page' in frame:
+            raise ValueError('不能调整书页摘图的步骤')
+        _check_step(document, dest, {**frame, 'step': dest})
+        when = frame['time']
+        lines = (reading['lines'][index] for index in reading['steps'][dest][2])
+        if not any((line.get('image') == frame['sha256'] and _time(line, 'start') == when) or (
+                'image' not in line and _time(line, 'start') is not None and _time(line, 'end') is not None
+                and _time(line, 'start') <= when < _time(line, 'end')) for line in lines):
+            raise ValueError('补充步骤图未命中目标步骤直接引用的字幕或画面')
+        targets[source] = dest
+
+    result = {}
+    for index, frame in images.items():
+        dest = targets.get(index, index)
+        # A repeated reference may be collapsed only for the exact same source instant and bytes.
+        if dest in result and any(result[dest].get(k) != frame.get(k) for k in ('sha256', 'time', 'pts')):
+            raise ValueError('不能覆盖不同的补充步骤图')
+        result[dest] = {**frame, 'step': dest}
+    return result
+
+
+def _layout_digest(suggestion, moves):
+    return fingerprint_review_content({
+        'images': suggestion['checked_images_sha256'], 'steps': suggestion['content']['steps'],
+        'frames': suggestion['source_captions'], 'moves': moves,
+    })
+
+
+def checked_supplement_layout(folder, state, revision, moves):
+    from .reading_review import load_reading, reading_document
+
+    if 'checked_images_sha256' not in revision:
+        raise ValueError('请先核对完整步骤图清单')
+    candidate = {**state, 'ai_review': {**state['ai_review'], 'reading_suggestion': revision}}
+    reading = load_reading(folder, candidate)
+    document = reading_document(folder, read_json_cached(folder / 'recipe.json'), candidate)
+    if not reading or not document:
+        raise ValueError('补充步骤图缺少有效的整理稿')
+    manifest = _manifest(folder)
+    if revision['checked_images_sha256'] != _reviewed_signature(manifest, document, state['content_fingerprint']):
+        raise ValueError('补充步骤图或整理步骤已改变')
+    _arrange_supplements({v['step']: v for v in manifest['images']}, document, reading, moves)
+    return {'moves': moves, 'sha256': _layout_digest(revision, moves)}
+
+
+def display_images(folder, document, state):
+    """Keep the publication manifest unchanged, even on a subsequent publish_steps call."""
+    from .reading_review import load_reading
+
+    fingerprint = state['content_fingerprint']
+    images = verified_images(folder, document, fingerprint)
+    suggestion = (state.get('ai_review') or {}).get('reading_suggestion') or {}
+    layout = suggestion.get('checked_supplements') if isinstance(suggestion, dict) else None
+    if images and document.get('reading_suggestion') and isinstance(layout, dict):
+        with suppress(OSError, ValueError, KeyError, TypeError, IndexError, AttributeError):
+            manifest = _manifest(folder)
+            if (len(images) == len(manifest['images'])
+                    and suggestion['checked_images_sha256'] == _reviewed_signature(manifest, document, fingerprint)
+                    and layout['sha256'] == _layout_digest(suggestion, layout['moves'])):
+                reading = load_reading(folder, state)
+                if reading:
+                    return _arrange_supplements(images, document, reading, layout['moves'])
+    return images
+
+
+def illustrated_steps(folder, document, fingerprint, *, state=None):
     steps = list(document['steps'])
-    for index, frame in verified_images(folder, document, fingerprint).items():
+    images = display_images(folder, document, state) if state is not None else verified_images(folder, document, fingerprint)
+    for index, frame in images.items():
         path = image_path(folder, frame['sha256']).relative_to(folder).as_posix()
         steps[index] = {**steps[index], 'screenshot_path': path, 'screenshot_status': 'supplemental'}
         if 'page' in frame:

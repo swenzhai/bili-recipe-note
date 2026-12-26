@@ -665,7 +665,8 @@ class MobileSyncStore(RecipeIndex, MealOperations, PracticeOperations):
             if isinstance(payload.get(section), list):
                 payload[section] = [{'name': item} if isinstance(item, str) else item for item in payload[section]]
         if has_supplements:
-            payload["steps"] = step_media.illustrated_steps(folder, payload, review_state["content_fingerprint"])
+            payload["steps"] = step_media.illustrated_steps(folder, payload, review_state["content_fingerprint"],
+                                                             state=review_state)
         payload.pop("dish_info", None)
         dish_info = load_dish_info(folder, original=reading is None, for_display=True)
         if dish_info:

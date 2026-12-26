@@ -13,6 +13,13 @@ export function RecipeContent({ recipe, renderImage }: { recipe: Recipe; renderI
   const summary = info?.summary || (!recipe.reading_suggestion && recipe.summary) || (names.length ? `主要用料：${names.join("、")}。` : "这道菜暂时没有单独的介绍，可查看下方做法。");
   const method = info?.method || (recipe.steps || []).map(step => step.title || step.action).filter(Boolean).slice(0, 4).join(" → ");
   const source = safeSourceUrl(recipe.source_url);
+  function illustration(digest: string, index: number, alt: string) {
+    const first = recipe.steps?.findIndex(step => step.image_sha256 === digest);
+    const picture = renderImage?.(digest, alt);
+    return picture && first != null && first >= 0 && first < index
+      ? <details><summary>与第 {first + 1} 步共用配图</summary>{picture}</details>
+      : picture;
+  }
   const sourceLink = (source || recipe.creator_name || recipe.uploader) && <p className="recipeSource">{(recipe.creator_name || recipe.uploader) && <span>菜谱来源：{recipe.creator_name || recipe.uploader}</span>}{source && <a href={source} target="_blank" rel="noreferrer">查看原视频 ↗</a>}</p>;
   if (recipe.reading_suggestion && !recipe.steps?.length && !names.length && !recipe.seasonings?.length) {
     return <>
@@ -47,7 +54,7 @@ export function RecipeContent({ recipe, renderImage }: { recipe: Recipe; renderI
         <span className="stepNumber" aria-hidden="true">{index + 1}</span><div><h3>{step.title || `第 ${index + 1} 步`}</h3>
           {step.action && <p>{step.action}</p>}{(step.heat || step.duration) && <p className="stepTiming">{[step.heat, step.duration].filter(Boolean).join(" · ")}</p>}
           {step.tips && <p className="stepTip">提示：{step.tips}</p>}
-          {step.image_sha256 && renderImage?.(step.image_sha256, `${recipe.title}：${step.title || `第 ${index + 1} 步`}`)}
+          {step.image_sha256 && illustration(step.image_sha256, index, `${recipe.title}：${step.title || `第 ${index + 1} 步`}`)}
           {step.image_sha256 && renderImage && step.screenshot_page && <small>原书摘图 · PDF 第 {step.screenshot_page} 页</small>}
         </div></li>)}</ol> : <p className="hint">这道菜暂时没有详细步骤。</p>}
     </section>
