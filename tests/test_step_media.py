@@ -161,6 +161,19 @@ def test_book_excerpts_support_reading_only_and_expire_with_scope_or_image(tmp_p
     assert doc['title'] == '小面包' and doc['steps'][0]['screenshot_page'] == 1
     assert 'PDF 第 1 页' in doc['steps'][0]['evidence'] and '字幕' not in doc['steps'][0]['evidence']
     assert doc['steps'][0]['start_time'] is None
+    info = dish_info.generate_dish_info(folder, prepared=dish_info.prepare_dish_info(
+        folder, summary='小面包', method='预热烤箱。'))
+    manifest = folder / '.step-media/steps.json'
+    before = manifest.read_bytes()
+    checked = reading_review.prepare_revision(
+        folder, {**content, 'steps': [['预热烤箱', '预热至191℃。', [0]]]},
+        review_sha256=file_sha256(folder / 'recipe.ai-review.json'), evidence=evidence,
+        checked_info=info, checked_images={0: frame['sha256']})
+    reading_review.save_revision(folder, checked, provider='codex')
+    ctx.store.index_recipes()
+    revised = ctx.store.recipe_details([identity])[0]
+    assert revised['steps'][0]['title'] == '预热烤箱' and revised['steps'][0]['image_sha256'] == frame['sha256']
+    assert revised['dish_info']['method'] == info['method'] and manifest.read_bytes() == before
     assert not (folder / 'transcript.json').exists() and (folder / 'recipe.json').read_bytes() == original
     assert load_ai_review(folder)['visibility_override'] == 'visible'
     atomic_write_json(folder / 'recipe.json', {**source, 'pdf_pages': {'start': 1, 'end': 2}})
@@ -426,6 +439,74 @@ def test_revision_can_select_verified_original_when_current_intro_is_inaccurate(
     fresh = introduce('最新介绍')
     assert fresh == dish_info.load_dish_info(folder)
     assert dish_info.load_dish_info(folder, original=True) == original
+
+
+@pytest.mark.parametrize('recover_previous', [False, True])
+def test_checked_step_images_follow_only_the_verified_reading(kitchen, monkeypatch, launch_without_worker, recover_previous):
+    ctx, folder, identity = kitchen
+    mock_answer(monkeypatch, answer('uncertain'))
+    ai_review.review_recipe(folder)
+    review_path = folder / 'recipe.ai-review.json'
+    first = {'title': '炒鸡蛋', 'steps': [['炒制', '把鸡蛋下锅炒。', [0]]],
+             'ingredients': [['鸡蛋', '', [0]]], 'seasonings': [], 'questions': []}
+    revision = reading_review.prepare_revision(folder, first, review_sha256=file_sha256(review_path))
+    reading_review.save_revision(folder, revision, provider='codex')
+    operation = stage_frames(ctx, [identity], interval=0.5)
+    published = step_media.publish_steps(ctx, operation['id'], identity, {0: 2})[0]
+    digest = published['sha256']
+    media = step_media.image_path(folder, digest)
+    path = folder / '.step-media/steps.json'
+    originals = {p: p.read_bytes() for p in [media, path, folder / 'recipe.json', folder / 'transcript.json']}
+    corrected = {**first, 'steps': [['下锅', '鸡蛋下锅炒。', [0]]]}
+    if recover_previous:
+        unbound = reading_review.prepare_revision(folder, corrected, review_sha256=file_sha256(review_path))
+        reading_review.save_revision(folder, unbound, provider='codex')
+        assert not step_media.verified_images(folder, *step_media._document(ctx, folder))
+    ctx.store.index_recipes()
+    sha = file_sha256(review_path)
+    for wrong in ({}, {1: digest}, {0: 'e' * 64}, {False: digest}):
+        with pytest.raises(ValueError, match='图片摘要|步骤图'):
+            reading_review.prepare_revision(folder, corrected, review_sha256=sha, checked_images=wrong)
+    checked = reading_review.prepare_revision(folder, corrected, review_sha256=sha, checked_images={0: digest})
+    with pytest.raises(ValueError, match='步骤图'):
+        reading_review.save_revision(folder, {**checked, 'content': first}, provider='codex')
+    media.write_bytes(b'changed')
+    with pytest.raises(ValueError, match='步骤图'):
+        reading_review.save_revision(folder, checked, provider='codex')
+    media.write_bytes(originals[media])
+    manifest = read_json(path)
+    atomic_write_json(path, {**manifest, 'signature': 'b' * 64})
+    with pytest.raises(ValueError, match='原始来源'):
+        reading_review.prepare_revision(folder, corrected, review_sha256=sha, checked_images={0: digest})
+    atomic_write_json(path, {**manifest, 'images': [dict(published, time=3)]})
+    with pytest.raises(ValueError, match='时间范围'):
+        reading_review.prepare_revision(folder, corrected, review_sha256=sha, checked_images={0: digest})
+    path.write_bytes(originals[path])
+    assert file_sha256(review_path) == sha
+    before = load_ai_review(folder)
+    batch = ai_review_runner.start_ai_review_batch(ctx.root, reading=True, reading_revisions={folder: checked},
+                                                 only_pending=False)
+    done = ai_review_runner.run_ai_review_batch(ctx.root, batch['batch_id'], batch['run_token'])
+    assert done['completed'] == 1, done
+    assert list_review_history(folder)[0]['review'] == before
+    assert reading_review.save_revision(folder, checked, provider='codex') == load_ai_review(folder)
+    assert all(p.read_bytes() == data for p, data in originals.items())
+    ctx.store.index_recipes(pending_only=True)
+    updated = ctx.store.recipe_details([identity])[0]
+    assert updated['steps'][0]['image_sha256'] == digest and updated['steps'][0]['title'] == '下锅'
+    doc, fp = step_media._document(ctx, folder)
+    assert step_media.verified_images(folder, doc, fp) == {0: published}
+    assert not step_media.verified_images(folder, doc, 'stale')
+    assert not step_media.verified_images(folder, {**doc, 'steps': [dict(doc['steps'][0], action='其他')]}, fp)
+    atomic_write_json(path, {**manifest, 'images': [dict(published, time=1.25)]})
+    assert not step_media.verified_images(folder, doc, fp)
+    path.write_bytes(originals[path])
+    media.write_bytes(b'damaged')
+    ctx.store.index_recipes()
+    assert not ctx.store.recipe_details([identity])[0]['steps'][0].get('image_sha256')
+    media.write_bytes(originals[media])
+    ctx.store.index_recipes()
+    assert ctx.store.recipe_details([identity])[0]['steps'][0]['image_sha256'] == digest
 
 
 def test_source_subtitle_revision_queue_is_independent_and_expires(kitchen, monkeypatch, launch_without_worker):

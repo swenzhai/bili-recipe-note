@@ -20,7 +20,7 @@ from .downloader import download_cover_video, download_lowres_video
 from .file_cache import file_sha256, read_json_cached
 from .frame_selection_service import _existing_video, _in_ranges, _recipe_time_ranges
 from .recipe_models import RecipeStep
-from .review_policy import get_review_state
+from .review_policy import fingerprint_review_content, get_review_state, list_review_history
 from .screenshot import MAX_SAVED_STEP_IMAGES, optimize_screenshot_image, score_screenshot, step_candidate_timestamps
 from .storage import atomic_write_bytes, atomic_write_json, file_lock, read_json
 from .video_sources import parse_source
@@ -444,11 +444,78 @@ def _check_step(document, index, frame):
         raise ValueError('截图不在步骤时间范围内')
 
 
+def _reviewed_signature(manifest, document, fingerprint):
+    return fingerprint_review_content({'manifest': manifest, 'steps': _signature(document, fingerprint)})
+
+
+def _known_signature(folder, recipe, state, manifest):
+    """The old illustrations must belong to this source, including after a previous revision."""
+    from .reading_review import reading_document
+
+    fingerprint = state['content_fingerprint']
+    old = manifest['signature']
+    if _signature(recipe, fingerprint) == old:
+        return True
+    current = state['ai_review']
+    active = reading_document(folder, recipe, state)
+    if active and (_signature(active, fingerprint) == old or
+                   current['reading_suggestion'].get('checked_images_sha256') ==
+                   _reviewed_signature(manifest, active, fingerprint)):
+        return True
+    for snapshot in list_review_history(folder):
+        prior = snapshot['review']
+        if prior.get('input_fingerprint') != current['input_fingerprint']:
+            continue
+        previous = reading_document(folder, recipe, {**state, 'ai_review': prior})
+        if previous and _signature(previous, fingerprint) == old:
+            return True
+    return False
+
+
+def checked_images_digest(folder, state, revision, *, expected):
+    """Check all selected images against both their original source and the proposed steps."""
+    from .reading_review import reading_document
+
+    manifest = _manifest(folder)
+    recipe = read_json_cached(folder / 'recipe.json')
+    if not manifest['images'] or not _known_signature(folder, recipe, state, manifest):
+        raise ValueError('未能确认步骤图的原始来源')
+    review = {**state['ai_review'], 'reading_suggestion': revision}
+    document = reading_document(folder, recipe, {**state, 'ai_review': review})
+    if not document:
+        raise ValueError('步骤图缺少有效的整理稿')
+    checked = {}
+    for frame in manifest['images']:
+        index = frame['step']
+        _check_step(document, index, frame)
+        digest = frame['sha256']
+        if index in checked or file_sha256(image_path(folder, digest)) != digest:
+            raise ValueError('步骤图重复或已改变')
+        checked[index] = digest
+    binding = _reviewed_signature(manifest, document, state['content_fingerprint'])
+    if expected != checked and expected != binding:
+        raise ValueError('已核对的步骤图、清单或整理步骤已改变')
+    return binding
+
+
 def verified_images(folder, document, fingerprint):
     try:
         manifest = _manifest(folder)
-        if not fingerprint or manifest.get('signature') != _signature(document, fingerprint):
+        if not fingerprint:
             return {}
+        if manifest.get('signature') != _signature(document, fingerprint):
+            if not document.get('reading_suggestion'):
+                return {}
+            from .reading_review import reading_document
+
+            state = get_review_state(folder)
+            reading = (state['ai_review'] or {}).get('reading_suggestion') or {}
+            if (fingerprint != state['content_fingerprint']
+                    or reading.get('checked_images_sha256') != _reviewed_signature(manifest, document, fingerprint)):
+                return {}
+            active = reading_document(folder, read_json_cached(folder / 'recipe.json'), state)
+            if not active or _signature(active, fingerprint) != _signature(document, fingerprint):
+                return {}
     except (OSError, KeyError, ValueError, TypeError, AttributeError):
         return {}
     images = {}

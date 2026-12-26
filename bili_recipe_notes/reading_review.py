@@ -293,7 +293,7 @@ def reading_document(folder: Path, recipe: dict, state: dict) -> dict | None:
 
 
 def prepare_revision(folder: Path, content: dict, *, review_sha256: str, evidence: dict | None = None,
-                     checked_info: dict | None = None) -> dict:
+                     checked_info: dict | None = None, checked_images: dict[int, str] | None = None) -> dict:
     state = get_review_state(folder)
     review = state['ai_review']
     target = folder / AI_REVIEW_FILE_NAME
@@ -315,23 +315,38 @@ def prepare_revision(folder: Path, content: dict, *, review_sha256: str, evidenc
         if not isinstance(checked_info, dict):
             raise ValueError('请提供已核对的完整菜品介绍')
         revision['checked_info_sha256'] = checked_info_digest(folder, {**checked, 'lines': lines}, expected=checked_info)
+    if checked_images is not None:
+        from .step_media import checked_images_digest
+
+        if not isinstance(checked_images, dict) or not all(type(k) is int for k in checked_images):
+            raise ValueError('请按步骤编号提供已核对的图片摘要')
+        revision['checked_images_sha256'] = checked_images_digest(folder, state, revision, expected=checked_images)
     return revision
 
 
 def save_revision(folder: Path, revision: dict, *, provider: str) -> dict:
     fields = {'review_sha256', 'version', 'sibling', 'input_fingerprint', 'source_fingerprint',
               'classification', 'source_captions', 'content'}
-    if not isinstance(revision, dict) or set(revision) not in (fields, fields | {'checked_info_sha256'}):
+    optional = {'checked_info_sha256': '菜品介绍', 'checked_images_sha256': '步骤图'}
+    if not isinstance(revision, dict) or not fields <= set(revision) <= fields | set(optional):
         raise ValueError('整理修订字段无效')
-    if 'checked_info_sha256' in revision and not re.fullmatch('[a-f0-9]{64}', str(revision['checked_info_sha256'])):
-        raise ValueError('已核对的菜品介绍摘要无效')
+    for key, label in optional.items():
+        if key in revision and not (isinstance(revision[key], str) and re.fullmatch('[a-f0-9]{64}', revision[key])):
+            raise ValueError(f'已核对的{label}摘要无效')
     target = folder / AI_REVIEW_FILE_NAME
     with file_lock(target):
         state = get_review_state(folder)
         current = state['ai_review']
         suggestion = {key: value for key, value in revision.items() if key != 'review_sha256'}
         reading = (current or {}).get('reading_suggestion') or {}
-        if current and all(reading.get(key) == value for key, value in suggestion.items()) and load_reading(folder, state):
+        same = current and all(reading.get(key) == value for key, value in suggestion.items()) and load_reading(folder, state)
+        if not current or target.is_symlink() or (not same and file_sha256(target) != revision['review_sha256']):
+            raise ValueError('审核记录已更新或失效，请重新核对')
+        if 'checked_images_sha256' in revision:
+            from .step_media import checked_images_digest
+
+            checked_images_digest(folder, state, revision, expected=revision['checked_images_sha256'])
+        if same:
             if 'checked_info_sha256' not in suggestion:
                 return current
             from .dish_info import load_dish_info
@@ -339,8 +354,6 @@ def save_revision(folder: Path, revision: dict, *, provider: str) -> dict:
             if load_dish_info(folder):
                 return current
             raise ValueError('已核对的菜品介绍发生变化或已失效')
-        if not current or target.is_symlink() or file_sha256(target) != revision['review_sha256']:
-            raise ValueError('审核记录已更新或失效，请重新核对')
         inputs = _inputs(folder, revision['sibling'])
         if (revision['version'] != VERSION or revision['input_fingerprint'] != current['input_fingerprint']
                 or revision['source_fingerprint'] != fingerprint_review_inputs(inputs)
