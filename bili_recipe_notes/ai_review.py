@@ -234,6 +234,8 @@ def review_recipe(
             payload["manual_review"] = current["manual_review"]
         if isinstance(current.get('reading_suggestion'), dict) and current.get('input_fingerprint') == fingerprint:
             payload['reading_suggestion'] = current['reading_suggestion']
+        if isinstance(current.get('cover_review'), dict) and current.get('input_fingerprint') == fingerprint:
+            payload['cover_review'] = current['cover_review']
         if prepared and prepared['keep_reading_gap']:
             from .reading_review import load_reading
 

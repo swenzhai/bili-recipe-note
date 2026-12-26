@@ -17,7 +17,7 @@ ALIASES = {'西红柿': '番茄', '洋芋': '土豆', '马铃薯': '土豆', '�
 def initialize(connection: sqlite3.Connection) -> None:
     existing = {row[1] for row in connection.execute('PRAGMA table_info(admin_recipe_cards)')}
     for name, kind in {'title': 'TEXT', 'category': 'TEXT', 'creator': 'TEXT', 'confirmed': 'INTEGER',
-                       'pending': 'INTEGER', 'covered': 'INTEGER', 'score': 'INTEGER', 'minutes': 'INTEGER',
+                       'pending': 'INTEGER', 'covered': 'INTEGER', 'cover_verdict': 'TEXT', 'score': 'INTEGER', 'minutes': 'INTEGER',
                        'search_text': 'TEXT', 'updated': 'TEXT', 'published': 'INTEGER', 'source_hash': 'TEXT'}.items():
         if name not in existing:
             connection.execute(f'ALTER TABLE admin_recipe_cards ADD COLUMN {name} {kind}')
@@ -113,17 +113,18 @@ def update_card(connection, identity, folder, hidden, document, payload, score, 
                                *sorted(ingredients), *steps]))
     connection.execute('''
         INSERT INTO admin_recipe_cards(id,output_folder,hidden,card_json,title,category,creator,confirmed,
-            pending,covered,score,minutes,search_text,source_hash,updated,published)
-        VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,COALESCE((SELECT updated_at FROM recipes WHERE id=?),''),
+            pending,covered,cover_verdict,score,minutes,search_text,source_hash,updated,published)
+        VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,COALESCE((SELECT updated_at FROM recipes WHERE id=?),''),
             COALESCE((SELECT published FROM recipes WHERE id=?),1))
         ON CONFLICT(id) DO UPDATE SET output_folder=excluded.output_folder,hidden=excluded.hidden,
             card_json=excluded.card_json,title=excluded.title,category=excluded.category,creator=excluded.creator,
             confirmed=excluded.confirmed,pending=excluded.pending,covered=excluded.covered,score=excluded.score,
+            cover_verdict=excluded.cover_verdict,
             minutes=excluded.minutes,search_text=excluded.search_text,source_hash=excluded.source_hash,
             updated=excluded.updated,published=excluded.published
     ''', (identity, folder, hidden, document, card['title'], card['category'], card['creator_name'],
           review.get('manual_completed'), review.get('needs_confirmation'),
-          card['payload'].get('cover_image_status') in COVER_DECIDED, score, _minutes(payload.get('total_time')),
+          card['payload'].get('cover_image_status') in COVER_DECIDED, card.get('cover_verdict'), score, _minutes(payload.get('total_time')),
           text, content_hash, identity, identity))
     previous = {row[0] for row in connection.execute('SELECT name FROM recipe_ingredients WHERE recipe_id=?', (identity,))}
     connection.executemany('DELETE FROM recipe_ingredients WHERE recipe_id=? AND name=?',
@@ -156,7 +157,8 @@ def overview(store):
         if not _ready(connection):
             return None
         counts = connection.execute('''SELECT count(*) AS total,sum(hidden) AS hidden,
-            sum(published AND NOT hidden) AS published,sum(NOT hidden AND NOT covered) AS cover_pending,
+            sum(published AND NOT hidden) AS published,
+            sum(NOT hidden AND NOT covered AND cover_verdict IS NOT 'matched') AS cover_pending,
             CASE WHEN count(pending)=count(*) THEN sum(pending) END AS review_pending FROM admin_recipe_cards''').fetchone()
         return dict(counts), _rows(connection, 'card.hidden=0', [], 'card.updated DESC,card.id', 6)
 
@@ -175,6 +177,11 @@ def browse(store, query, category, visibility, published, page, page_size, revie
             if value is not None:
                 clauses.append(f'card.{column}=?')
                 params.append(value)
+        if cover_status == 'pending':
+            clauses.append("card.cover_verdict IS NOT 'matched'")
+        elif cover_status in ('reviewed', 'flagged'):
+            clauses.append('card.cover_verdict=?')
+            params.append('matched' if cover_status == 'reviewed' else 'needs_review')
         tokens = set()
         for term in normalize(query).split():
             minutes = re.fullmatch(r'(\d{1,4})分钟以内', term)

@@ -31,6 +31,7 @@ from .quality import browsing_quality
 from .reading_review import reading_document
 from . import step_media
 from .review_policy import get_review_state, review_content_fingerprint
+from .ai_cover_review import load_cover_review
 from .screenshot import crop_screenshot_box_content
 from .storage import atomic_write_bytes, atomic_write_json, atomic_write_text, file_lock
 
@@ -130,6 +131,7 @@ def _summary(row: dict, root: Path) -> dict:
             pass
     return {key: row[key] for key in ("id", "title", "category", "creator_name", "published", "recommended", "hidden", "updated_at")} | {
         "cover_status": recipe.get("cover_image_status") or "unreviewed",
+        "cover_verdict": row.get('cover_verdict'),
         "cover_url": media_url(row["id"], "thumbnail", version) if version else None,
         "review_status": "confirmed" if state["manual_completed"] else "needs_review" if state["needs_confirmation"] else "reviewed",
         "tags": recipe.get("tags", []), "cuisine": recipe.get("cuisine", ""),
@@ -177,7 +179,8 @@ def create_router(ctx: AdminContext) -> APIRouter:
         return {"counts": {
             "total": len(rows), "published": sum(row["published"] and not row["hidden"] for row in rows),
             "hidden": sum(row["hidden"] for row in rows),
-            "cover_pending": sum(not row["hidden"] and row["payload"].get("cover_image_status") not in COVER_DECIDED for row in rows),
+            "cover_pending": sum(not row["hidden"] and row["payload"].get("cover_image_status") not in COVER_DECIDED
+                                 and row.get("cover_verdict") != "matched" for row in rows),
             "review_pending": (sum(row["review_state"]["needs_confirmation"] for row in rows)
                                if all(row["review_state"] for row in rows) else None),
         }, "recent": [_summary(row, ctx.store.out_dir) for row in recent], "indexing": ctx.indexer.snapshot()}
@@ -186,7 +189,8 @@ def create_router(ctx: AdminContext) -> APIRouter:
     def recipes(q: str = "", category: str = "", visibility: Literal["visible", "hidden", "all"] = "visible",
                 published: Literal["all", "true", "false"] = "all", page: int = Query(1, ge=1),
                 page_size: int = Query(24, ge=1, le=100),
-                review_status: Literal['', 'pending', 'reviewed', 'confirmed', 'unconfirmed'] = "", cover_status: str = "",
+                review_status: Literal['', 'pending', 'reviewed', 'confirmed', 'unconfirmed'] = "",
+                cover_status: Literal['', 'pending', 'reviewed', 'flagged', 'confirmed', 'unconfirmed'] = "",
                 quality: Literal['', 'high', 'medium', 'low'] = ''):
         if len(q) > 512 or len(q.split()) > 32:
             raise HTTPException(422, '请将搜索内容限制在 512 字、32 项以内')
@@ -203,6 +207,9 @@ def create_router(ctx: AdminContext) -> APIRouter:
                 and (not category or row["category"] == category)
                 and (published == "all" or row["published"] == (published == "true"))
                 and (not cover_status or (row["payload"].get("cover_image_status") in COVER_DECIDED) == (cover_status == "confirmed"))
+                and (cover_status != "pending" or row.get("cover_verdict") != "matched")
+                and (cover_status != "reviewed" or row.get("cover_verdict") == "matched")
+                and (cover_status != "flagged" or row.get("cover_verdict") == "needs_review")
                 and all(term in " ".join([row["title"], row["creator_name"], row["category"], str(row["payload"].get("tags", [])),
                                           row["ingredients"]]).casefold() for term in terms)]
         if review_status:
@@ -254,6 +261,7 @@ def create_router(ctx: AdminContext) -> APIRouter:
                 candidate["candidate_revision"] = _frame_revision(image, image_path.read_bytes())
         note_path = inside(folder / "note.md", folder)
         reading = reading_document(folder, recipe, state)
+        state['cover_review'] = load_cover_review(folder, state)
         supplements = step_media.verified_images(folder, reading or recipe, state['content_fingerprint'])
         result = {"id": recipe_id, "recipe": recipe, "revision": version, "review": state,
                 'reading_recipe': reading,

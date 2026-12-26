@@ -607,3 +607,31 @@ def test_retry_new_configuration_retains_review_and_latest_manual_decisions(monk
     assert record["manual_review"]["items"]["steps:0"]["verdict"] == "supported"
     assert len(finished["items"][0]["attempts"]) == 2
     assert policy.list_review_history(folder)[0]["review"]["visibility_override"] == "visible"
+
+
+def test_checked_cover_batch_is_independent_and_skips_valid_decisions(tmp_path, launch_without_worker, monkeypatch):
+    from bili_recipe_notes import ai_cover_review, ai_review, review_policy
+
+    folder = write_recipe(tmp_path)
+    stale = write_recipe(tmp_path, 'stale')
+    for f in (folder, stale):
+        ai_review.review_recipe(f, prepared=ai_review.prepare_review(f, answer()))
+    img = tmp_path / 'cover.png'
+    img.write_bytes(b'test')
+    monkeypatch.setattr(ai_cover_review, 'automatic_cover',
+                        lambda folder: {'image_path': str(img), 'source_type': 'video'})
+    options = dict(title='炒鸡蛋', verdict='matched', reason='可见盛盘的炒蛋', source_kind='video_frame',
+                   image_sha256=ai_cover_review.file_sha256(img))
+    checked = {f: ai_cover_review.prepare_cover_review(f, **options) for f in (stale, folder)}
+    with pytest.raises(ValueError):
+        runner.start_ai_review_batch(tmp_path, cover_reviews=checked, reading=True)
+    task = runner.start_ai_review_batch(tmp_path, cover_reviews=checked, run_limit=1)
+    review_policy.set_ai_review_visibility(stale, 'visible')
+    result = runner.run_ai_review_batch(tmp_path, task['batch_id'], task['run_token'])
+    assert result['failed'] == 1 and result['status'] == 'paused'
+    assert not ai_cover_review.load_cover_review(stale)
+    resumed = runner.resume_ai_review_batch(tmp_path, task['batch_id'], run_limit=0)
+    result = runner.run_ai_review_batch(tmp_path, task['batch_id'], resumed['run_token'])
+    assert result['completed'] == 1 and result['items'][1]['cover_verdict'] == 'matched'
+    assert runner.start_ai_review_batch(tmp_path, cover_reviews={folder: checked[folder]})['total'] == 0
+    assert runner.start_ai_review_batch(tmp_path, retry_failed=True)['total'] == 0

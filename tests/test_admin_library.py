@@ -664,3 +664,60 @@ def test_ingredient_index_reclaims_only_last_reference_and_old_unused_names(libr
         atomic_write_json(path, dict(json.loads(path.read_text()), ingredients=[{'name': '西红柿'}]))
         assert not store.index_recipes(pending_only=True)['errors']
         assert names() == ({'鸡蛋', '番茄'} if dish == folder else {'番茄'})
+
+
+@pytest.mark.parametrize('verdict', ['matched', 'needs_review'])
+def test_cover_assessment_binds_display_without_changing_manual_decisions_or_mobile_data(library, verdict, monkeypatch):
+    from bili_recipe_notes import ai_cover_review, ai_review, review_policy, catalog
+
+    app, client, folder, identity = library
+    store = app.state.store
+    path, image = synthetic_uncertain_frame(app, folder)
+    manifest = json.loads(path.read_text())
+    manifest.update(source_type='generated', synthetic=True, timestamp=None, time_ranges=None)
+    path.write_text(json.dumps(manifest))
+    decision = dict(status='completed', classification='recipe', confidence=0.99, tags=[], visibility='visible',
+                    reason='有原文依据', evidence=[{'text': '准备两个鸡蛋，中火炒熟。', 'start': 0}],
+                    item_checks=[dict(id='ingredients:0', verdict='supported', reason='有“准备两个鸡蛋”'),
+                                 dict(id='steps:0', verdict='supported', reason='有“中火炒熟”')])
+    ai_review.review_recipe(folder, prepared=ai_review.prepare_review(folder, decision))
+    set_ai_review_visibility(folder, 'visible')
+    assert not store.index_recipes()['errors']
+    original = {p: p.read_bytes() for p in [image, path, folder/'recipe.json', folder/'note.md', folder/'recipe.review.json']}
+    before = review_policy.load_ai_review(folder)
+    info = dict(source_kind='ai_generated', title='番茄炒蛋', image_sha256=hashlib.sha256(image.read_bytes()).hexdigest(),
+                verdict=verdict, reason='已对照画面与菜名')
+    for field, invalid in [('source_kind', 'video_frame'), ('title', '另一道菜'), ('verdict', 'manual'),
+                           ('reason', ''), ('image_sha256', 'f'*64)]:
+        with pytest.raises(ValueError):
+            ai_cover_review.prepare_cover_review(folder, **{**info, field: invalid})
+    prepared = ai_cover_review.prepare_cover_review(folder, **info)
+    current = ai_cover_review.save_cover_review(folder, prepared, provider='codex')
+    assert ai_cover_review.save_cover_review(folder, prepared, provider='codex') == current
+    assert {k: v for k, v in current.items() if k != 'cover_review'} == before
+    assert review_policy.list_review_history(folder)[0]['review'] == before
+    assert not review_policy.get_review_state(folder)['manual_completed']
+    assert all(p.read_bytes() == content for p, content in original.items())
+    assert store.index_recipes(pending_only=True)['changed'] == 0
+    assert client.get(ROOT + f'/recipes/{identity}').json()['review']['cover_review']['verdict'] == verdict
+    for indexed in (True, False):
+        if not indexed:
+            monkeypatch.setattr(catalog, 'browse', lambda *args: None)
+            monkeypatch.setattr(catalog, 'overview', lambda *args: None)
+        assert client.get(ROOT + '/overview').json()['counts']['cover_pending'] == int(verdict != 'matched')
+        for scope, n in [('reviewed', verdict == 'matched'), ('pending', verdict != 'matched'),
+                         ('unconfirmed', 1), ('confirmed', 0), ('flagged', verdict == 'needs_review')]:
+            assert client.get(ROOT + '/recipes?cover_status=' + scope).json()['total'] == n
+    saved = ai_review.review_recipe(folder, prepared=ai_review.prepare_review(folder, decision), only_pending=False)
+    assert saved['cover_review'] == current['cover_review']
+    stale = ai_cover_review.prepare_cover_review(folder, **{**info, 'reason': '另一意见'})
+    set_ai_review_visibility(folder, 'hidden')
+    with pytest.raises(ValueError, match='更新'):
+        ai_cover_review.save_cover_review(folder, stale, provider='codex')
+    assert review_policy.get_review_state(folder)['hidden']
+    Image.new('RGB', (1000, 800), 'green').save(image)
+    assert ai_cover_review.load_cover_review(folder) is None
+    with pytest.raises(ValueError, match='失效'):
+        ai_cover_review.save_cover_review(folder, prepared, provider='codex')
+    assert not store.index_recipes()['errors']
+    assert not store.list_management_cards()[0].get('cover_verdict')

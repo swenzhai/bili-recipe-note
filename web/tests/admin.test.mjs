@@ -49,7 +49,7 @@ test('reading suggestions link the action to its source and distinguish incomple
 const { libraryQuery } = await import(await compiledModule("LibraryPage.tsx"));
 const { RecipeCard } = await import(await compiledModule("HomePage.tsx"));
 const { default: TasksPage, GenerationDishes, queueOptions, controlOptions, matchesTaskFilter, taskExecutionLabels } = await import(await compiledModule("TasksPage.tsx"));
-const { aiFrameCandidates, queueQuery } = await import(await compiledModule("ReviewPage.tsx"));
+const { aiFrameCandidates, queueQuery, CoverAssessment } = await import(await compiledModule("ReviewPage.tsx"));
 const { default: AcquisitionPage } = await import(await compiledModule("AcquisitionPage.tsx"));
 
 test("acquisition accepts video links, share text and local MP4", () => {
@@ -280,4 +280,14 @@ test("review queues keep unresolved work separate from all unconfirmed items", (
   assert.equal(queueQuery('cover', 'pending', '', 1).get('visibility'), 'visible');
   assert.equal(queueQuery('cover', 'unconfirmed', '', 1).get('visibility'), 'all');
   assert.equal(queueQuery('cover', 'hidden', '', 1).get('visibility'), 'hidden');
+});
+
+test("AI cover assessment stays separate from photo provenance and manual approval", () => {
+  assert.equal(queueQuery('cover', 'reviewed', '', 1).get('cover_status'), 'reviewed');
+  assert.equal(queueQuery('cover', 'flagged', '', 1).get('cover_status'), 'flagged');
+  assert.equal(queueQuery('cover', 'unconfirmed', '', 1).get('cover_status'), 'unconfirmed');
+  assert.equal(renderToStaticMarkup(React.createElement(CoverAssessment)), '');
+  const assessment = { title: '炒蛋', source_kind: 'ai_generated', reason: '只见食材', verdict: 'needs_review' };
+  const html = renderToStaticMarkup(React.createElement(CoverAssessment, { assessment }));
+  for (const label of ['AI 建议复核', '炒蛋', '只见食材', '非实拍', '未经人工确认']) assert.match(html, new RegExp(label));
 });
