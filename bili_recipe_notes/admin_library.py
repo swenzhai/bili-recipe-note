@@ -185,7 +185,8 @@ def create_router(ctx: AdminContext) -> APIRouter:
     @router.get("/recipes")
     def recipes(q: str = "", category: str = "", visibility: Literal["visible", "hidden", "all"] = "visible",
                 published: Literal["all", "true", "false"] = "all", page: int = Query(1, ge=1),
-                page_size: int = Query(24, ge=1, le=100), review_status: str = "", cover_status: str = "",
+                page_size: int = Query(24, ge=1, le=100),
+                review_status: Literal['', 'pending', 'reviewed', 'confirmed', 'unconfirmed'] = "", cover_status: str = "",
                 quality: Literal['', 'high', 'medium', 'low'] = ''):
         if len(q) > 512 or len(q.split()) > 32:
             raise HTTPException(422, '请将搜索内容限制在 512 字、32 项以内')
@@ -208,7 +209,13 @@ def create_router(ctx: AdminContext) -> APIRouter:
             for row in rows:
                 if row["review_state"] is None:
                     row["review_state"] = get_review_state(inside(Path(row["output_folder"]), ctx.store.out_dir))
-            rows = [row for row in rows if row["review_state"]["manual_completed"] == (review_status == "confirmed")]
+            if review_status == "pending":
+                rows = [row for row in rows if row["review_state"]["needs_confirmation"]]
+            elif review_status == "reviewed":
+                rows = [row for row in rows if not row["review_state"]["manual_completed"]
+                        and not row["review_state"]["needs_confirmation"]]
+            else:
+                rows = [row for row in rows if row["review_state"]["manual_completed"] == (review_status == "confirmed")]
         if quality:
             lower, upper = {'low': (0, 64), 'medium': (65, 84), 'high': (85, 100)}[quality]
             rows = [dict(row, quality_score=score) for row in rows

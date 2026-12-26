@@ -618,3 +618,49 @@ def test_cover_cache_invalidates_on_candidate_add_remove_and_source_priority(lib
     recovered,_=store._candidate_for_folder(folder)
     assert not recovered.payload.get('cover_image_sha256')
     assert recovered.content_hash != generated.content_hash
+
+
+@pytest.mark.parametrize("indexed", [True, False])
+def test_pending_queue_does_not_conflate_ai_review_with_manual_confirmation(library, indexed, monkeypatch):
+    from bili_recipe_notes import ai_review, catalog
+
+    app, client, folder, _ = library
+    store = app.state.store
+    make_recipe(store.out_dir, '待核对', 'BV1xx411c7mD')
+    decision = dict(status='completed', classification='recipe', confidence=0.99, tags=[], visibility='visible',
+                    reason='有原文依据', evidence=[{'text': '准备两个鸡蛋，中火炒熟。', 'start': 0}],
+                    item_checks=[dict(id='ingredients:0', verdict='supported', reason='有“准备两个鸡蛋”'),
+                                 dict(id='steps:0', verdict='supported', reason='有“中火炒熟”')])
+    ai_review.review_recipe(folder, prepared=ai_review.prepare_review(folder, decision))
+    assert not store.index_recipes()['errors']
+    if not indexed:
+        monkeypatch.setattr(catalog, 'browse', lambda *args: None)
+        monkeypatch.setattr(catalog, 'overview', lambda *args: None)
+    counts = client.get(ROOT + '/overview').json()['counts']
+    assert counts['review_pending'] == 1
+    for scope, expected in [('pending', ['待核对']), ('reviewed', ['番茄炒蛋']), ('confirmed', []),
+                            ('unconfirmed', ['待核对', '番茄炒蛋'])]:
+        page = client.get(ROOT + '/recipes', params={'visibility': 'all', 'review_status': scope}).json()
+        assert sorted(row['title'] for row in page['items']) == sorted(expected)
+
+
+def test_ingredient_index_reclaims_only_last_reference_and_old_unused_names(library):
+    from bili_recipe_notes.storage import atomic_write_json
+
+    app, _, folder, _ = library
+    store = app.state.store
+    second = make_recipe(store.out_dir, '另一道菜', 'BV1xx411c7mD')
+    with store._write_connection() as db:
+        db.execute("INSERT INTO ingredients(name) VALUES ('早已不用的索引词')")
+    assert not store.index_recipes()['errors']
+
+    def names():
+        with store._connect() as db:
+            return {row[0] for row in db.execute('SELECT name FROM ingredients')}
+
+    assert names() == {'鸡蛋'}
+    for dish in (folder, second):
+        path = dish / 'recipe.json'
+        atomic_write_json(path, dict(json.loads(path.read_text()), ingredients=[{'name': '西红柿'}]))
+        assert not store.index_recipes(pending_only=True)['errors']
+        assert names() == ({'鸡蛋', '番茄'} if dish == folder else {'番茄'})

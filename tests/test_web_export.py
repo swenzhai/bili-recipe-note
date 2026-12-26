@@ -91,7 +91,7 @@ def test_web_export_omits_ai_hidden_content_and_allows_manual_restore(tmp_path: 
     outputs = tmp_path / "outputs"
     folder = outputs / "demo"
     _write_recipe(folder)
-    (folder / "transcript.json").write_text(json.dumps([{"text": "测试技巧引用"}]), encoding="utf-8")
+    (folder / "transcript.json").write_text(json.dumps([{"text": "今天只讲磨刀技巧，不示范整道菜的做法。"}]), encoding="utf-8")
     (folder / AI_REVIEW_FILE_NAME).write_text(json.dumps({
         "schema_version": 2,
         "status": "completed",
@@ -104,7 +104,7 @@ def test_web_export_omits_ai_hidden_content_and_allows_manual_restore(tmp_path: 
         "confidence": 0.99,
         "tags": ["烹饪技巧"],
         "reason": "仅讲技巧",
-        "evidence": [{"text": "测试技巧引用"}],
+        "evidence": [{"text": "今天只讲磨刀技巧，不示范整道菜的做法。"}],
         "item_checks": [],
     }), encoding="utf-8")
     destination = tmp_path / "library.json"

@@ -14,14 +14,13 @@ from .file_cache import file_sha256
 from .llm import complete_markdown_prompt, get_last_llm_error
 from .review_policy import (
     AI_REVIEW_FILE_NAME, AI_REVIEW_RULES_VERSION, AI_REVIEW_PROMPT_VERSION, archive_review,
-    fingerprint_review_inputs, read_review_inputs, review_input_fingerprint,
+    evidence_matches, substantive_evidence, fingerprint_review_inputs, read_review_inputs, review_input_fingerprint,
     load_ai_review, review_recipe_hash, load_review_record,
 )
 from .storage import atomic_write_json, file_lock
 
 _SECTIONS = ("ingredients", "seasonings", "steps")
 _FIELDS = {"status", "classification", "visibility", "confidence", "tags", "reason", "evidence", "item_checks"}
-_PROMOTIONAL = re.compile(r"广告|赞助|下单|购买|链接|折扣|优惠|三连|关注|点赞|带货|直播间|品牌合作|订阅|sponsor|subscribe", re.I)
 
 
 def _now() -> str:
@@ -42,19 +41,6 @@ def _number(value: Any, name: str) -> float:
 
 def _normalized(text: str) -> str:
     return re.sub(r"\s+", "", text)
-
-
-def _evidence_matches(evidence: dict, transcript: list[dict]) -> bool:
-    quote = _normalized(evidence["text"])
-    for segment in transcript:
-        if not quote or quote not in _normalized(str(segment.get("text") or "")):
-            continue
-        if "start" not in evidence:
-            return True
-        start = segment.get("start", segment.get("start_time"))
-        if type(start) in (int, float) and abs(float(start) - evidence["start"]) <= 1:
-            return True
-    return False
 
 
 def build_ai_review_prompt(recipe: dict, transcript: list[dict], source: dict, note: str = "") -> str:
@@ -140,7 +126,7 @@ def validate_ai_review(value: Any, recipe: dict, transcript: list[dict]) -> dict
         item["reason"] = _text(item["reason"], "item_checks.reason")
         quotes = re.findall(r'[“"]([^”"]+)[”"]', item["reason"])
         if item["verdict"] == "supported" and not any(
-            len(_normalized(quote)) >= 2 and _evidence_matches({"text": quote}, transcript)
+            len(_normalized(quote)) >= 2 and evidence_matches({"text": quote}, transcript)
             for quote in quotes
         ):
             item["verdict"] = "needs_review"
@@ -149,7 +135,7 @@ def validate_ai_review(value: Any, recipe: dict, transcript: list[dict]) -> dict
         raise ValueError("AI 未完整审核全部食材、调料和步骤")
 
     notes = []
-    verified = [evidence for evidence in value["evidence"] if _evidence_matches(evidence, transcript)]
+    verified = [evidence for evidence in value["evidence"] if evidence_matches(evidence, transcript)]
     if len(verified) != len(value["evidence"]):
         notes.append("部分引用无法在字幕中核实，需人工核对")
     if not transcript or not verified:
@@ -161,8 +147,7 @@ def validate_ai_review(value: Any, recipe: dict, transcript: list[dict]) -> dict
     if value["visibility"] == "hidden":
         # A short keyword or a promotional quote alone cannot remove a recipe
         # from default discovery. This intentionally errs toward visibility.
-        substantive = [evidence for evidence in verified if len(_normalized(evidence["text"])) >= 12 and not _PROMOTIONAL.search(evidence["text"])]
-        if value["classification"] not in {"non_recipe", "technique"} or not substantive:
+        if value["classification"] not in {"non_recipe", "technique"} or not any(map(substantive_evidence, verified)):
             notes.append("自动隐藏缺少充分的非菜谱字幕证据")
     if notes:
         value["status"] = "needs_review"

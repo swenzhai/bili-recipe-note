@@ -438,7 +438,7 @@ def test_launch_failure_and_symlink_log_leave_retryable_task(monkeypatch, tmp_pa
     log.unlink()
     def fail(*a, **k):
         raise OSError("cannot start worker")
-    monkeypatch.setattr(runner.subprocess, "Popen", fail)
+    monkeypatch.setattr(runner, "subprocess", SimpleNamespace(Popen=fail, DEVNULL=runner.subprocess.DEVNULL))
     with pytest.raises(OSError, match="cannot start"):
         launch(tmp_path, failed)
     failed = runner._read(tmp_path, state["batch_id"])
@@ -514,7 +514,7 @@ def test_frozen_launch_sets_absolute_data_root_and_worker_arguments(monkeypatch,
     def popen(command, **options):
         seen.update(command=command, options=options)
         return SimpleNamespace(pid=os.getpid(), poll=lambda: None)
-    monkeypatch.setattr(runner.subprocess, "Popen", popen)
+    monkeypatch.setattr(runner, "subprocess", SimpleNamespace(Popen=popen, DEVNULL=runner.subprocess.DEVNULL))
     launched = launch(tmp_path, state)
     assert seen["command"] == [sys.executable, "--dish-info-worker", str(tmp_path), state["batch_id"], launched["run_token"]]
     assert seen["options"]["env"]["BILI_RECIPE_DATA_DIR"] == str(tmp_path / "data")

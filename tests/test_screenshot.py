@@ -135,7 +135,10 @@ def test_subtitle_detection_prefers_clean_candidate(monkeypatch, tmp_path: Path)
     clean = Image.effect_noise((960, 540), 55).convert("RGB")
     subtitled = clean.copy()
     draw = ImageDraw.Draw(subtitled)
-    font = ImageFont.truetype("DejaVuSans.ttf", 42)
+    try:
+        font = ImageFont.truetype("DejaVuSans.ttf", 42)
+    except OSError:
+        font = ImageFont.load_default(size=42)
     draw.text(
         (480, 430),
         "COOK UNTIL GOLDEN",

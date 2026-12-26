@@ -26,6 +26,7 @@ def initialize(connection: sqlite3.Connection) -> None:
         CREATE INDEX IF NOT EXISTS cards_category ON admin_recipe_cards(category,hidden,title,id);
         CREATE INDEX IF NOT EXISTS cards_recent ON admin_recipe_cards(hidden,updated DESC,id);
         CREATE INDEX IF NOT EXISTS cards_review ON admin_recipe_cards(hidden,confirmed,title,id);
+        CREATE INDEX IF NOT EXISTS cards_pending ON admin_recipe_cards(pending,title,id);
         CREATE INDEX IF NOT EXISTS cards_coverage ON admin_recipe_cards(hidden,covered,published,pending);
         CREATE INDEX IF NOT EXISTS cards_quality ON admin_recipe_cards(hidden,score);
         CREATE INDEX IF NOT EXISTS cards_author ON admin_recipe_cards(creator,hidden,title,id);
@@ -38,6 +39,11 @@ def initialize(connection: sqlite3.Connection) -> None:
             recipe_id TEXT REFERENCES admin_recipe_cards(id) ON DELETE CASCADE,
             name TEXT REFERENCES ingredients(name), PRIMARY KEY(recipe_id,name));
         CREATE INDEX IF NOT EXISTS ingredient_dishes ON recipe_ingredients(name,recipe_id);
+        CREATE TRIGGER IF NOT EXISTS drop_unused_ingredient AFTER DELETE ON recipe_ingredients
+        WHEN NOT EXISTS (SELECT 1 FROM recipe_ingredients WHERE name=OLD.name)
+        BEGIN
+            DELETE FROM ingredients WHERE name=OLD.name;
+        END;
         CREATE TABLE IF NOT EXISTS recipe_search_keys(
             search_id INTEGER PRIMARY KEY, recipe_id TEXT UNIQUE NOT NULL REFERENCES admin_recipe_cards(id) ON DELETE CASCADE);
         CREATE TABLE IF NOT EXISTS index_queue(folder TEXT PRIMARY KEY,token TEXT NOT NULL);
@@ -119,9 +125,12 @@ def update_card(connection, identity, folder, hidden, document, payload, score, 
           review.get('manual_completed'), review.get('needs_confirmation'),
           card['payload'].get('cover_image_status') in COVER_DECIDED, score, _minutes(payload.get('total_time')),
           text, content_hash, identity, identity))
-    connection.execute('DELETE FROM recipe_ingredients WHERE recipe_id=?', (identity,))
-    connection.executemany('INSERT OR IGNORE INTO ingredients VALUES(?)', ((name,) for name in ingredients))
-    connection.executemany('INSERT INTO recipe_ingredients VALUES(?,?)', ((identity, name) for name in ingredients))
+    previous = {row[0] for row in connection.execute('SELECT name FROM recipe_ingredients WHERE recipe_id=?', (identity,))}
+    connection.executemany('DELETE FROM recipe_ingredients WHERE recipe_id=? AND name=?',
+                           ((identity, name) for name in previous - ingredients))
+    added = ingredients - previous
+    connection.executemany('INSERT OR IGNORE INTO ingredients VALUES(?)', ((name,) for name in added))
+    connection.executemany('INSERT INTO recipe_ingredients VALUES(?,?)', ((identity, name) for name in added))
     if use_fts:
         _index_text(connection, identity, text)
 
@@ -160,7 +169,8 @@ def browse(store, query, category, visibility, published, page, page_size, revie
         params = []
         for column, value in [('hidden', None if visibility == 'all' else visibility == 'hidden'),
                               ('category', category or None), ('published', None if published == 'all' else published == 'true'),
-                              ('confirmed', review_status == 'confirmed' if review_status else None),
+                              ('pending', review_status == 'pending' if review_status in ('pending', 'reviewed') else None),
+                              ('confirmed', review_status == 'confirmed' if review_status in ('unconfirmed', 'confirmed', 'reviewed') else None),
                               ('covered', cover_status == 'confirmed' if cover_status else None)]:
             if value is not None:
                 clauses.append(f'card.{column}=?')

@@ -49,7 +49,7 @@ test('reading suggestions link the action to its source and distinguish incomple
 const { libraryQuery } = await import(await compiledModule("LibraryPage.tsx"));
 const { RecipeCard } = await import(await compiledModule("HomePage.tsx"));
 const { default: TasksPage, GenerationDishes, queueOptions, controlOptions, matchesTaskFilter, taskExecutionLabels } = await import(await compiledModule("TasksPage.tsx"));
-const { aiFrameCandidates } = await import(await compiledModule("ReviewPage.tsx"));
+const { aiFrameCandidates, queueQuery } = await import(await compiledModule("ReviewPage.tsx"));
 const { default: AcquisitionPage } = await import(await compiledModule("AcquisitionPage.tsx"));
 
 test("acquisition accepts video links, share text and local MP4", () => {
@@ -269,4 +269,15 @@ test('generated covers are labeled synthetic and have no video timestamp', () =>
   const candidates = aiFrameCandidates({status:'needs_review', source_type:'generated', url:'/image', timestamp:null, candidate_revision:'r'});
   assert.equal(candidates[0].label, 'AI 生成示意图 · 非实拍');
   assert.equal(candidates[0].timestamp, null);
+});
+
+test("review queues keep unresolved work separate from all unconfirmed items", () => {
+  assert.deepEqual(Object.fromEntries(queueQuery('content', 'pending', '鸡蛋', 2)), {
+    visibility: 'all', q: '鸡蛋', page: '2', page_size: '20', review_status: 'pending'
+  });
+  assert.equal(queueQuery('content', 'reviewed', '', 1).get('review_status'), 'reviewed');
+  assert.equal(queueQuery('content', 'unconfirmed', '', 1).get('review_status'), 'unconfirmed');
+  assert.equal(queueQuery('cover', 'pending', '', 1).get('visibility'), 'visible');
+  assert.equal(queueQuery('cover', 'unconfirmed', '', 1).get('visibility'), 'all');
+  assert.equal(queueQuery('cover', 'hidden', '', 1).get('visibility'), 'hidden');
 });

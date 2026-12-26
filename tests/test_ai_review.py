@@ -175,3 +175,44 @@ def test_existing_valid_review_is_skipped_and_unsupported_assertions_are_flagged
         raise AssertionError("valid review must not be called again")
     monkeypatch.setattr(ai_review, "complete_markdown_prompt", unexpected)
     assert ai_review.review_recipe(folder) == result
+
+
+@pytest.mark.parametrize("defect", [None, "gap", "skip", "omit_start", "partial", "off_by_one", "promo", "repeat", "reversed"])
+def test_split_subtitles_must_be_complete_adjacent_and_timed(monkeypatch, tmp_path, defect):
+    folder = write_recipe(tmp_path)
+    cues = ["我们今天来参观", "刚布置好的新家", "给大家拜年了"]
+    if defect == "promo":
+        cues = ["喜欢的朋友点", "赞然后点下方", "链接了解详情"]
+    elif defect == "repeat":
+        cues = ["只吃饭啊"] * 3
+    transcript = [dict(start=i * 2, end=i * 2 + 2, text=text) for i, text in enumerate(cues)]
+    if defect == "gap":
+        transcript[0]["end"] = 1
+    (folder / "transcript.json").write_text(json.dumps(transcript), encoding="utf-8")
+    if defect == "skip":
+        cues.pop(1)
+    elif defect == "partial":
+        cues[0] = cues[0][1:]
+    elif defect == "reversed":
+        cues.reverse()
+    quote = {"text": "\n".join(cues)}
+    if defect != "omit_start":
+        quote["start"] = 1 if defect == "off_by_one" else 0
+    payload = answer("non_recipe", "hidden")
+    payload.update(evidence=[quote])
+    mock_answer(monkeypatch, payload)
+    saved = ai_review.review_recipe(folder)
+    assert load_ai_review(folder) == saved
+    assert saved["status"] == ("needs_review" if defect else "completed")
+    assert saved["visibility"] == ("visible" if defect else "hidden")
+
+
+def test_stored_hidden_decision_still_requires_substantive_evidence(tmp_path):
+    folder = write_recipe(tmp_path)
+    payload = answer('technique', 'hidden')
+    payload['evidence'] = [{'text': '今天我们来这家饭店品尝招牌菜，只吃饭不介绍做法。', 'start': 10}]
+    record = ai_review.review_recipe(folder, prepared=ai_review.prepare_review(folder, payload))
+    assert load_ai_review(folder) == record
+    record['evidence'] = [{'text': '只吃饭', 'start': 10}]
+    (folder / AI_REVIEW_FILE_NAME).write_text(json.dumps(record), encoding='utf-8')
+    assert load_ai_review(folder) is None

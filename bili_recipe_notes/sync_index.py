@@ -497,6 +497,10 @@ class RecipeIndex:
                 )
                 deleted += 1
             _index_recipe_cards(connection, latest, chosen, retained_cards, scope, rebuild)
+            if not partial:
+                # Older indexes retained names even after the last recipe stopped using them.
+                connection.execute('DELETE FROM ingredients WHERE NOT EXISTS '
+                                   '(SELECT 1 FROM recipe_ingredients WHERE name=ingredients.name)')
             index_checkpoint.save(connection, self.out_dir, candidates, retained_cards, discovery=discovery,
                                   full=not partial, errors=bool(errors), links=links,
                                   removed=partial and len(folders) > rebuilt + cache_hits + len(failed_folders))

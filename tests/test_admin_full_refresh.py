@@ -59,7 +59,9 @@ def test_full_refresh_reuses_generation_and_resumes_only_paused_frames(tmp_path,
     automation.configure(tmp_path, automation.Automation(introductions=False))
     process = SimpleNamespace(pid=os.getpid(), poll=lambda: 0)
     monkeypatch.setattr(admin_full_refresh, '_PROCESSES', {})
-    monkeypatch.setattr(admin_full_refresh.subprocess, 'Popen', lambda *args, **kwargs: process)
+    # macOS also uses subprocess.run("ps") to determine the worker identity.
+    monkeypatch.setattr(admin_full_refresh, 'subprocess', SimpleNamespace(
+        Popen=lambda *args, **kwargs: process, DEVNULL=admin_full_refresh.subprocess.DEVNULL))
     monkeypatch.setattr(admin_full_refresh, '_new_video_urls', lambda *args: ['https://www.bilibili.com/video/BV1234567890'])
     state = admin_full_refresh.start_task(tmp_path, store.out_dir)
     batch = create_batch_state(state['urls'], {'out': str(store.out_dir)}, project_root=tmp_path)

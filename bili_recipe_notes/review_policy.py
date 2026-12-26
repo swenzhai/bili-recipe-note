@@ -129,6 +129,52 @@ def _valid_evidence(value: Any) -> bool:
     return True
 
 
+_PROMOTIONAL = re.compile(r"广告|赞助|下单|购买|链接|折扣|优惠|三连|关注|点赞|带货|直播间|品牌合作|订阅|sponsor|subscribe", re.I)
+
+
+def substantive_evidence(quote: dict) -> bool:
+    lines = [re.sub(r"\s+", "", line) for line in quote["text"].splitlines()]
+    text = "".join(lines)
+    return len(text) >= 12 and len(set(lines)) == len(lines) and not _PROMOTIONAL.search(text)
+
+
+def _adjacent_lines(lines: list[str], segments: list[dict]) -> bool:
+    """A split sentence must cite each entire cue in order, with continuous timing."""
+    if len(lines) != len(segments) or not all(lines):
+        return False
+    previous_end = None
+    for line, segment in zip(lines, segments):
+        if not isinstance(segment, dict) or line != str(segment.get("text") or "").strip():
+            return False
+        start = segment.get("start", segment.get("start_time"))
+        end = segment.get("end", segment.get("end_time"))
+        if not all(type(t) in (int, float) and math.isfinite(t) for t in (start, end)) or not 0 <= start < end:
+            return False
+        if previous_end is not None and not math.isclose(previous_end, start, rel_tol=0, abs_tol=0.001):
+            return False
+        previous_end = end
+    return True
+
+
+def evidence_matches(quote: dict, transcript: list[dict]) -> bool:
+    text = re.sub(r"\s+", "", quote["text"])
+    if not text:
+        return False
+    lines = quote["text"].strip().splitlines()
+    for index, segment in enumerate(transcript):
+        if not isinstance(segment, dict) or not isinstance(segment.get("text"), str):
+            continue
+        start = segment.get("start", segment.get("start_time"))
+        if "start" in quote and not (type(start) in (int, float) and abs(start - quote["start"]) <= 1):
+            continue
+        if text in re.sub(r"\s+", "", segment["text"]):
+            return True
+        if (len(lines) > 1 and "start" in quote and start == quote["start"]
+                and _adjacent_lines(lines, transcript[index:index + len(lines)])):
+            return True
+    return False
+
+
 def _verified_hiding_evidence(folder: Path, evidence: list[dict]) -> bool:
     try:
         transcript = read_json_cached(folder / "transcript.json")
@@ -136,21 +182,7 @@ def _verified_hiding_evidence(folder: Path, evidence: list[dict]) -> bool:
         return False
     if not isinstance(transcript, list) or not evidence:
         return False
-    for quote in evidence:
-        text = re.sub(r"\s+", "", quote["text"])
-        found = False
-        for segment in transcript:
-            if not isinstance(segment, dict) or not isinstance(segment.get("text"), str):
-                continue
-            if not text or text not in re.sub(r"\s+", "", segment["text"]):
-                continue
-            start = segment.get("start", segment.get("start_time"))
-            if "start" not in quote or (type(start) in (int, float) and abs(start - quote["start"]) <= 1):
-                found = True
-                break
-        if not found:
-            return False
-    return True
+    return any(map(substantive_evidence, evidence)) and all(evidence_matches(quote, transcript) for quote in evidence)
 
 
 def _validated_review(folder: Path, review: dict | None, fingerprint: str | None) -> dict | None:
