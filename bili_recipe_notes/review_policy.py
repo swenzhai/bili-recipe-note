@@ -322,6 +322,7 @@ def get_review_state(output_folder: str | Path) -> dict:
                      and expected == set(decisions) and all(value["verdict"] == "supported" for value in decisions.values())))
     completed = bool(current and manual.get("completed_at") and manual.get("classification") == classification and all_supported)
     return {"record": record, "ai_review": valid, "ai_valid": valid is not None, "classification": classification,
+            "has_transcript": bool((inputs or {}).get("transcript")),
             "manual_completed": completed, "item_decisions": decisions, "content_fingerprint": content_fingerprint,
             "requires_upgrade": (record or {}).get("schema_version") == 1,
             "ai_invalid_reason": ("旧版审核缺少完整来源指纹，需要重新审核" if (record or {}).get("schema_version") == 1

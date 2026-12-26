@@ -10,6 +10,7 @@ from .quality import browsing_quality
 
 
 COVER_DECIDED = MANUALLY_APPROVED_COVER_STATUSES | {'no_suitable', 'unavailable'}
+REVIEW_FOCUS = {'invalid', 'classification', 'missing', 'original', 'questions', 'reading'}
 ALIASES = {'西红柿': '番茄', '洋芋': '土豆', '马铃薯': '土豆', '青葱': '小葱', '芫荽': '香菜',
            '包菜': '卷心菜', '圆白菜': '卷心菜', '花椰菜': '菜花', '凤梨': '菠萝'}
 
@@ -17,7 +18,8 @@ ALIASES = {'西红柿': '番茄', '洋芋': '土豆', '马铃薯': '土豆', '�
 def initialize(connection: sqlite3.Connection) -> None:
     existing = {row[1] for row in connection.execute('PRAGMA table_info(admin_recipe_cards)')}
     for name, kind in {'title': 'TEXT', 'category': 'TEXT', 'creator': 'TEXT', 'confirmed': 'INTEGER',
-                       'pending': 'INTEGER', 'covered': 'INTEGER', 'cover_verdict': 'TEXT', 'score': 'INTEGER', 'minutes': 'INTEGER',
+                       'pending': 'INTEGER', 'review_focus': 'TEXT', 'covered': 'INTEGER', 'cover_verdict': 'TEXT',
+                       'score': 'INTEGER', 'minutes': 'INTEGER',
                        'search_text': 'TEXT', 'updated': 'TEXT', 'published': 'INTEGER', 'source_hash': 'TEXT'}.items():
         if name not in existing:
             connection.execute(f'ALTER TABLE admin_recipe_cards ADD COLUMN {name} {kind}')
@@ -27,6 +29,7 @@ def initialize(connection: sqlite3.Connection) -> None:
         CREATE INDEX IF NOT EXISTS cards_recent ON admin_recipe_cards(hidden,updated DESC,id);
         CREATE INDEX IF NOT EXISTS cards_review ON admin_recipe_cards(hidden,confirmed,title,id);
         CREATE INDEX IF NOT EXISTS cards_pending ON admin_recipe_cards(pending,title,id);
+        CREATE INDEX IF NOT EXISTS cards_review_focus ON admin_recipe_cards(review_focus,title,id);
         CREATE INDEX IF NOT EXISTS cards_coverage ON admin_recipe_cards(hidden,covered,published,pending);
         CREATE INDEX IF NOT EXISTS cards_quality ON admin_recipe_cards(hidden,score);
         CREATE INDEX IF NOT EXISTS cards_author ON admin_recipe_cards(creator,hidden,title,id);
@@ -101,6 +104,28 @@ def _index_text(connection, identity, text):
                        (' '.join(sorted(_tokens(text))), identity))
 
 
+def review_attention(state: dict, reading: dict | None) -> dict:
+    """Partition the pending queue without changing any AI or human verdict."""
+    if not state['needs_confirmation']:
+        return {}
+    if not state.get('ai_valid'):
+        return {'review_focus': 'invalid'}
+    if state['classification'] != 'recipe':
+        return {'review_focus': 'classification'}
+    checks = {item['id']: item for item in state['ai_review']['item_checks']}
+    checks.update(state.get('item_decisions', {}))
+    issues = sum(item['verdict'] == 'needs_review' for item in checks.values())
+    if not state['has_transcript']:
+        focus = 'missing'
+    elif not reading or not reading.get('steps'):
+        focus = 'original'
+    elif reading.get('uncertain_points'):
+        focus = 'questions'
+    else:
+        focus = 'reading'
+    return {'review_focus': focus, 'review_issues': issues}
+
+
 def update_card(connection, identity, folder, hidden, document, payload, score, content_hash, use_fts):
     card = json.loads(document)
     review = card['review_state'] or {}
@@ -113,17 +138,18 @@ def update_card(connection, identity, folder, hidden, document, payload, score, 
                                *sorted(ingredients), *steps]))
     connection.execute('''
         INSERT INTO admin_recipe_cards(id,output_folder,hidden,card_json,title,category,creator,confirmed,
-            pending,covered,cover_verdict,score,minutes,search_text,source_hash,updated,published)
-        VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,COALESCE((SELECT updated_at FROM recipes WHERE id=?),''),
+            pending,review_focus,covered,cover_verdict,score,minutes,search_text,source_hash,updated,published)
+        VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,COALESCE((SELECT updated_at FROM recipes WHERE id=?),''),
             COALESCE((SELECT published FROM recipes WHERE id=?),1))
         ON CONFLICT(id) DO UPDATE SET output_folder=excluded.output_folder,hidden=excluded.hidden,
             card_json=excluded.card_json,title=excluded.title,category=excluded.category,creator=excluded.creator,
-            confirmed=excluded.confirmed,pending=excluded.pending,covered=excluded.covered,score=excluded.score,
+            confirmed=excluded.confirmed,pending=excluded.pending,review_focus=excluded.review_focus,
+            covered=excluded.covered,score=excluded.score,
             cover_verdict=excluded.cover_verdict,
             minutes=excluded.minutes,search_text=excluded.search_text,source_hash=excluded.source_hash,
             updated=excluded.updated,published=excluded.published
     ''', (identity, folder, hidden, document, card['title'], card['category'], card['creator_name'],
-          review.get('manual_completed'), review.get('needs_confirmation'),
+          review.get('manual_completed'), review.get('needs_confirmation'), card.get('review_focus'),
           card['payload'].get('cover_image_status') in COVER_DECIDED, card.get('cover_verdict'), score, _minutes(payload.get('total_time')),
           text, content_hash, identity, identity))
     previous = {row[0] for row in connection.execute('SELECT name FROM recipe_ingredients WHERE recipe_id=?', (identity,))}
@@ -169,6 +195,11 @@ def browse(store, query, category, visibility, published, page, page_size, revie
             return None
         clauses = ['1']
         params = []
+        if review_status in REVIEW_FOCUS:
+            if connection.execute("SELECT 1 FROM admin_recipe_cards WHERE pending=1 AND review_focus IS NULL LIMIT 1").fetchone():
+                return None  # Pre-upgrade cards awaiting the first full index.
+            clauses.append('card.review_focus=?')
+            params.append(review_status)
         for column, value in [('hidden', None if visibility == 'all' else visibility == 'hidden'),
                               ('category', category or None), ('published', None if published == 'all' else published == 'true'),
                               ('pending', review_status == 'pending' if review_status in ('pending', 'reviewed') else None),

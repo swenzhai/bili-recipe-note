@@ -49,7 +49,8 @@ test('reading suggestions link the action to its source and distinguish incomple
 const { libraryQuery } = await import(await compiledModule("LibraryPage.tsx"));
 const { RecipeCard } = await import(await compiledModule("HomePage.tsx"));
 const { default: TasksPage, GenerationDishes, queueOptions, controlOptions, matchesTaskFilter, taskExecutionLabels } = await import(await compiledModule("TasksPage.tsx"));
-const { aiFrameCandidates, queueQuery, CoverAssessment } = await import(await compiledModule("ReviewPage.tsx"));
+const { aiFrameCandidates, queueQuery, CoverAssessment, reviewItems } = await import(await compiledModule("ReviewPage.tsx"));
+const { ReadingSources, EvidencePanel } = await import(await compiledModule("ReviewEvidence.tsx"));
 const { default: AcquisitionPage } = await import(await compiledModule("AcquisitionPage.tsx"));
 
 test("acquisition accepts video links, share text and local MP4", () => {
@@ -285,9 +286,46 @@ test("review queues keep unresolved work separate from all unconfirmed items", (
 test("AI cover assessment stays separate from photo provenance and manual approval", () => {
   assert.equal(queueQuery('cover', 'reviewed', '', 1).get('cover_status'), 'reviewed');
   assert.equal(queueQuery('cover', 'flagged', '', 1).get('cover_status'), 'flagged');
+  assert.equal(queueQuery('cover', 'flagged', '', 1).get('visibility'), 'visible');
   assert.equal(queueQuery('cover', 'unconfirmed', '', 1).get('cover_status'), 'unconfirmed');
   assert.equal(renderToStaticMarkup(React.createElement(CoverAssessment)), '');
   const assessment = { title: '炒蛋', source_kind: 'ai_generated', reason: '只见食材', verdict: 'needs_review' };
   const html = renderToStaticMarkup(React.createElement(CoverAssessment, { assessment }));
   for (const label of ['AI 建议复核', '炒蛋', '只见食材', '非实拍', '未经人工确认']) assert.match(html, new RegExp(label));
+});
+
+test('review topics apply only to content and retain the original item IDs and manual decisions', () => {
+  for (const topic of ['invalid', 'classification', 'missing', 'original', 'questions', 'reading']) {
+    assert.equal(queueQuery('content', topic, '', 1).get('review_status'), topic);
+    assert.equal(queueQuery('cover', topic, '', 1).get('cover_status'), null);
+  }
+  const data = { recipe: { ingredients: ['蛋', { name: '番茄', amount: '一个' }], steps: [{ action: '炒' }] },
+    reading_recipe: { title: '炒蛋', steps: [{ action: '炒熟装盘' }] } };
+  const checks = ['ingredients:0', 'ingredients:1', 'steps:0'].map(id => ({ id, verdict: 'needs_review' }));
+  const items = reviewItems(data, { ai_review: { item_checks: checks },
+    item_decisions: { 'ingredients:0': { verdict: 'supported' } } });
+  assert.deepEqual(items.map(i => i.original), ['蛋', '番茄 · 一个', '炒']);
+  assert.deepEqual(items.filter(i => i.issue).map(i => i.id), ['ingredients:1', 'steps:0']);
+});
+
+test('read-only evidence separates transcript, book pages, verified frames and matching archives', () => {
+  const data = { recipe: { source_url: 'https://example.com/video?p=1&t=200#play' },
+    reading_recipe: { title: '面包' }, reading_sources: [
+      { kind: 'page', text: '100g', page: 17, used_by: ['面粉'], url: '/media/page' },
+      { kind: 'archive', text: '炒至金黄', used_by: ['翻炒'], start: 0 },
+      { kind: 'frame', text: '生抽一勺', start: 19.5, used_by: ['生抽'], url: '/media/sauce' },
+    ] };
+  const panel = renderToStaticMarkup(React.createElement(EvidencePanel, { data }));
+  for (const label of ['原书第 17 页', '书页摘图', '同源存档字幕', '画面字幕', '原始字幕', '人工核对仍针对原稿']) assert.ok(panel.includes(label));
+  assert.match(panel, /p=1&amp;t=0#play/);
+  assert.match(panel, /p=1&amp;t=19#play/);
+  assert.doesNotMatch(panel, /t=200/);
+  const search = renderToStaticMarkup(React.createElement(ReadingSources, { data, search: '面粉' }));
+  assert.match(search, /100g/);
+  assert.doesNotMatch(search, /生抽|翻炒/);
+  const withText = renderToStaticMarkup(React.createElement(EvidencePanel, { data: { ...data,
+    transcript: [{ text: '独立原始字幕' }] }, quotes: [{ text: '用于判定' }] }));
+  assert.match(withText, /分类引文/);
+  assert.match(withText, /独立原始字幕/);
+  assert.doesNotMatch(withText, /生抽一勺/);
 });

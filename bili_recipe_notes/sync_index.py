@@ -55,6 +55,7 @@ def _recipe_card(recipe_id: str, payload: dict, review: dict | None) -> dict:
         "ingredients": str(payload.get("ingredients", [])),
         "cover_version": cover, "cover_image_path": payload.get("cover_image_path") if not payload.get("cover_image_sha256") else None,
         "review_state": {key: review[key] for key in ("manual_completed", "needs_confirmation")} if review else None,
+        **(catalog.review_attention(review, payload if payload.get('reading_suggestion') else None) if review else {}),
         **({'cover_verdict': checked['verdict']} if checked else {}),
     }
 

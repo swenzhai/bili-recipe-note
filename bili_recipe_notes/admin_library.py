@@ -28,7 +28,7 @@ from .pipeline import (capture_recipe_cover_candidate, mark_recipe_cover_unavail
                        save_recipe_cover_content, suggest_recipe_cover_screenshots)
 from .recipe_extractor import Recipe
 from .quality import browsing_quality
-from .reading_review import reading_document
+from .reading_review import load_reading, reading_document
 from . import step_media
 from .review_policy import get_review_state, review_content_fingerprint
 from .ai_cover_review import load_cover_review
@@ -72,6 +72,35 @@ COVER_DECIDED = MANUALLY_APPROVED_COVER_STATUSES | {"no_suitable", "unavailable"
 
 def media_url(recipe_id: str, kind: str, version: str = "") -> str:
     return f"/api/admin/v1/recipes/{quote(recipe_id, safe='')}/media/{kind}?v={quote(version, safe='')}"
+
+
+def _reading_sources(folder: Path, recipe: dict, state: dict, recipe_id: str):
+    """Only expose evidence from the current, validated reading and this recipe."""
+    reading = load_reading(folder, state)
+    if not reading:
+        return
+    saved = state['ai_review']['reading_suggestion']
+    frames = {row['line']: row['sha256'] for row in saved.get('captions', [])}
+    references = {}
+    for section in ('ingredients', 'seasonings', 'steps'):
+        for title, _, refs in reading[section]:
+            for index in refs:
+                references.setdefault(index, []).append(title)
+    for index, line in enumerate(reading['lines']):
+        path = None
+        digest = line.get('image') or frames.get(index)
+        if 'image' in line:
+            path = step_media.image_path(folder, digest)
+        elif 'frame' in line:
+            path = _image_path(folder, recipe['steps'][line['frame']].get('screenshot_path'))
+        elif not saved.get('sibling') or index not in references:
+            continue
+        kind = 'page' if 'page' in line else 'frame' if path else 'archive'
+        yield {
+            'kind': kind, 'text': line['text'], 'used_by': references.get(index, []),
+            'start': line.get('start', line.get('start_time')), 'page': line.get('page'),
+            'url': media_url(recipe_id, f'evidence-{digest}') if path else None,
+        }, digest, path
 
 
 def _frame_revision(candidate: dict, content: bytes) -> str:
@@ -134,6 +163,7 @@ def _summary(row: dict, root: Path) -> dict:
         "cover_verdict": row.get('cover_verdict'),
         "cover_url": media_url(row["id"], "thumbnail", version) if version else None,
         "review_status": "confirmed" if state["manual_completed"] else "needs_review" if state["needs_confirmation"] else "reviewed",
+        "review_focus": row.get("review_focus"), "review_issues": row.get("review_issues"),
         "tags": recipe.get("tags", []), "cuisine": recipe.get("cuisine", ""),
         'quality_score': row['quality_score'] if 'quality_score' in row else browsing_quality(folder).score,
     }
@@ -189,7 +219,8 @@ def create_router(ctx: AdminContext) -> APIRouter:
     def recipes(q: str = "", category: str = "", visibility: Literal["visible", "hidden", "all"] = "visible",
                 published: Literal["all", "true", "false"] = "all", page: int = Query(1, ge=1),
                 page_size: int = Query(24, ge=1, le=100),
-                review_status: Literal['', 'pending', 'reviewed', 'confirmed', 'unconfirmed'] = "",
+                review_status: Literal['', 'pending', 'reviewed', 'confirmed', 'unconfirmed',
+                                       'invalid', 'classification', 'missing', 'original', 'questions', 'reading'] = "",
                 cover_status: Literal['', 'pending', 'reviewed', 'flagged', 'confirmed', 'unconfirmed'] = "",
                 quality: Literal['', 'high', 'medium', 'low'] = ''):
         if len(q) > 512 or len(q.split()) > 32:
@@ -216,7 +247,15 @@ def create_router(ctx: AdminContext) -> APIRouter:
             for row in rows:
                 if row["review_state"] is None:
                     row["review_state"] = get_review_state(inside(Path(row["output_folder"]), ctx.store.out_dir))
-            if review_status == "pending":
+            if review_status in catalog.REVIEW_FOCUS:
+                for row in rows:
+                    if row['review_state']['needs_confirmation'] and not row.get('review_focus'):
+                        folder = inside(Path(row['output_folder']), ctx.store.out_dir)
+                        state = get_review_state(folder)
+                        reading = reading_document(folder, read_object(folder / 'recipe.json'), state)
+                        row.update(catalog.review_attention(state, reading))
+                rows = [row for row in rows if row.get('review_focus') == review_status]
+            elif review_status == "pending":
                 rows = [row for row in rows if row["review_state"]["needs_confirmation"]]
             elif review_status == "reviewed":
                 rows = [row for row in rows if not row["review_state"]["manual_completed"]
@@ -265,6 +304,7 @@ def create_router(ctx: AdminContext) -> APIRouter:
         supplements = step_media.verified_images(folder, reading or recipe, state['content_fingerprint'])
         result = {"id": recipe_id, "recipe": recipe, "revision": version, "review": state,
                 'reading_recipe': reading,
+                'reading_sources': [item for item, _, _ in _reading_sources(folder, recipe, state, recipe_id)] if reading else [],
                 'supplemental_images': [
                     {'index': index, 'url': media_url(recipe_id, f"supplement-{index}", frame['sha256']),
                      'page': frame.get('page')} for index, frame in supplements.items()
@@ -300,6 +340,10 @@ def create_router(ctx: AdminContext) -> APIRouter:
             frame = step_media.verified_images(folder, document, state['content_fingerprint']).get(int(kind[11:]))
             if frame:
                 path = step_media.image_path(folder, frame['sha256'])
+        elif kind.startswith('evidence-') and len(kind) == 73:
+            state = get_review_state(folder)
+            path = next((path for _, digest, path in _reading_sources(folder, recipe, state, recipe_id)
+                         if path and digest == kind[9:]), None)
         elif kind == "ai":
             candidate = load_frame_candidate(ctx.root, folder)
             if candidate and candidate["status"] in {"ok", "needs_review"}:

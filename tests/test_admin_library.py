@@ -666,6 +666,67 @@ def test_ingredient_index_reclaims_only_last_reference_and_old_unused_names(libr
         assert names() == ({'鸡蛋', '番茄'} if dish == folder else {'番茄'})
 
 
+@pytest.mark.parametrize('indexed', [True, False])
+def test_pending_content_breakdown_and_bound_reading_evidence(library, monkeypatch, indexed):
+    from datetime import datetime
+
+    from bili_recipe_notes import ai_review, catalog, reading_review
+    from test_ai_review import answer
+    from test_reading_review import suggestion
+
+    app, client, folder, identity = library
+    store = app.state.store
+    if not indexed:
+        monkeypatch.setattr(catalog, 'browse', lambda *args: None)
+    source = {path: path.read_bytes() for path in folder.iterdir() if path.is_file()}
+
+    def check(focus, count=None):
+        assert not store.index_recipes()['errors']
+        rows = client.get(ROOT + '/recipes?review_status=pending').json()
+        assert rows['total'] == 1
+        assert rows['items'][0]['review_focus'] == focus
+        assert rows['items'][0]['review_issues'] == count
+        for key in catalog.REVIEW_FOCUS:
+            result = client.get(ROOT + '/recipes?review_status=' + key).json()
+            assert result['total'] == int(key == focus)
+
+    check('invalid')
+    ai_review.review_recipe(folder, prepared=ai_review.prepare_review(folder, answer('uncertain')))
+    check('classification')
+    decision = answer()
+    decision['item_checks'].pop(1)
+    decision['item_checks'][1].update(verdict='needs_review', reason='火力需要复核')
+    ai_review.review_recipe(folder, prepared=ai_review.prepare_review(folder, decision), only_pending=False)
+    check('original', 1)
+    content = {**suggestion(), 'seasonings': [], 'steps': [['炒制', '中火炒熟。', [0]]]}
+    monkeypatch.setattr(reading_review, 'complete_markdown_prompt',
+                        lambda *args, **kw: json.dumps(dict(content, questions=['时长未注明'])))
+    first = reading_review.suggest_reading(folder, provider='local')
+    check('questions', 1)
+    reading_review.revise_reading(folder, content, generated_at=first['reading_suggestion']['generated_at'],
+                                  captions=[{'line': 0, 'step': 0, 'text': '准备两个鸡蛋，中火炒熟。'}])
+    check('reading', 1)
+    route = ROOT + f'/recipes/{identity}'
+    detail = client.get(route).json()
+    assert detail['review']['needs_confirmation'] and not detail['review']['manual_completed']
+    assert detail['reading_recipe']['title'] == '炒鸡蛋' and detail['recipe']['title'] == '番茄炒蛋'
+    [caption] = detail['reading_sources']
+    assert caption['kind'] == 'frame' and caption['start'] == 0 and caption['used_by'] == ['鸡蛋', '炒制']
+    image = folder / 'images/step.jpg'
+    assert client.get(caption['url']).content == image.read_bytes()
+    assert client.get(route + '/media/evidence-' + 'a' * 64).status_code == 404
+    assert all(path.read_bytes() == data for path, data in source.items())
+    Image.new('RGB', (180, 120), 'blue').save(image)
+    assert client.get(caption['url']).status_code == 404
+    assert client.get(route).json()['reading_sources'] == []
+    assert not store.scheduled_index(datetime.now().astimezone())['errors']
+    assert client.get(ROOT + '/recipes?review_status=reading').json()['total'] == 0
+    check('original', 1)
+    (folder / 'transcript.json').unlink()
+    ai_review.review_recipe(folder, prepared=ai_review.prepare_review(folder, decision), only_pending=False)
+    check('missing', 2)
+
+
 @pytest.mark.parametrize('verdict', ['matched', 'needs_review'])
 def test_cover_assessment_binds_display_without_changing_manual_decisions_or_mobile_data(library, verdict, monkeypatch):
     from bili_recipe_notes import ai_cover_review, ai_review, review_policy, catalog

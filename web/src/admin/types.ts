@@ -13,6 +13,8 @@ export type RecipeSummary = {
   cover_url?: string | null;
   updated_at?: string;
   review_status?: string;
+  review_focus?: string | null;
+  review_issues?: number | null;
 };
 
 export type TaskSummary = {
@@ -90,6 +92,14 @@ export type RecipeDetail = {
   id: string;
   recipe: RecipeDocument;
   reading_recipe?: RecipeDocument | null;
+  reading_sources?: {
+    kind: 'frame' | 'page' | 'archive';
+    text: string;
+    used_by: string[];
+    start?: number | null;
+    page?: number | null;
+    url?: string | null;
+  }[];
   revision: string;
   review?: Record<string, unknown> | null;
   visibility?: { hidden?: boolean; published?: boolean; reason?: string; [key: string]: unknown };
