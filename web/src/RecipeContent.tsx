@@ -8,7 +8,7 @@ export function safeSourceUrl(value?: string): string | undefined {
 }
 
 export function RecipeContent({ recipe, renderImage }: { recipe: Recipe; renderImage?: (digest: string, alt: string) => ReactNode }) {
-  const info = Boolean(recipe.reading_suggestion) === Boolean(recipe.dish_info?.based_on_reading) ? recipe.dish_info : undefined;
+  const info = Boolean(recipe.reading_suggestion) === Boolean(recipe.dish_info?.based_on_reading || recipe.dish_info?.checked_for_reading) ? recipe.dish_info : undefined;
   const names = (recipe.ingredients || []).map(item => item.name).filter(Boolean);
   const summary = info?.summary || (!recipe.reading_suggestion && recipe.summary) || (names.length ? `主要用料：${names.join("、")}。` : "这道菜暂时没有单独的介绍，可查看下方做法。");
   const method = info?.method || (recipe.steps || []).map(step => step.title || step.action).filter(Boolean).slice(0, 4).join(" → ");
@@ -33,7 +33,7 @@ export function RecipeContent({ recipe, renderImage }: { recipe: Recipe; renderI
     <section className="dishIntroduction" aria-labelledby="dish-introduction-heading">
       <h2 id="dish-introduction-heading">菜品简介</h2><p>{summary}</p>
       {method && <><h3>做法概览</h3><p>{method}</p></>}
-      {(info?.summary || info?.method) && <small className="informationSource">{info.source_note || "AI 根据本菜谱整理，详细用料与步骤见下方。"}</small>}
+      {(info?.summary || info?.method) && <small className="informationSource">{info.checked_for_reading ? "AI 已对照当前整理稿核对这份介绍。" : info.source_note || "AI 根据本菜谱整理，详细用料与步骤见下方。"}</small>}
     </section>
     <section className="dishIngredients" aria-labelledby="dish-ingredients-heading">
       <h2 id="dish-ingredients-heading">用料</h2>

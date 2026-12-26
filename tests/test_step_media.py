@@ -389,6 +389,10 @@ def test_only_explicitly_checked_intro_survives_revision(kitchen, monkeypatch, l
     updated = ctx.store.recipe_details([identity])[0]
     assert updated['steps'][0]['title'] == '下锅'
     assert updated['dish_info']['method'] == info['method']
+    assert updated['dish_info']['checked_for_reading'] is True
+    assert bool(updated['dish_info'].get('based_on_reading')) == prior_reading
+    assert dish_info.load_dish_info(folder, for_display=True) == dict(info, checked_for_reading=True)
+    assert 'checked_for_reading' not in info
     atomic_write_json(path, {**info, 'summary': '新内容'})
     assert dish_info.load_dish_info(folder) is None
     with pytest.raises(ValueError, match='介绍'):
@@ -437,7 +441,7 @@ def test_revision_can_select_verified_original_when_current_intro_is_inaccurate(
     ctx.store.index_recipes()
     assert ctx.store.recipe_details([identity])[0]['dish_info']['summary'] == '原稿介绍'
     fresh = introduce('最新介绍')
-    assert fresh == dish_info.load_dish_info(folder)
+    assert fresh == dish_info.load_dish_info(folder) == dish_info.load_dish_info(folder, for_display=True)
     assert dish_info.load_dish_info(folder, original=True) == original
 
 

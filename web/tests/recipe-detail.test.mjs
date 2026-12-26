@@ -23,6 +23,11 @@ test('menu distinguishes suggestions from confirmed instructions and stale intro
   const intro = { based_on_reading: true, summary: '来自整理稿' };
   assert.match(render({reading_suggestion: true, dish_info: intro, steps: [{title: '炒蛋'}]}), /来自整理稿/);
   assert.doesNotMatch(render({dish_info: intro}), /来自整理稿/);
+  const checked = { summary: '已核实的原稿介绍', checked_for_reading: true };
+  const htmlWithInfo = render({ reading_suggestion: true, dish_info: checked, steps: [{ title: '炒蛋' }] });
+  assert.match(htmlWithInfo, /已核实的原稿介绍/);
+  assert.match(htmlWithInfo, /对照当前整理稿核对/);
+  assert.doesNotMatch(render({ dish_info: checked }), /已核实的原稿介绍/);
 });
 
 test('source-only readings show the explanation and retain the original video link', () => {

@@ -319,7 +319,7 @@ def create_router(ctx: AdminContext) -> APIRouter:
                 "cover_url": media_url(recipe_id, "cover", version) if _cover_path(folder, recipe) else None,
                 "step_images": [{"index": i, "url": media_url(recipe_id, f"step-{i}", version)}
                                 for i, step in enumerate(recipe.get("steps", [])) if _image_path(folder, step.get("screenshot_path"))],
-                "frame_candidate": candidate, "dish_info": load_dish_info(folder),
+                "frame_candidate": candidate, "dish_info": load_dish_info(folder, for_display=True),
                 "original_dish_info": load_dish_info(folder, original=True) if reading else None,
                 "archive_status": recipe_archive_status(folder)}
         ctx.check_revision(folder, version)

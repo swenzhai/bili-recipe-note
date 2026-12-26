@@ -56,6 +56,7 @@ export type RecipeIngredient = { name: string; amount?: string | null; note?: st
 export type RecipeStep = { title?: string; action: string; heat?: string | null; duration?: string | null; tips?: string | null; start_time?: number; evidence?: string | null; original_step_index?: number };
 export type DishInfo = {
   based_on_reading?: boolean;
+  checked_for_reading?: boolean;
   summary?: string;
   method?: string;
   origin?: string;

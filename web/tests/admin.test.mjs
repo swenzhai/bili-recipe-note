@@ -24,6 +24,17 @@ async function compiledModule(name) {
 
 const { RecipeContents, scaledAmount } = await import(await compiledModule("RecipePage.tsx"));
 
+test('reading introductions require a matching version or an explicit recheck', () => {
+  const recipe = { title: '面包', reading_suggestion: true, steps: [{ title: '预热' }] };
+  const render = info => renderToStaticMarkup(React.createElement(RecipeContents, { recipe, info }));
+  const original = { summary: '核过的介绍' };
+  assert.doesNotMatch(render(original), /核过的介绍/);
+  const html = render({ ...original, checked_for_reading: true });
+  assert.match(html, /核过的介绍/);
+  assert.match(html, /对照当前整理稿核对/);
+  assert.match(render({ ...original, based_on_reading: true }), /核过的介绍/);
+});
+
 test('book readings distinguish page excerpts from video subtitles', () => {
   const recipe = { title: '面包', reading_suggestion: true, source_url: 'pdf:///book.pdf#page=1',
     steps: [{ title: '预热', action: '预热烤箱', evidence: 'PDF 第 2 页' }] };

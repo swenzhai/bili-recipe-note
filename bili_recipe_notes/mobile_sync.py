@@ -667,12 +667,12 @@ class MobileSyncStore(RecipeIndex, MealOperations, PracticeOperations):
         if has_supplements:
             payload["steps"] = step_media.illustrated_steps(folder, payload, review_state["content_fingerprint"])
         payload.pop("dish_info", None)
-        dish_info = load_dish_info(folder, original=reading is None)
+        dish_info = load_dish_info(folder, original=reading is None, for_display=True)
         if dish_info:
             payload["dish_info"] = {
                 key: dish_info[key] for key in (
                     "summary", "method", "background", "origin", "sources", "search_status",
-                    "generated_at", "match_status", "citations", "warnings", "based_on_reading",
+                    "generated_at", "match_status", "citations", "warnings", "based_on_reading", "checked_for_reading",
                 ) if key in dish_info
             }
         if review:

@@ -27,6 +27,7 @@ export type Recipe = {
   uncertain_points?: string[];
   dish_info?: {
     based_on_reading?: boolean;
+    checked_for_reading?: boolean;
     summary?: string; method?: string; background?: string | null; origin?: string | null;
     sources?: { title?: string; url?: string; excerpt?: string; match_status?: string }[];
     search_status?: string; match_status?: string; generated_at?: string; source_note?: string;

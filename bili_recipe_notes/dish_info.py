@@ -204,7 +204,7 @@ def _sources_valid(sources: Any) -> bool:
     return True
 
 
-def load_dish_info(folder: str | Path, *, original: bool = False) -> dict | None:
+def load_dish_info(folder: str | Path, *, original: bool = False, for_display: bool = False) -> dict | None:
     """Match the displayed document, including reading introductions in the legacy file."""
     target = Path(folder)
     try:
@@ -231,6 +231,8 @@ def load_dish_info(folder: str | Path, *, original: bool = False) -> dict | None
                 for path in paths:
                     record = _load_record(path, inputs, checked=(reading, digest))
                     if record:
+                        if for_display:
+                            return {**record, 'checked_for_reading': True}
                         return record
         return None
     except (OSError, ValueError, TypeError, KeyError):
@@ -245,6 +247,9 @@ def _load_record(path: Path, inputs: dict, *, checked: tuple[dict, str] | None =
         if not {"summary", "method", "background", "origin", "sources", "citations", "warnings",
                 "search_status", "match_status", "generated_at", "input_fingerprint", "prompt_version"} <= set(record):
             return None
+        # This flag is a derived presentation decision, never trusted from disk.
+        if 'checked_for_reading' in record:
+            record = {key: value for key, value in record.items() if key != 'checked_for_reading'}
         based_on_reading = record.get('based_on_reading', False)
         if type(based_on_reading) is not bool or record.get("prompt_version") != DISH_INFO_PROMPT_VERSION:
             return None
