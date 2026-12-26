@@ -14,7 +14,8 @@ from .file_cache import file_sha256
 from .llm import complete_markdown_prompt, get_last_llm_error
 from .review_policy import (
     AI_REVIEW_FILE_NAME, AI_REVIEW_RULES_VERSION, AI_REVIEW_PROMPT_VERSION, archive_review,
-    evidence_matches, substantive_evidence, fingerprint_review_inputs, read_review_inputs, review_input_fingerprint,
+    evidence_matches, substantive_evidence, fingerprint_review_content, fingerprint_review_inputs,
+    read_review_inputs, review_input_fingerprint,
     load_ai_review, review_recipe_hash, load_review_record,
 )
 from .storage import atomic_write_json, file_lock
@@ -151,7 +152,8 @@ def validate_ai_review(value: Any, recipe: dict, transcript: list[dict]) -> dict
             notes.append("自动隐藏缺少充分的非菜谱字幕证据")
     if notes:
         value["status"] = "needs_review"
-        value["reason"] += "；" + "；".join(notes)
+        existing = set(value["reason"].split("；"))
+        value["reason"] += "".join("；" + note for note in notes if note not in existing)
     if value["status"] == "needs_review" or value["classification"] == "recipe":
         value["visibility"] = "visible"
     return value
@@ -164,12 +166,34 @@ def _review_digest(folder: Path) -> str | None:
     return file_sha256(target) if target.exists() else None
 
 
-def prepare_review(folder: Path, decision: dict, *, keep_reading_gap: bool = False) -> dict:
+def _verify_checked_reading(folder: Path, classification: str, digest: str) -> None:
+    """Only an explicitly rechecked, still valid reading may cross a classification change."""
+    from .reading_review import load_reading
+    from .review_policy import get_review_state
+
+    state = get_review_state(folder)
+    reading = load_reading(folder, state)
+    if (not reading or not reading["steps"] or classification == "uncertain"
+            or state["record"].get("classification_override") not in (None, classification)
+            or fingerprint_review_content(reading) != digest):
+        raise ValueError("整理稿、引用依据或人工分类已变化，请重新核对")
+
+
+def prepare_review(
+    folder: Path, decision: dict, *, keep_reading_gap: bool = False, checked_reading: dict | None = None,
+) -> dict:
     """Bind an individually checked decision to the exact source and previous review."""
     inputs = read_review_inputs(folder)
     validate_ai_review(deepcopy(decision), inputs['recipe'], inputs['transcript'])
-    return {'input_fingerprint': fingerprint_review_inputs(inputs), 'review_sha256': _review_digest(folder),
-            'decision': deepcopy(decision), 'keep_reading_gap': keep_reading_gap}
+    prepared = {'input_fingerprint': fingerprint_review_inputs(inputs), 'review_sha256': _review_digest(folder),
+                'decision': deepcopy(decision), 'keep_reading_gap': keep_reading_gap}
+    if checked_reading is not None:
+        if keep_reading_gap or not isinstance(checked_reading, dict):
+            raise ValueError("请分别核对整理稿和空白缺口说明")
+        digest = fingerprint_review_content(checked_reading)
+        _verify_checked_reading(folder, decision["classification"], digest)
+        prepared["checked_reading_sha256"] = digest
+    return prepared
 
 
 def review_recipe(
@@ -194,8 +218,10 @@ def review_recipe(
     source_hash = review_recipe_hash(folder) if (folder / "recipe.json").exists() else None
     recipe, transcript, source = inputs["recipe"], inputs["transcript"], inputs["source"]
     if prepared is not None:
+        fields = {'input_fingerprint', 'review_sha256', 'decision', 'keep_reading_gap'}
         if (not isinstance(prepared, dict)
-                or set(prepared) != {'input_fingerprint', 'review_sha256', 'decision', 'keep_reading_gap'}
+                or set(prepared) not in (fields, fields | {'checked_reading_sha256'})
+                or ('checked_reading_sha256' in prepared and prepared['keep_reading_gap'])
                 or type(prepared['keep_reading_gap']) is not bool or prepared['input_fingerprint'] != fingerprint):
             raise ValueError('核对结果与当前来源或审核规则不一致')
         decision = deepcopy(prepared['decision'])
@@ -217,6 +243,8 @@ def review_recipe(
         # A user may change visibility during a slow model call. Preserve the
         # latest manual decision even when an old source hash became stale.
         current = load_review_record(folder) or {}
+        if prepared and 'checked_reading_sha256' in prepared:
+            _verify_checked_reading(folder, payload['classification'], prepared['checked_reading_sha256'])
         if prepared and prepared['review_sha256'] != _review_digest(folder):
             if current.get('input_fingerprint') == fingerprint and all(current.get(k) == payload[k] for k in _FIELDS):
                 return current
@@ -236,6 +264,8 @@ def review_recipe(
             payload['reading_suggestion'] = current['reading_suggestion']
         if isinstance(current.get('cover_review'), dict) and current.get('input_fingerprint') == fingerprint:
             payload['cover_review'] = current['cover_review']
+        if prepared and 'checked_reading_sha256' in prepared:
+            payload['reading_suggestion'] = {**payload['reading_suggestion'], 'classification': payload['classification']}
         if prepared and prepared['keep_reading_gap']:
             from .reading_review import load_reading
 

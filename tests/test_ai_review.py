@@ -47,6 +47,13 @@ def mock_answer(monkeypatch, payload):
     monkeypatch.setattr(ai_review, "complete_markdown_prompt", lambda *args, **kwargs: json.dumps(payload, ensure_ascii=False))
 
 
+def test_revalidating_weak_evidence_keeps_a_single_explanation():
+    payload = ai_review.validate_ai_review(answer("uncertain", "hidden"), {}, [])
+    assert payload["visibility"] == "visible" and payload["status"] == "needs_review"
+    assert payload["reason"].count("缺少可核查的字幕引用") == 1
+    assert ai_review.validate_ai_review(copy.deepcopy(payload), {}, []) == payload
+
+
 def test_review_preserves_every_original_byte_and_uses_provider_options(monkeypatch, tmp_path):
     folder = write_recipe(tmp_path)
     before = {file.name: file.read_bytes() for file in folder.iterdir()}

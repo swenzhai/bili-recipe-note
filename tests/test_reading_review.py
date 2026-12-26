@@ -13,6 +13,69 @@ def suggestion():
             'steps': [['炒制', '加少许盐，中火炒熟。', [0]]], 'questions': []}
 
 
+def _uncertain_reading(monkeypatch, tmp_path):
+    folder = write_recipe(tmp_path)
+    mock_answer(monkeypatch, answer('uncertain'))
+    ai_review.review_recipe(folder)
+    monkeypatch.setattr(reading_review, 'complete_markdown_prompt', lambda *args, **options: json.dumps(suggestion()))
+    reading_review.suggest_reading(folder, provider='local')
+    return folder
+
+
+@pytest.mark.parametrize('kind', ['recipe', 'technique'])
+def test_rechecked_reading_survives_prepared_classification(monkeypatch, tmp_path, launch_without_worker, kind):
+    folder = _uncertain_reading(monkeypatch, tmp_path)
+    set_ai_review_visibility(folder, 'visible')
+    before = load_ai_review(folder)
+    reading = reading_review.load_reading(folder)
+    prepared = ai_review.prepare_review(folder, answer(kind, 'hidden' if kind == 'technique' else 'visible'),
+                                        checked_reading=reading)
+    batch = ai_review_runner.start_ai_review_batch(tmp_path, prepared_reviews={folder: prepared}, only_pending=False)
+    done = ai_review_runner.run_ai_review_batch(tmp_path, batch['batch_id'], batch['run_token'])
+    assert done['completed'] == 1 and done['status'] == 'completed'
+    result = load_ai_review(folder)
+    assert result['classification'] == kind and result['visibility_override'] == 'visible'
+    assert not get_review_state(folder)['hidden']
+    assert result['reading_suggestion'] == {**before['reading_suggestion'], 'classification': kind}
+    assert reading_review.load_reading(folder) == reading
+    assert ai_review.review_recipe(folder, prepared=prepared, only_pending=False) == result
+    assert list_review_history(folder)[0]['review'] == before
+
+
+def test_reading_cannot_be_carried_over_implicitly_or_with_a_different_source(monkeypatch, tmp_path):
+    folder = _uncertain_reading(monkeypatch, tmp_path)
+    reading = reading_review.load_reading(folder)
+    for key in ['title', 'lines', 'questions']:
+        with pytest.raises(ValueError, match='整理稿'):
+            ai_review.prepare_review(folder, answer(), checked_reading={**reading, key: '其他'})
+    with pytest.raises(ValueError, match='缺口'):
+        ai_review.prepare_review(folder, answer(), keep_reading_gap=True, checked_reading=reading)
+    prepared = ai_review.prepare_review(folder, answer(), checked_reading=reading)
+    with pytest.raises(ValueError, match='整理稿'):
+        ai_review.review_recipe(folder, prepared={**prepared, 'checked_reading_sha256': None}, only_pending=False)
+    ai_review.review_recipe(folder, prepared=ai_review.prepare_review(folder, answer()), only_pending=False)
+    assert reading_review.load_reading(folder) is None
+
+
+def test_changed_caption_invalidates_queued_reclassification(monkeypatch, tmp_path):
+    folder = _uncertain_reading(monkeypatch, tmp_path)
+    recipe = json.loads((folder / 'recipe.json').read_text())
+    recipe['steps'][0]['screenshot_path'] = 'step.jpg'
+    (folder / 'recipe.json').write_text(json.dumps(recipe))
+    (folder / 'step.jpg').write_bytes(b'frame')
+    first = load_ai_review(folder)['reading_suggestion']
+    reading_review.revise_reading(folder, suggestion(), generated_at=first['generated_at'],
+                                  captions=[{'step': 0, 'line': 0, 'text': '两个鸡蛋，加少许盐，中火炒熟。'}])
+    prepared = ai_review.prepare_review(folder, answer(), checked_reading=reading_review.load_reading(folder))
+    prior = (folder / 'recipe.ai-review.json').read_bytes()
+    history = list_review_history(folder)
+    (folder / 'step.jpg').write_bytes(b'other')
+    with pytest.raises(ValueError, match='整理稿'):
+        ai_review.review_recipe(folder, only_pending=False, prepared=prepared)
+    assert (folder / 'recipe.ai-review.json').read_bytes() == prior
+    assert list_review_history(folder) == history
+
+
 def test_reading_batch_resumes_without_replacing_reviews(monkeypatch, tmp_path, launch_without_worker):
     mock_answer(monkeypatch, answer())
     folders = [write_recipe(tmp_path, str(index)) for index in range(4)]
