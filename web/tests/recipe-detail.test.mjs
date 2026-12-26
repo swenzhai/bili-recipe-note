@@ -13,6 +13,18 @@ const compiled = ts.transpileModule(source, {
 const { RecipeContent, safeSourceUrl } = await import(`data:text/javascript;base64,${Buffer.from(compiled).toString("base64")}`);
 const render = recipe => renderToStaticMarkup(React.createElement(RecipeContent, { recipe, renderImage: (digest, alt) => React.createElement("img", { src: `/test/${digest}`, alt }) }));
 
+test("frame notes cite the original step without mixing with the reading or rendering source markup", () => {
+  const recipe = { title: "炒蛋", steps: [{ action: "翻炒" }, { action: "出锅" }],
+    frame_notes: [{ text: "出锅前再淋油。", items: ["steps:1"],
+      frames: [{ step: 0, caption: "中火" }, { step: 1, caption: "<script>热油</script>" }] }] };
+  const html = render(recipe);
+  assert.match(html, /出锅前再淋油。/);
+  assert.match(html, /查看第 1、2 步截图文字/);
+  assert.match(html, /&lt;script&gt;热油/);
+  assert.doesNotMatch(html, /<script>/);
+  assert.doesNotMatch(render({ ...recipe, reading_suggestion: true }), /出锅前再淋油/);
+});
+
 test('shared images stay available without displaying duplicate photos in the step list', () => {
   const html = render({ title: '炖汤', steps: [
     { title: '备料', image_sha256: 'shared' }, { title: '加水', image_sha256: 'water' },

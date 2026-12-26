@@ -11,6 +11,7 @@ from pathlib import Path
 from typing import Any
 
 from .file_cache import file_sha256
+from .frame_notes import validate_frame_notes
 from .llm import complete_markdown_prompt, get_last_llm_error
 from .review_policy import (
     AI_REVIEW_FILE_NAME, AI_REVIEW_RULES_VERSION, AI_REVIEW_PROMPT_VERSION, archive_review,
@@ -181,12 +182,18 @@ def _verify_checked_reading(folder: Path, classification: str, digest: str) -> N
 
 def prepare_review(
     folder: Path, decision: dict, *, keep_reading_gap: bool = False, checked_reading: dict | None = None,
+    frame_notes: list[dict] | None = None,
 ) -> dict:
     """Bind an individually checked decision to the exact source and previous review."""
     inputs = read_review_inputs(folder)
     validate_ai_review(deepcopy(decision), inputs['recipe'], inputs['transcript'])
     prepared = {'input_fingerprint': fingerprint_review_inputs(inputs), 'review_sha256': _review_digest(folder),
                 'decision': deepcopy(decision), 'keep_reading_gap': keep_reading_gap}
+    if frame_notes is not None:
+        if keep_reading_gap or checked_reading is not None:
+            raise ValueError("原稿截图提示与整理稿须分别核对")
+        validate_frame_notes(folder, frame_notes, decision)
+        prepared["frame_notes"] = deepcopy(frame_notes)
     if checked_reading is not None:
         if keep_reading_gap or not isinstance(checked_reading, dict):
             raise ValueError("请分别核对整理稿和空白缺口说明")
@@ -220,8 +227,8 @@ def review_recipe(
     if prepared is not None:
         fields = {'input_fingerprint', 'review_sha256', 'decision', 'keep_reading_gap'}
         if (not isinstance(prepared, dict)
-                or set(prepared) not in (fields, fields | {'checked_reading_sha256'})
-                or ('checked_reading_sha256' in prepared and prepared['keep_reading_gap'])
+                or set(prepared) not in (fields, fields | {'checked_reading_sha256'}, fields | {'frame_notes'})
+                or (set(prepared) != fields and prepared['keep_reading_gap'])
                 or type(prepared['keep_reading_gap']) is not bool or prepared['input_fingerprint'] != fingerprint):
             raise ValueError('核对结果与当前来源或审核规则不一致')
         decision = deepcopy(prepared['decision'])
@@ -245,8 +252,15 @@ def review_recipe(
         current = load_review_record(folder) or {}
         if prepared and 'checked_reading_sha256' in prepared:
             _verify_checked_reading(folder, payload['classification'], prepared['checked_reading_sha256'])
+        if prepared and 'frame_notes' in prepared:
+            validate_frame_notes(folder, prepared['frame_notes'], payload)
+            payload['frame_notes'] = deepcopy(prepared['frame_notes'])
+        elif (current.get('input_fingerprint') == fingerprint and isinstance(current.get('frame_notes'), list)
+              and current.get('classification') == payload['classification'] == 'recipe'):
+            payload['frame_notes'] = current['frame_notes']
         if prepared and prepared['review_sha256'] != _review_digest(folder):
-            if current.get('input_fingerprint') == fingerprint and all(current.get(k) == payload[k] for k in _FIELDS):
+            if (current.get('input_fingerprint') == fingerprint and all(current.get(k) == payload[k] for k in _FIELDS)
+                    and current.get('frame_notes') == payload.get('frame_notes')):
                 return current
             raise ValueError('审核记录已更新，请按最新记录核对')
         override = current.get("visibility_override") if isinstance(current, dict) else None

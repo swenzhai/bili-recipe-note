@@ -1,5 +1,22 @@
 import type { ReactNode } from "react";
-import type { Recipe } from "./sync";
+import type { FrameNote, Recipe } from "./sync";
+
+export function FrameNotes({ notes, className, scaled = false }: {
+  notes?: FrameNote[]; className: string; scaled?: boolean;
+}) {
+  if (!notes?.length) return null;
+  return <section className={className} aria-label="步骤截图核对提示">
+    <h2>对照原片</h2>
+    <small>AI 根据步骤截图整理，原稿保留。{scaled && "这里的用量仍为原片份量。"}</small>
+    <ul>{notes.map((note, index) => <li key={index}>
+      <p>{note.text}</p>
+      <details>
+        <summary>查看第 {note.frames.map(frame => frame.step + 1).join("、")} 步截图文字</summary>
+        {note.frames.map((frame, pos) => <p key={pos}>第 {frame.step + 1} 步 · {frame.caption}</p>)}
+      </details>
+    </li>)}</ul>
+  </section>;
+}
 
 export function safeSourceUrl(value?: string): string | undefined {
   if (!value) return undefined;
@@ -41,6 +58,7 @@ export function RecipeContent({ recipe, renderImage }: { recipe: Recipe; renderI
     </>;
   }
   return <>
+    {!recipe.reading_suggestion && <FrameNotes notes={recipe.frame_notes} className="dishTips"/>}
     {recipe.reading_suggestion && <section className="dishTips">
       <strong>AI 整理建议 · 待核对</strong>
       {recipe.uncertain_points?.length ? <details open={!recipe.steps?.length}><summary>需对照{recipe.source_url?.startsWith("pdf:") ? "原书" : "原视频"}确认的内容（{recipe.uncertain_points.length}）</summary>

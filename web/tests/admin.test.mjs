@@ -14,7 +14,7 @@ async function compiledModule(name) {
   compiled = compiled.replace(/^import\s+["'][^"']+\.css["'];?\s*$/gm, '');
   const dependencies = [...compiled.matchAll(/from\s+["']([^"']+)["']/g)];
   for (const [, path] of dependencies) {
-    const resolved = path.startsWith(".") ? await compiledModule(`${path.slice(2)}${path === "./api" ? ".ts" : ".tsx"}`) : import.meta.resolve(path);
+    const resolved = path.startsWith(".") ? await compiledModule(`${path.replace(/^\.\//, "")}${path === "./api" ? ".ts" : ".tsx"}`) : import.meta.resolve(path);
     compiled = compiled.replaceAll(`"${path}"`, JSON.stringify(resolved)).replaceAll(`'${path}'`, JSON.stringify(resolved));
   }
   const url = `data:text/javascript;base64,${Buffer.from(compiled).toString("base64")}`;
@@ -23,6 +23,18 @@ async function compiledModule(name) {
 }
 
 const { RecipeContents, scaledAmount } = await import(await compiledModule("RecipePage.tsx"));
+
+test("admin keeps screenshot notes at original quantities and separate from reading advice", () => {
+  const recipe = { title: "炒蛋", ingredients: [{ name: "鸡蛋", amount: "2个" }] };
+  const frameNotes = [{ text: "全蛋2个。", items: ["ingredients:0"], frames: [{ step: 0, caption: "2个全蛋" }] }];
+  const render = doc => renderToStaticMarkup(React.createElement(RecipeContents, { recipe: doc, frameNotes, multiplier: 2 }));
+  const html = render(recipe);
+  assert.match(html, /全蛋2个/);
+  assert.match(html, /4个/);
+  assert.match(html, /原片份量/);
+  assert.match(html, /第 1 步截图文字/);
+  assert.doesNotMatch(render({ ...recipe, steps: [{}], reading_suggestion: true }), /全蛋2个/);
+});
 
 test('step photos are collapsed by digest even when the original URLs differ', () => {
   const recipe = { title: '炖汤', steps: [{}, {}, {}, {}] };

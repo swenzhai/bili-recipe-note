@@ -1,3 +1,5 @@
+import type { FrameNote } from "../sync";
+
 export type PageProps = { navigate: (path: string) => void };
 
 export type RecipeSummary = {
@@ -93,6 +95,7 @@ export type RecipeDetail = {
   id: string;
   recipe: RecipeDocument;
   reading_recipe?: RecipeDocument | null;
+  frame_notes?: FrameNote[];
   reading_sources?: {
     kind: 'frame' | 'observation' | 'page' | 'archive';
     text: string;

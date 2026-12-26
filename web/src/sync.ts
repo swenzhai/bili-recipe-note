@@ -1,5 +1,11 @@
 /** Shared sync and menu behavior. Browser storage and transport are injected. */
 
+export type FrameNote = {
+  text: string;
+  items: string[];
+  frames: { step: number; caption: string }[];
+};
+
 export type Recipe = {
   id: string;
   menu_revision?: number;
@@ -24,6 +30,7 @@ export type Recipe = {
   tools?: string[];
   summary_tips?: string[];
   reading_suggestion?: boolean;
+  frame_notes?: FrameNote[];
   uncertain_points?: string[];
   dish_info?: {
     based_on_reading?: boolean;
