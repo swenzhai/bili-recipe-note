@@ -6,6 +6,7 @@ import io
 import json
 import re
 import shutil
+import tempfile
 from contextlib import contextmanager, suppress
 from importlib import import_module
 from pathlib import Path
@@ -18,6 +19,7 @@ from .data_paths import data_root
 from .downloader import download_cover_video
 from .file_cache import file_sha256, read_json_cached
 from .frame_selection_eligibility import frame_selection_eligibility
+from .frame_selection_pdf import is_pdf_source, prepare_pdf, review_source
 from .storage import atomic_write_bytes, atomic_write_json, file_lock, read_json, try_operation_lock
 from .video_sources import parse_source
 
@@ -124,6 +126,30 @@ def cover_inputs(folder, inputs, video_digest):
     return {**inputs, 'recipe': {**recipe, 'source_time_ranges': None}}
 
 
+def _stage_pdf(recipe, work, project_root):
+    source = review_source(recipe, project_root)
+    digest = file_sha256(source)
+    if work.is_symlink():
+        raise ValueError('选图下载目录不允许符号链接')
+    work.mkdir(exist_ok=True)
+    with tempfile.TemporaryDirectory(dir=work) as scratch:
+        video, pages = prepare_pdf(source.as_uri(), recipe, Path(scratch))
+        # Retain one lossless copy, plus the original size and RGB digest for each unpadded page.
+        for page in pages:
+            with Image.open(page.pop('path')) as image:
+                page['rgb_sha256'] = hashlib.sha256(image.convert('RGB').tobytes()).hexdigest()
+        if file_sha256(source) != digest:
+            raise ValueError('选图期间 PDF 原文件发生变化')
+        video = video.replace(work / video.name)
+    return video, {'pdf_sha256': digest, 'pdf_pages': pages}
+
+
+def _sampling(parameters, pages):
+    if not pages:
+        return parameters
+    return dict(parameters, interval=1.0, coarse_limit=max(parameters['coarse_limit'], len(pages)))
+
+
 def prepare(ctx, batch, folder, *, media_batch=None, whole_source=False, **parameters):
     visibility = ctx.store.recipe_visibility_states([folder])[str(folder)]
     if not visibility['visible']:
@@ -131,15 +157,18 @@ def prepare(ctx, batch, folder, *, media_batch=None, whole_source=False, **param
     recipe = read_json_cached(folder / 'recipe.json')
     if has_manually_approved_cover(recipe) or frame_selection_eligibility(folder, parameters['requirement'], visibility):
         raise ValueError('已确认封面或非成品菜谱，跳过选图')
-    if str(recipe.get('source_url', '')).startswith('pdf:'):
-        raise ValueError('分轮核对仅支持视频')
     _, _, _, key = selection._locations(ctx.root, folder)
     stage = _stage(key, batch, ctx.store.project_root)
     fingerprint, inputs = selection._fingerprint(folder)
     stage.mkdir(exist_ok=True, parents=True)
     with _review_lock(stage):
-        video = selection._existing_video(folder)
-        if media_batch:
+        pdf = {}
+        if is_pdf_source(str(recipe.get('source_url', ''))):
+            if media_batch or whole_source or selection._recipe_time_ranges(inputs['recipe']):
+                raise ValueError('PDF 选图不能使用视频批次或视频时间范围')
+            video, pdf = _stage_pdf(recipe, stage / 'download', ctx.store.project_root)
+            parameters = _sampling(parameters, pdf['pdf_pages'])
+        elif media_batch:
             import os
             from .step_media import source_video
 
@@ -153,7 +182,7 @@ def prepare(ctx, batch, folder, *, media_batch=None, whole_source=False, **param
                 os.link(original, video)
             if video.is_symlink() or not video.samefile(original):
                 raise ValueError('任务关联的视频已更改')
-        elif video is None:
+        elif (video := selection._existing_video(folder)) is None:
             url = parse_source(inputs['recipe'].get('source_url', '')).url
             work = stage / 'download'
             if work.is_symlink():
@@ -166,10 +195,15 @@ def prepare(ctx, batch, folder, *, media_batch=None, whole_source=False, **param
         pipeline = _selector()
         rows = _previews(stage, 'coarse', pipeline.coarse_samples(
             video, parameters['interval'], parameters['coarse_limit'], selection._recipe_time_ranges(inputs['recipe'])), inputs)
+        if pdf:
+            if [row['frame_index'] for row in rows] != list(range(len(pdf['pdf_pages']))):
+                raise ValueError('PDF 选图未覆盖全部指定页')
+            for row, page in zip(rows, pdf['pdf_pages']):
+                row['page_number'] = page['page_number']
         if not rows or file_sha256(video) != digest or selection._fingerprint(folder)[0] != fingerprint:
             raise ValueError('无可用画面，或来源在选帧时被修改')
         manifest = {'fingerprint': fingerprint, 'parameters': parameters, 'video_sha256': digest, 'coarse': rows,
-                    'whole_source': whole_source,
+                    'whole_source': whole_source, **pdf,
                     'download': video.name if video.parent == stage / 'download' else None}
         _save_manifest(stage, manifest)
     return {'count': len(rows)}
@@ -245,6 +279,8 @@ def assess(ctx, batch, identity, phase, assessments):
             candidate['judgment'] = pipeline.validate_judgment(result)
             candidate.pop('display_crop', None)
             if 'display_crop' in judgment:
+                if 'pdf_pages' in manifest:
+                    raise ValueError('PDF 选图仅支持完整原页')
                 if not result['matches_requirement']:
                     raise ValueError('仅可给核实为成品的画面指定展示区域')
                 candidate['display_crop'] = selection.validate_display_crop(judgment['display_crop'])
@@ -283,7 +319,8 @@ def reviewed_video(folder, key, fingerprint, options):
         raise ValueError('未找到此菜谱的选图原片')
     with _review_lock(stage):
         manifest = _load(stage, fingerprint)
-        if (manifest['parameters'] != {name: options[name] for name in PARAMETERS} or 'fine' not in manifest
+        expected = _sampling({name: options[name] for name in PARAMETERS}, manifest.get('pdf_pages'))
+        if (manifest['parameters'] != expected or 'fine' not in manifest
                 or any(not row.get('judgment') for phase in ('coarse', 'fine') for row in manifest[phase])):
             raise ValueError('采样设置已变化或两轮核对尚未完成')
         yield _video(folder, stage, manifest), manifest
@@ -406,6 +443,12 @@ def select(video, output, inputs, manifest, reporter):
                   reason='没有符合要求的成品画面')
     if exported:
         chosen = next(row for row in assessed if row['frame_index'] == best.index)
+        if 'pdf_pages' in manifest:
+            page = manifest['pdf_pages'][best.index]
+            image = image.crop((0, 0, *page['dimensions'])).convert('RGB')
+            if hashlib.sha256(image.tobytes()).hexdigest() != page['rgb_sha256']:
+                raise ValueError('导出像素与核对的 PDF 原页不一致')
+            result.update(page_number=page['page_number'], source_type='pdf')
         if 'display_crop' in chosen and status == 'ok':
             result['display_crop'] = selection.validate_display_crop(chosen['display_crop'])
         with io.BytesIO() as buffer:

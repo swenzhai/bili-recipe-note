@@ -626,7 +626,7 @@ def test_launch_failure_and_symlink_log_are_retryable(monkeypatch, tmp_path):
     log.unlink()
     def unavailable(*args, **kwargs):
         raise OSError("cannot start worker")
-    monkeypatch.setattr(runner.subprocess, "Popen", unavailable)
+    monkeypatch.setattr(runner, "subprocess", SimpleNamespace(Popen=unavailable, DEVNULL=runner.subprocess.DEVNULL))
     with pytest.raises(OSError, match="cannot start"):
         launch(tmp_path, failed)
     assert runner._read(tmp_path, state["batch_id"])["status"] == "failed"
@@ -675,7 +675,7 @@ def test_frozen_launch_persists_pid_and_absolute_data_root(monkeypatch, tmp_path
     def popen(command, **options):
         seen.update(command=command, options=options)
         return SimpleNamespace(pid=os.getpid(), poll=lambda: None)
-    monkeypatch.setattr(runner.subprocess, "Popen", popen)
+    monkeypatch.setattr(runner, "subprocess", SimpleNamespace(Popen=popen, DEVNULL=runner.subprocess.DEVNULL))
     launched = launch(tmp_path, state)
     assert seen["command"] == [sys.executable, "--frame-selection-worker", str(tmp_path), state["batch_id"], launched["run_token"]]
     assert seen["options"]["env"]["BILI_RECIPE_DATA_DIR"] == str(tmp_path / "data")

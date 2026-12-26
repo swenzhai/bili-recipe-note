@@ -725,7 +725,7 @@ def generate_frame_candidate(folder: str | Path, *, out_dir: str | Path, options
     recipe, source = inputs["recipe"], inputs["source"]
     time_ranges = _recipe_time_ranges(recipe)
     source_url = str(recipe.get("source_url") or source.get("webpage_url") or source.get("source_url") or source.get("url") or "")
-    from .frame_selection_pdf import is_pdf_source, prepare_pdf
+    from .frame_selection_pdf import is_pdf_source, prepare_pdf, review_source
     pdf_source = is_pdf_source(source_url)
     if pdf_source:
         time_ranges = None
@@ -756,9 +756,13 @@ def generate_frame_candidate(folder: str | Path, *, out_dir: str | Path, options
         scope = {}
         if options["backend"] == "reviewed":
             from . import frame_review
-            if pdf_source:
-                raise ValueError('分轮核对仅支持视频')
             video, assessments = resources.enter_context(frame_review.reviewed_video(folder, key, fingerprint, options))
+            if pdf_source != bool(assessments.get('pdf_pages')):
+                raise ValueError('核对批次与当前来源类型不一致')
+            if pdf_source:
+                if file_sha256(review_source(recipe)) != assessments['pdf_sha256']:
+                    raise ValueError('核对期间 PDF 原文件已改变')
+                scope['pdf_sha256'] = assessments['pdf_sha256']
             if assessments.get('whole_source'):
                 inputs = frame_review.cover_inputs(folder, inputs, assessments['video_sha256'])
                 time_ranges = None
@@ -839,6 +843,8 @@ def generate_frame_candidate(folder: str | Path, *, out_dir: str | Path, options
             _image(Path(result["image"]), output, result["dimensions"])
             atomic_write_json(output / "result.json", result, backup=False)
         current, current_inputs = _fingerprint(folder)
+        if 'pdf_sha256' in scope and file_sha256(review_source(recipe)) != scope['pdf_sha256']:
+            raise FrameSelectionError('导出期间 PDF 原文件已改变')
         if scope.get('whole_source'):
             frame_review.cover_inputs(folder, current_inputs, scope['video_sha256'])
         if current != fingerprint:

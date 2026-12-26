@@ -82,6 +82,8 @@ def _prepare_without_process(monkeypatch, root, **options):
 @pytest.fixture
 def launch_without_worker(monkeypatch):
     """Exercise durable launch bookkeeping without starting any AI process."""
+    from types import SimpleNamespace
+
     processes = []
 
     class Worker:
@@ -93,7 +95,10 @@ def launch_without_worker(monkeypatch):
         def poll(self):
             return None
 
-    monkeypatch.setattr(runner.subprocess, "Popen", Worker)
+    # Keep subprocess.run available to the macOS process identity check (ps).
+    monkeypatch.setattr(runner, "subprocess", SimpleNamespace(
+        Popen=Worker, DEVNULL=runner.subprocess.DEVNULL, TimeoutExpired=runner.subprocess.TimeoutExpired,
+    ))
     yield processes
     for batch_id, process in list(runner._PROCESSES.items()):
         if process in processes:

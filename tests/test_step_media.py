@@ -409,13 +409,110 @@ def test_whole_source_only_for_verified_complete_single_dish(kitchen):
         scope(recipe, source)
 
 
+@pytest.fixture
+def review_book(tmp_path, monkeypatch):
+    pytest.importorskip('external.video-frame-choose.video_frame_choose.pipeline')
+    from reportlab.pdfgen.canvas import Canvas
+
+    data = tmp_path / 'data'
+    monkeypatch.setenv('BILI_RECIPE_DATA_DIR', str(data))
+    ctx = AdminContext(MobileSyncStore(tmp_path), None)
+    folder = ctx.root / 'author/book'
+    book = data / 'sources/book.pdf'
+    book.parent.mkdir(parents=True, exist_ok=True)
+    canvas = Canvas(str(book))
+    for number, color in enumerate(('black', 'red', 'blue', 'green'), 1):
+        width, height = (72, 48) if number == 3 else (144, 96)
+        canvas.setPageSize((width, height))
+        canvas.setFillColor(color)
+        canvas.rect(0, 0, width, height, fill=1, stroke=0)
+        canvas.showPage()
+    canvas.save()
+    atomic_write_json(folder / 'recipe.json', {
+        'title': '面包', 'source_url': f'pdf://{book}#page=1', 'pdf_pages': {'start': 2, 'end': 4},
+        'ingredients': [{'name': '面粉'}], 'steps': [{'title': '烘焙', 'action': '烘烤。'}],
+    })
+    assert ctx.store.index_recipes()['indexed'] == 1
+    return ctx, folder, ctx.store.list_recipes()[0]['id'], book
+
+
+def stage_review(ctx, identity, **sampling):
+    batch = frame_review.start_review_batch(ctx, [identity], **sampling)['id']
+    path = ctx.store.database_path.parent / 'admin-operations' / (batch + '.json')
+    admin_settings._RUNNING[str(path)].join(30)
+    return admin_settings.get_settings_operation(ctx, batch)
+
+
+@pytest.mark.parametrize('outside', [True, False], ids=['outside-sources', 'missing-page-range'])
+def test_reviewed_pdf_requires_local_book_and_explicit_range(review_book, tmp_path, outside):
+    ctx, folder, identity, book = review_book
+    recipe = read_json(folder / 'recipe.json')
+    if outside:
+        other = book.rename(tmp_path / 'other.pdf')
+        recipe['source_url'] = f'pdf://{other}#page=1'
+    else:
+        del recipe['pdf_pages']
+    atomic_write_json(folder / 'recipe.json', recipe)
+    operation = stage_review(ctx, identity)
+    assert operation['items'][0]['status'] == 'failed', operation
+    assert ('资料目录' if outside else '页码范围') in operation['items'][0]['error']
+    assert not automatic_cover(folder, ctx.root)
+
+
+@pytest.mark.parametrize('selected_page', [None, 3], ids=['no-match', 'original-page'])
+def test_reviewed_pdf_preserves_page_scope_and_source(review_book, selected_page):
+    ctx, folder, identity, book = review_book
+    original = (folder / 'recipe.json').read_bytes()
+    sampling = dict(coarse_limit=2, interval=3)
+    operation = stage_review(ctx, identity, **sampling)
+    assert operation['status'] == 'completed', operation['items']
+    batch = operation['id']
+    options = dict(sampling, backend='reviewed', review_batch=batch)
+    for phase in ('coarse', 'fine'):
+        frames = frame_review.previews(ctx, batch, identity, phase)
+        if phase == 'coarse':
+            assert [row['page_number'] for row in frames] == [2, 3, 4]
+        opinions = {}
+        for index, row in enumerate(frames):
+            assert 2 <= row['page_number'] <= 4
+            match = row['page_number'] == selected_page
+            opinions[index] = dict(pixels=row['pixels'], pts=row['pts'], food_visible=match,
+                                   completion='finished' if match else 'uncertain',
+                                   identity='compatible' if match else 'uncertain',
+                                   presentation='serving' if match else 'uncertain',
+                                   constraints_satisfied=match, reason='测试页核对', observation='测试书页')
+        if phase == 'coarse' and selected_page:
+            with pytest.raises(ValueError, match='完整原页'):
+                frame_review.assess(ctx, batch, identity, phase,
+                                    {**opinions, 1: dict(opinions[1], display_crop=[0, 0, 0.5, 0.5])})
+        frame_review.assess(ctx, batch, identity, phase, opinions)
+    view = frame_selection_service.generate_frame_candidate(folder, out_dir=ctx.root, options=options)
+    assert view['source_type'] == 'pdf' and view['page_number'] == selected_page
+    if selected_page is None:
+        assert view['status'] == 'not_found' and not view['image_path']
+        assert not automatic_cover(folder, ctx.root)
+    else:
+        # The lossless transport uses the largest page size, but page 3 is smaller.
+        assert view['status'] == 'ok' and view['dimensions'] == [150, 100]
+        with Image.open(view['image_path']) as image:
+            assert image.size == (150, 100) and image.convert('RGB').getpixel((75, 50)) == (0, 0, 255)
+        book.write_bytes(book.read_bytes() + b'tamper')
+        with pytest.raises(frame_selection_service.FrameSelectionError, match='PDF 原文件'):
+            frame_selection_service.generate_frame_candidate(folder, out_dir=ctx.root, options=options)
+    frame_review.discard(ctx, batch, identity)
+    assert book.is_file() and (folder / 'recipe.json').read_bytes() == original
+    assert not (ctx.root.parent / 'tmp/frame-review' / batch).exists()
+    if selected_page:
+        assert Path(view['image_path']).is_file()
+
+
 def test_full_resolution_review_requires_both_passes_and_exact_video(kitchen, tmp_path):
     pytest.importorskip('external.video-frame-choose.video_frame_choose.pipeline')
     ctx, folder, identity = kitchen
     sampling = dict(coarse_limit=4, fine_limit=3, top_k=1, interval=0.4)
-    operation = frame_review.start_review_batch(ctx, [identity], **sampling)
+    operation = stage_review(ctx, identity, **sampling)
+    assert operation['status'] == 'completed', operation
     batch = operation['id']
-    admin_settings._RUNNING[str(ctx.store.database_path.parent / 'admin-operations' / (batch + '.json'))].join(30)
     options = dict(sampling, backend='reviewed', review_batch=batch)
     video = folder / 'media/video.mkv'
     with frame_review.staged_video(ctx, folder, batch) as reused:

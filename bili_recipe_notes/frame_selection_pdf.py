@@ -5,12 +5,27 @@ from urllib.parse import parse_qs, unquote, urlparse
 from urllib.request import Request, urlopen
 import shutil
 
-from .data_paths import resolve_stored_path
+from .data_paths import data_root, resolve_stored_path
 
 
 def is_pdf_source(url: str) -> bool:
     parsed = urlparse(url)
     return parsed.scheme == 'pdf' or parsed.path.lower().endswith('.pdf')
+
+
+def review_source(recipe: dict, project_root=None) -> Path:
+    """Restrict staged reviews to a bounded page range in the local library."""
+    parsed = urlparse(recipe['source_url'])
+    if parsed.scheme not in {'pdf', 'file'} or parsed.netloc:
+        raise ValueError('分轮核对仅支持资料目录中的本地 PDF')
+    path = resolve_stored_path(unquote(parsed.path), project_root)
+    if not path.is_relative_to(data_root(project_root) / 'sources') or path.suffix.lower() != '.pdf':
+        raise ValueError('分轮核对仅支持资料目录中的本地 PDF')
+    scope = recipe.get('pdf_pages')
+    if (not isinstance(scope, dict) or type(scope.get('start')) is not int or type(scope.get('end')) is not int
+            or scope['start'] < 1 or not 0 <= scope['end'] - scope['start'] < 30):
+        raise ValueError('请指定有效的 PDF 页码范围，每道菜最多 30 页')
+    return path
 
 
 def prepare_pdf(url: str, recipe: dict, work: Path) -> tuple[Path, list[dict]]:
