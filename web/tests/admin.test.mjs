@@ -83,7 +83,39 @@ const { libraryQuery } = await import(await compiledModule("LibraryPage.tsx"));
 const { RecipeCard } = await import(await compiledModule("HomePage.tsx"));
 const { default: TasksPage, GenerationDishes, queueOptions, controlOptions, matchesTaskFilter, taskExecutionLabels } = await import(await compiledModule("TasksPage.tsx"));
 const { aiFrameCandidates, queueQuery, CoverAssessment, reviewItems } = await import(await compiledModule("ReviewPage.tsx"));
-const { ReadingSources, EvidencePanel } = await import(await compiledModule("ReviewEvidence.tsx"));
+const { ReadingSources, EvidencePanel, ReadingQuestion, questionLines } = await import(await compiledModule("ReviewEvidence.tsx"));
+
+test("question line numbers refer to original zero-based cues with separate ranges and no duplicate quotations", () => {
+  assert.deepEqual(questionLines("第0、2至4行和第3、7—8行", 9), [0, 2, 3, 4, 7, 8]);
+  assert.deepEqual(questionLines("第1步，第5到0行，第4行，第1至99999999999行", 4), []);
+  const cues = [{text: "倒入油", start: 0}, null, {text: "放盐", start_time: 13.5}];
+  const render = text => renderToStaticMarkup(React.createElement(ReadingQuestion, { text, cues, source: "https://example.com/video?p=1" }));
+  const html = render("第0、1、2行的盐？");
+  assert.match(html, /第0行.*t=0.*倒入油.*第2行.*t=13.*放盐/);
+  assert.doesNotMatch(render("第3行"), /对照原始字幕/);
+  const panel = renderToStaticMarkup(React.createElement(EvidencePanel, { data: {recipe: {}, transcript: cues} }));
+  assert.match(panel, /第0行.*第2行/);
+  assert.doesNotMatch(panel, /第1行/);
+});
+
+test("frame evidence uses the referenced original step and finds notes by text or caption", () => {
+  const data = { recipe: {}, step_images: [{index: 0, url: "/early"}, {index: 1, url: "/correct"}],
+    frame_notes: [{text: "原稿的用量待核", items: ["ingredients:0"], frames: [{ step: 1, caption: "半斤" }]}] };
+  const html = renderToStaticMarkup(React.createElement(EvidencePanel, { data }));
+  assert.match(html, /补充依据.*原稿的用量待核.*原稿第 2 步.*半斤.*\/correct/);
+  assert.doesNotMatch(html, /early/);
+  const render = search => renderToStaticMarkup(React.createElement(ReadingSources, { data, search }));
+  assert.match(render("用量"), /correct/);
+  assert.match(render("半斤"), /correct/);
+  assert.doesNotMatch(render("一斤"), /correct/);
+});
+
+test("approximate readings retain their evidence and do not become exact scalable amounts", () => {
+  const recipe = {title: "面", reading_suggestion: true, steps: [{}], ingredients: [{name: "水", amount: "大概放个50克"}]};
+  const html = renderToStaticMarkup(React.createElement(RecipeContents, { recipe, multiplier: 2 }));
+  assert.match(html, /title="大概放个50克">约50克/);
+  assert.doesNotMatch(html, /100克/);
+});
 const { default: AcquisitionPage } = await import(await compiledModule("AcquisitionPage.tsx"));
 
 test("acquisition accepts video links, share text and local MP4", () => {

@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { FrameNotes } from "../RecipeContent";
+import { FrameNotes, readingAmount } from "../RecipeContent";
 import { api, errorMessage, safeUrl } from "./api";
 import type { DishInfo, PageProps, RecipeDetail, RecipeDocument, RecipeIngredient } from "./types";
 
@@ -15,9 +15,15 @@ function displayIngredient(item: RecipeIngredient | string): RecipeIngredient {
   return typeof item === "string" ? { name: item } : item;
 }
 
-function IngredientList({ title, items, multiplier }: { title: string; items: RecipeIngredient[]; multiplier: number }) {
+function IngredientList({ title, items, multiplier, reading }: {
+  title: string; items: RecipeIngredient[]; multiplier: number; reading: boolean;
+}) {
   if (!items.length) return null;
-  return <div className="adm-ingredient-group"><h3>{title}</h3><ul>{items.map(displayIngredient).map((item, index) => <li key={index}><label><input type="checkbox"/><span>{item.name}{item.note && <small>{item.note}</small>}</span></label><b>{scaledAmount(item.amount, multiplier)}</b></li>)}</ul></div>;
+  return <div className="adm-ingredient-group"><h3>{title}</h3><ul>{items.map(displayIngredient).map((item, index) => {
+    const amount = reading && item.amount ? readingAmount(item.amount) : item.amount;
+    return <li key={index}><label><input type="checkbox"/><span>{item.name}{item.note && <small>{item.note}</small>}</span></label>
+      <b title={amount !== item.amount ? item.amount || undefined : undefined}>{scaledAmount(amount, multiplier)}</b></li>;
+  })}</ul></div>;
 }
 
 function StepImages({ recipe, images, index }: { recipe: RecipeDocument; images: NonNullable<RecipeDetail["supplemental_images"]>; index: number }) {
@@ -46,7 +52,7 @@ export function RecipeContents({ recipe, info: introduction, images = [], multip
   return <>
     {!recipe.reading_suggestion && <FrameNotes notes={frameNotes} className="adm-panel adm-notice" scaled={multiplier !== 1}/>}
     <section className="adm-panel adm-introduction"><span className="adm-eyebrow">ABOUT THIS DISH</span><h2>这一道菜</h2><p>{description}</p>{info?.method && <div className="adm-method"><strong>做法概览</strong><p>{info.method}</p></div>}{info?.summary && <small className="adm-muted">{info.checked_for_reading ? "AI 已对照当前整理稿核对这份介绍。" : info.source_note || "AI 根据本菜谱整理，用量与详细步骤以原菜谱为准。"}</small>}</section>
-    <section className="adm-panel"><div className="adm-section-head"><h2>准备好这些食材</h2>{recipe.servings && <span className="adm-badge">原份量 · {recipe.servings}</span>}</div><div className="adm-ingredient-columns"><IngredientList title="主要食材" items={recipe.ingredients || []} multiplier={multiplier}/><IngredientList title="调味配料" items={recipe.seasonings || []} multiplier={multiplier}/></div>{!recipe.ingredients?.length && !recipe.seasonings?.length && <p className="adm-muted">这道菜暂时没有用料清单。</p>}{multiplier !== 1 && <p className="adm-notice">显示 {multiplier} 倍用量，仅换算明确数字和单位；范围、分数与不明确用量保留原文。请结合实际食材调整。</p>}{Boolean(recipe.tools?.length) && <p className="adm-tools-note"><strong>用到的工具</strong> {recipe.tools!.join("、")}</p>}{Boolean(recipe.prep_items?.length) && <div className="adm-prep"><h3>动手之前</h3><ul>{recipe.prep_items!.map((item, index) => <li key={index}>{item}</li>)}</ul></div>}</section>
+    <section className="adm-panel"><div className="adm-section-head"><h2>准备好这些食材</h2>{recipe.servings && <span className="adm-badge">原份量 · {recipe.servings}</span>}</div><div className="adm-ingredient-columns"><IngredientList title="主要食材" items={recipe.ingredients || []} multiplier={multiplier} reading={!!recipe.reading_suggestion}/><IngredientList title="调味配料" items={recipe.seasonings || []} multiplier={multiplier} reading={!!recipe.reading_suggestion}/></div>{!recipe.ingredients?.length && !recipe.seasonings?.length && <p className="adm-muted">这道菜暂时没有用料清单。</p>}{multiplier !== 1 && <p className="adm-notice">显示 {multiplier} 倍用量，仅换算明确数字和单位；范围、分数与不明确用量保留原文。请结合实际食材调整。</p>}{Boolean(recipe.tools?.length) && <p className="adm-tools-note"><strong>用到的工具</strong> {recipe.tools!.join("、")}</p>}{Boolean(recipe.prep_items?.length) && <div className="adm-prep"><h3>动手之前</h3><ul>{recipe.prep_items!.map((item, index) => <li key={index}>{item}</li>)}</ul></div>}</section>
     <section className="adm-panel"><div className="adm-section-head"><h2>一步一步，做出好味道</h2><span className="adm-muted">{recipe.steps?.length || 0} 个步骤</span></div>{recipe.steps?.length ? <ol className="adm-recipe-steps">{recipe.steps.map((step, index) => <li key={index}><span className="adm-step-number">{String(index + 1).padStart(2, "0")}</span><div><h3>{step.title || `第 ${index + 1} 步`}</h3><p>{step.action}</p>{(step.heat || step.duration) && <div className="adm-actions"><span className="adm-badge">{[step.heat, step.duration].filter(Boolean).join(" · ")}</span></div>}{step.tips && <p className="adm-step-tip">小提示：{step.tips}</p>}{Boolean(recipe.reading_suggestion) && step.evidence && <details className="adm-muted"><summary>{recipe.source_url?.startsWith("pdf:") ? "核对书页" : "核对字幕"}{step.start_time != null && ` · ${Math.floor(step.start_time / 60)}:${String(Math.floor(step.start_time % 60)).padStart(2, "0")}`}</summary><p>{step.evidence}</p></details>}
       <StepImages recipe={recipe} images={images} index={index}/>
     </div></li>)}</ol> : <p className="adm-muted">这道菜暂时没有详细步骤。</p>}</section>

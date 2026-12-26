@@ -192,6 +192,8 @@ export default function ReviewPage({ navigate }: PageProps) {
           return <section key={section} hidden={!items.some(row => !showIssues || row.issue)}>
             <h3>{title}逐项核对</h3>
             {items.map(row => <div key={`${selectedId}:${review.content_fingerprint}:${row.id}`} hidden={showIssues && !row.issue}>
+              {data.frame_notes?.filter(note => note.items.includes(row.id)).map((note, i) =>
+                <p className="adm-notice" key={i}><strong>原稿第 {note.frames.map(f => f.step + 1).join('、')} 步截图</strong> · {note.text} 可在“补充依据”查看原图。</p>)}
               <ItemCheck {...row} save={saveReview} disabled={busy}/>
             </div>)}
           </section>;

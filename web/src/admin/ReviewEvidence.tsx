@@ -13,7 +13,41 @@ function TimeLink({ source, start }: { source?: string; start?: number | null })
   return <a href={link.href} target="_blank" rel="noreferrer">{seconds} 秒 ↗</a>;
 }
 
-function Reading({ dish, source, search }: { dish: RecipeDocument; source?: string; search: string }) {
+// The reading prompt numbers original transcript cues from zero. Preserve indices during search.
+export function questionLines(question: string, count: number): number[] {
+  const indices = new Set<number>();
+  for (const match of question.matchAll(/第([\d、至—到~～-]+)行/g)) {
+    for (const group of match[1].split('、')) {
+      const span = /^(\d+)(?:[至—到~～-](\d+))?$/.exec(group);
+      if (!span) continue;
+      const first = Number(span[1]), last = Number(span[2] ?? span[1]);
+      if (last >= count || last < first) continue;
+      for (let i = first; i <= last; i++) indices.add(i);
+    }
+  }
+  return [...indices];
+}
+
+function CueLine({ line, index, source }: { line: Cue; index?: number; source?: string }) {
+  return <div className="adm-transcript-line">
+    {index !== undefined && <small>第{index}行 </small>}
+    <TimeLink source={source} start={line.start ?? line.start_time}/><p>{line.text}</p>
+  </div>;
+}
+
+export function ReadingQuestion({ text, cues, source }: { text: string; cues: Cue[]; source?: string }) {
+  const lines = questionLines(text, cues.length).filter(index => typeof cues[index]?.text === 'string');
+  return <div className="adm-notice">{text}
+    {!!lines.length && <details>
+      <summary>对照原始字幕（{lines.length} 行）</summary>
+      {lines.map(index => <CueLine key={index} index={index} line={cues[index]} source={source}/>)}
+    </details>}
+  </div>;
+}
+
+function Reading({ dish, source, search, cues }: {
+  dish: RecipeDocument; source?: string; search: string; cues: Cue[];
+}) {
   const rows = [
     ...[...(dish.ingredients || []), ...(dish.seasonings || [])].map(item => ({
       title: item.name, content: item.amount, start: item.source_time, evidence: item.evidence,
@@ -24,7 +58,8 @@ function Reading({ dish, source, search }: { dish: RecipeDocument; source?: stri
   ].filter(row => [row.title, row.content, row.evidence].some(field => field?.includes(search)));
   return <>
     <h4>{dish.title}</h4>
-    {(dish.uncertain_points || []).map((question, i) => <p className="adm-notice" key={i}>{question}</p>)}
+    {(dish.uncertain_points || []).map((question, i) =>
+      <ReadingQuestion key={i} text={question} source={source} cues={cues}/>)}
     {rows.map((row, i) => <div className="adm-transcript-line" key={i}>
       <strong>{row.title}</strong> <TimeLink source={source} start={row.start}/>
       {row.content && <p>{row.content}</p>}
@@ -39,7 +74,21 @@ export function ReadingSources({ data, search = '' }: { data: RecipeDetail; sear
   const labels = { archive: '同源存档字幕', frame: '画面字幕', observation: '画面观察' };
   const rows = (data.reading_sources || []).filter(row =>
     [row.text, ...row.used_by, row.page != null ? String(row.page) : ''].some(value => value.includes(search)));
+  const notes = (data.frame_notes || []).filter(note =>
+    [note.text, ...note.frames.map(frame => frame.caption)].some(value => value.includes(search)));
   return <>
+    {notes.map((note, i) => <div key={`frame-${i}`} className="adm-transcript-line">
+      <strong>对照原片</strong><p>{note.text}</p>
+      {note.frames.map((frame, pos) => {
+        const image = data.step_images?.find(item => item.index === frame.step);
+        return <div key={pos}>
+          <small>原稿第 {frame.step + 1} 步 · {frame.caption}</small>
+          {image && <a href={image.url} target="_blank" rel="noreferrer" aria-label="放大查看原始依据">
+            <img className="adm-source-image" src={image.url} alt={`第 ${frame.step + 1} 步原片截图`} loading="lazy"/>
+          </a>}
+        </div>;
+      })}
+    </div>)}
     {rows.map((row, i) => <div className="adm-transcript-line" key={i}>
       <strong>{row.kind === 'page' ? `原书第 ${row.page} 页` : labels[row.kind]}</strong>{' '}
       <TimeLink source={source} start={row.start}/>
@@ -49,24 +98,28 @@ export function ReadingSources({ data, search = '' }: { data: RecipeDetail; sear
       <p>{row.text}</p>
       {row.used_by.length > 0 && <small>用于{row.used_by.join('、')}</small>}
     </div>)}
-    {!rows.length && <p className="adm-muted">没有匹配的补充依据。</p>}
+    {!rows.length && !notes.length && <p className="adm-muted">没有匹配的补充依据。</p>}
   </>;
 }
 
 export function EvidencePanel({ data, quotes = [] }: { data: RecipeDetail; quotes?: Cue[] }) {
-  const cues: Cue[] = Array.isArray(data.transcript)
-    ? data.transcript.filter(line => typeof line?.text === 'string') : [];
+  const cues: Cue[] = Array.isArray(data.transcript) ? data.transcript : [];
+  const hasSources = Boolean(data.reading_sources?.length || data.frame_notes?.length);
   const source = safeUrl(data.recipe.source_url);
   const kinds = [
     ['transcript', '原始字幕'],
     ...(quotes.length ? [['quotes', '分类引文']] : []),
     ...(data.reading_recipe ? [['reading', '整理稿']] : []),
-    ...(data.reading_sources?.length ? [['sources', '补充依据']] : []),
+    ...(hasSources ? [['sources', '补充依据']] : []),
   ];
-  const [mode, setMode] = useState(!cues.length && data.reading_sources?.length ? 'sources' : 'transcript');
+  const [mode, setMode] = useState(!cues.length && hasSources ? 'sources' : 'transcript');
   const [search, setSearch] = useState('');
   const selected = kinds.some(([key]) => key === mode) ? mode : 'transcript';
-  const matches = (selected === 'quotes' ? quotes : cues).filter(line => line.text.includes(search.trim()));
+  const query = search.trim();
+  const requested = selected === 'transcript' ? /^(?:#(\d+)|第(\d+)行)$/.exec(query) : null;
+  const matches = (selected === 'quotes' ? quotes : cues).map((line, index) => ({ line, index }))
+    .filter(({ line, index }) => typeof line?.text === 'string' && (requested
+      ? index === Number(requested[1] || requested[2]) : line.text.includes(query)));
   return <aside className="adm-panel adm-transcript">
     <div className="adm-source-picker">
       <div className="adm-actions" role="group" aria-label="切换核对资料">
@@ -74,17 +127,16 @@ export function EvidencePanel({ data, quotes = [] }: { data: RecipeDetail; quote
           className={`adm-btn small ${selected === key ? 'primary' : 'secondary'}`}
           onClick={() => { setMode(key); setSearch(''); }}>{label}</button>)}
       </div>
-      <input aria-label="搜索核对资料" placeholder="搜索当前资料" value={search} onChange={event => setSearch(event.target.value)}/>
+      <input aria-label="搜索核对资料" placeholder={selected === 'transcript' ? '搜索字幕或输入第12行' : '搜索当前资料'} value={search} onChange={event => setSearch(event.target.value)}/>
     </div>
     {selected === 'reading' || selected === 'sources' ? <>
       <p className="adm-muted">整理稿和补充依据仅供对照。人工核对仍针对原稿，画面或书页依据请写入核对说明。</p>
       {selected === 'reading' && data.reading_recipe
-        ? <Reading dish={data.reading_recipe} source={source} search={search.trim()}/>
+        ? <Reading dish={data.reading_recipe} source={source} search={query} cues={cues}/>
         : <ReadingSources data={data} search={search.trim()}/>}
     </> : <>
-      {matches.map((line, i) => <div key={i} className="adm-transcript-line">
-        <TimeLink source={source} start={line.start ?? line.start_time}/><p>{line.text}</p>
-      </div>)}
+      {matches.map(({ line, index }) =>
+        <CueLine key={index} line={line} index={selected === 'transcript' ? index : undefined} source={source}/>)}
       {!matches.length && <p className="adm-muted">{!cues.length ? '没有可用的同目录字幕，请核对原始资料。' : '没有匹配的字幕。'}</p>}
     </>}
   </aside>;

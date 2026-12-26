@@ -10,8 +10,20 @@ const source = await readFile(new URL("../src/RecipeContent.tsx", import.meta.ur
 const compiled = ts.transpileModule(source, {
   compilerOptions: { jsx: ts.JsxEmit.ReactJSX, module: ts.ModuleKind.ESNext, target: ts.ScriptTarget.ES2022 },
 }).outputText.replace('"react/jsx-runtime"', JSON.stringify(import.meta.resolve("react/jsx-runtime")));
-const { RecipeContent, safeSourceUrl } = await import(`data:text/javascript;base64,${Buffer.from(compiled).toString("base64")}`);
+const { RecipeContent, safeSourceUrl, readingAmount } = await import(`data:text/javascript;base64,${Buffer.from(compiled).toString("base64")}`);
 const render = recipe => renderToStaticMarkup(React.createElement(RecipeContent, { recipe, renderImage: (digest, alt) => React.createElement("img", { src: `/test/${digest}`, alt }) }));
+
+test("readings shorten a single approximate amount without rounding, scaling, or changing the original", () => {
+  assert.equal(readingAmount("大概就是0.5克"), "约0.5克");
+  assert.equal(readingAmount("大约搁了有50克"), "约50克");
+  assert.equal(readingAmount("差不多有一克"), "约一克");
+  for (const amount of ["大约6-10克", "大概只有10克都不到的样子", "大约是所有底料的4倍", "一勺差不多有5克", "3大勺大约20克左右"]) {
+    assert.equal(readingAmount(amount), amount);
+  }
+  const recipe = { title: "面", ingredients: [{name: "水", amount: "大概是500毫升"}], steps: [{}] };
+  assert.match(render({ ...recipe, reading_suggestion: true }), /title="大概是500毫升">约500毫升/);
+  assert.match(render(recipe), />大概是500毫升</);
+});
 
 test("frame notes cite the original step without mixing with the reading or rendering source markup", () => {
   const recipe = { title: "炒蛋", steps: [{ action: "翻炒" }, { action: "出锅" }],

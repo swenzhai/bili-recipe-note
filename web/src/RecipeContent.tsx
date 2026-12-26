@@ -1,6 +1,12 @@
 import type { ReactNode } from "react";
 import type { FrameNote, Recipe } from "./sync";
 
+// Only shorten a single approximate measure. Keep the verbatim value in the review and title.
+export function readingAmount(amount: string): string {
+  const match = /^(?:大概|大约|差不多)(?:就是放个|就是个|就是|这里有个|搁了有|放个|倒个|有|是|的话就是)?((?:\d+(?:\.\d+)?|[一二三四五六七八九十百千万半两]+)(?:千克|公斤|克|斤|两|毫升|升|kg|g|ml|小勺|大勺|勺半|勺))(?:左右|的样子)?$/i.exec(amount);
+  return match ? `约${match[1]}` : amount;
+}
+
 export function FrameNotes({ notes, className, scaled = false }: {
   notes?: FrameNote[]; className: string; scaled?: boolean;
 }) {
@@ -71,7 +77,11 @@ export function RecipeContent({ recipe, renderImage }: { recipe: Recipe; renderI
     </section>
     <section className="dishIngredients" aria-labelledby="dish-ingredients-heading">
       <h2 id="dish-ingredients-heading">用料</h2>
-      <div className="ingredientGroups">{([['主要食材', recipe.ingredients], ['调料', recipe.seasonings]] as const).map(([label, items]) => items?.length ? <div key={label}><h3>{label}</h3><ul>{items.map((item, index) => <li key={index}><span>{item.name || "未命名用料"}</span>{item.amount && <b>{item.amount}</b>}</li>)}</ul></div> : null)}</div>
+      <div className="ingredientGroups">{([['主要食材', recipe.ingredients], ['调料', recipe.seasonings]] as const).map(([label, items]) => items?.length ? <div key={label}><h3>{label}</h3><ul>{items.map((item, index) => {
+        const amount = recipe.reading_suggestion && item.amount ? readingAmount(item.amount) : item.amount;
+        return <li key={index}><span>{item.name || "未命名用料"}</span>
+          {amount && <b title={item.amount !== amount ? item.amount : undefined}>{amount}</b>}</li>;
+      })}</ul></div> : null)}</div>
       {!recipe.ingredients?.length && !recipe.seasonings?.length && <p className="hint">这道菜暂时没有用料清单。</p>}
       {Boolean(recipe.tools?.length) && <p className="dishTools">工具：{recipe.tools!.join("、")}</p>}
     </section>
