@@ -291,7 +291,51 @@ def _with_captions(folder: Path, lines: list[dict], captions: list[dict]) -> lis
     return lines
 
 
-def _source_lines(folder, inputs, frames, *, sibling=''):
+def _retained_fingerprint(frame, source):
+    binding = [source, frame['sha256'], frame['time'], frame['pts']]
+    return hashlib.sha256(json.dumps(binding, allow_nan=False).encode()).hexdigest()
+
+
+def retained_observation(folder: Path, index: int, *, sha256: str, text: str) -> dict:
+    """Reclassify a previously retained video frame without publishing a new step image."""
+    state = get_review_state(folder)
+    if not load_reading(folder, state):
+        raise ValueError('需要有效的整理稿')
+    reading = state['ai_review']['reading_suggestion']
+    frames = reading.get('source_captions', [])
+    if type(index) is not int or not 0 <= index < len(frames):
+        raise ValueError('留存画面编号无效')
+    frame = frames[index]
+    if (frame.get('sha256') != sha256 or 'pts' not in frame
+            or (frame.get('observation') and 'retained_fingerprint' not in frame)):
+        raise ValueError('留存画面与原证据不符')
+    return {key: frame[key] for key in ('sha256', 'time', 'pts')} | {
+        'text': _text(text, 250), 'observation': True,
+        'retained_fingerprint': _retained_fingerprint(frame, reading['source_fingerprint'])}
+
+
+def _check_retained(folder, inputs, frames, previous):
+    retained = [frame for frame in frames if 'retained_fingerprint' in frame]
+    if not retained:
+        return
+    source = fingerprint_review_inputs(inputs)
+    for frame in retained:
+        if (set(frame) != {'sha256', 'time', 'pts', 'text', 'observation', 'retained_fingerprint'}
+                or frame['observation'] is not True or frame['retained_fingerprint'] != _retained_fingerprint(frame, source)):
+            raise ValueError('留存画面观察与原证据不符')
+    # Reads are self-contained. Both preparation and the locked save must also
+    # match an actual retained frame in the current, still valid suggestion.
+    if previous is not None:
+        if not load_reading(folder, previous):
+            raise ValueError('留存画面的整理稿已失效')
+        old = previous['ai_review']['reading_suggestion'].get('source_captions', [])
+        keys = {_retained_fingerprint(row, source) for row in old if 'pts' in row
+                and (not row.get('observation') or 'retained_fingerprint' in row)}
+        if any(frame['retained_fingerprint'] not in keys for frame in retained):
+            raise ValueError('画面观察未绑定原有留存证据')
+
+
+def _source_lines(folder, inputs, frames, *, sibling='', previous=None):
     from .frame_selection_service import _in_ranges, _recipe_time_ranges
     from .step_media import _manifest, image_path
 
@@ -300,6 +344,7 @@ def _source_lines(folder, inputs, frames, *, sibling=''):
     lines = list(inputs['transcript'])
     if any('observation' in frame and frame['observation'] is not True for frame in frames):
         raise ValueError('画面观察标记无效')
+    _check_retained(folder, inputs, frames, previous)
     if frames and str(inputs['recipe'].get('source_url', '')).startswith('pdf:'):
         scope = read_json_cached(folder / 'recipe.json').get('pdf_pages')
         last_page = None
@@ -339,8 +384,9 @@ def _source_lines(folder, inputs, frames, *, sibling=''):
                           'start': checked['time'], 'end': checked['time'], **marker})
             continue
         when = frame['time']
-        if marker and not any(isinstance(item, dict) and all(item.get(k) == frame[k] for k in ('sha256', 'time', 'pts'))
-                              for item in _manifest(folder)['images']):
+        if marker and 'retained_fingerprint' not in frame and not any(
+                isinstance(item, dict) and all(item.get(k) == frame[k] for k in ('sha256', 'time', 'pts'))
+                for item in _manifest(folder)['images']):
             raise ValueError('画面观察与已保存的步骤图不符')
         if (type(when) not in (int, float) or not math.isfinite(when) or when < 0
                 or type(frame['pts']) is not int or not _in_ranges(when, ranges)
@@ -507,7 +553,7 @@ def prepare_revision(folder: Path, content: dict, *, review_sha256: str, evidenc
     reading = review.get('reading_suggestion') or {}
     sibling = reading.get('sibling', '')
     inputs = _inputs(folder, sibling, bound_reading=reading)
-    lines = _source_lines(folder, inputs, frames, sibling=sibling)
+    lines = _source_lines(folder, inputs, frames, sibling=sibling, previous=state)
     checked = _validate(content, lines)
     revision = {'review_sha256': review_sha256, 'version': VERSION, 'sibling': sibling,
                 'input_fingerprint': review['input_fingerprint'], 'source_fingerprint': fingerprint_review_inputs(inputs),
@@ -595,7 +641,7 @@ def save_revision(folder: Path, revision: dict, *, provider: str) -> dict:
                 or revision['source_fingerprint'] != fingerprint_review_inputs(inputs)
                 or revision['classification'] != state['classification']):
             raise ValueError('整理期间来源或分类已改变')
-        lines = _source_lines(folder, inputs, revision['source_captions'], sibling=revision['sibling'])
+        lines = _source_lines(folder, inputs, revision['source_captions'], sibling=revision['sibling'], previous=state)
         content = _validate(revision['content'], lines)
         if 'checked_info_sha256' in revision:
             from .dish_info import checked_info_digest

@@ -626,6 +626,73 @@ def test_supplemental_observation_is_bound_to_selected_frame_and_text(kitchen, m
     assert not reading_review.load_reading(folder)
 
 
+def test_retained_caption_can_be_corrected_to_observation_without_replacing_images(
+        kitchen, monkeypatch, launch_without_worker):
+    ctx, folder, identity = kitchen
+    mock_answer(monkeypatch, answer('uncertain'))
+    ai_review.review_recipe(folder)
+    set_ai_review_visibility(folder, 'visible')
+    operation = stage_frames(ctx, [identity], interval=0.5)
+    evidence = step_media.retain_captions(ctx, operation['id'], identity, [(1, '翻动鸡蛋'), (3, '切葱')])
+    source, other = evidence['frames']
+    content = {'title': '炒蛋', 'ingredients': [['鸡蛋', '', [0]]], 'seasonings': [], 'questions': [],
+               'steps': [['下锅', '把鸡蛋下锅炒。', [0, 1]]]}
+    review = folder / 'recipe.ai-review.json'
+    files = [folder / name for name in ('recipe.json', 'transcript.json')]
+    image = step_media.image_path(folder, source['sha256'])
+    unchanged = {path: path.read_bytes() for path in [*files, image]}
+
+    def prepare(photo, dish=content):
+        return reading_review.prepare_revision(folder, dish, review_sha256=file_sha256(review),
+                                               evidence={**evidence, 'frames': [photo]})
+
+    before = reading_review.save_revision(folder, prepare(source), provider='codex')
+    assert not (folder / '.step-media/steps.json').exists()
+    for index, digest in [(0, other['sha256']), (1, other['sha256']), (True, source['sha256'])]:
+        with pytest.raises(ValueError, match='留存画面'):
+            reading_review.retained_observation(folder, index, sha256=digest, text='可见锅铲')
+    observation = reading_review.retained_observation(folder, 0, sha256=source['sha256'], text='锅铲翻动鸡蛋')
+    for changed in [dict(observation, time=1.1), dict(observation, pts=0), dict(observation, observation=1),
+                    dict(observation, sha256=other['sha256']), dict(observation, retained_fingerprint='a' * 64)]:
+        with pytest.raises(ValueError, match='画面观察'):
+            prepare(changed)
+    # Even a valid frame from this sampling run cannot replace a different retained frame.
+    unbound = dict(other, observation=True, retained_fingerprint=reading_review._retained_fingerprint(
+        other, before['reading_suggestion']['source_fingerprint']))
+    with pytest.raises(ValueError, match='未绑定'):
+        prepare(unbound)
+    for invalid in [dict(ingredients=[['鸡蛋', '', [0, 1]]]), dict(steps=[['炒蛋', '翻面', [1]]]),
+                    dict(steps=[['炒蛋', '小火炒10秒', [0, 1]]])]:
+        with pytest.raises(ValueError, match='画面观察|参数'):
+            prepare(dict(observation, text='小火炒10秒'), {**content, **invalid})
+    revision = prepare(observation)
+    with pytest.raises(ValueError, match='未绑定'):
+        reading_review.save_revision(folder, {**revision, 'source_captions': [unbound]}, provider='codex')
+    assert load_ai_review(folder) == before
+    batch = ai_review_runner.start_ai_review_batch(ctx.root, reading=True, reading_revisions={folder: revision},
+                                                 only_pending=False)
+    result = ai_review_runner.run_ai_review_batch(ctx.root, batch['batch_id'], batch['run_token'])
+    assert result['completed'] == 1
+    after = load_ai_review(folder)
+    assert list_review_history(folder)[0]['review'] == before
+    assert {k: v for k, v in after.items() if k != 'reading_suggestion'} == {
+        k: v for k, v in before.items() if k != 'reading_suggestion'}
+    assert reading_review.save_revision(folder, revision, provider='codex') == after
+    assert all(path.read_bytes() == data for path, data in unchanged.items())
+    assert not (folder / '.step-media/steps.json').exists()
+    ctx.store.index_recipes(pending_only=True)
+    menu = ctx.store.recipe_details([identity])[0]
+    assert menu['steps'][0]['evidence'] == '把鸡蛋下锅炒 / 画面观察：锅铲翻动鸡蛋'
+    assert menu['steps'][0]['end_time'] == 3
+    revised = reading_review.retained_observation(folder, 0, sha256=source['sha256'], text='锅里有蛋液')
+    reading_review.save_revision(folder, prepare(revised), provider='codex')
+    assert reading_review.load_reading(folder)['lines'][-1]['observation']
+    image.write_bytes(b'changed')
+    assert not reading_review.load_reading(folder)
+    ctx.store.index_recipes()
+    assert ctx.store.recipe_details([identity])[0]['title'] == '炒鸡蛋'
+
+
 def test_sidecar_guards_missing_out_of_range_untrusted_and_changed_images(kitchen, tmp_path):
     ctx, folder, identity = kitchen
     operation = stage_frames(ctx, [identity], interval=0.5)
