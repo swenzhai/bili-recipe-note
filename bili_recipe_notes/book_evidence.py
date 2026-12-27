@@ -4,6 +4,7 @@ from __future__ import annotations
 import hashlib
 import json
 import math
+import re
 from contextlib import closing
 from functools import lru_cache
 from pathlib import Path
@@ -70,28 +71,55 @@ def _dimensions(path, digest, page, end):
     return _page(path, page, end)
 
 
-def excerpt(folder: Path, page: int, *, pdf_sha256: str, crop: list, text: str) -> dict:
-    """Bind a transcription to an in-scope page and normalized crop of the verified PDF."""
+def following_recipe(folder: Path, name: str) -> Path:
+    """Resolve a neighbouring entry without accepting paths or following links."""
+    from .reading_review import _sibling_directory
+
+    other = _sibling_directory(folder, name) / 'recipe.json'
+    if other.is_symlink():
+        raise ValueError('续页不能引用符号链接')
+    return other
+
+
+def excerpt(folder: Path, page: int, *, pdf_sha256: str, crop: list, text: str,
+            following: str | None = None, continuation_of: str | None = None) -> dict:
+    """Bind a crop to this recipe, or explicitly to its ending on the next entry's first page."""
     from .frame_notes import _valid_crop
 
     recipe = read_json_cached(folder / 'recipe.json')
     path = _source(recipe, pdf_sha256)
     scope = recipe['pdf_pages']
-    if (type(page) is not int or not scope['start'] <= page <= scope['end'] or not _valid_crop(crop)
+    if (type(page) is not int or not _valid_crop(crop)
             or not isinstance(text, str) or not 0 < len(text.strip()) <= 500):
         raise ValueError('原书页码、摘录或裁剪范围无效')
-    size = _dimensions(path, pdf_sha256, page, scope['end'])
+    frame = dict(pdf_sha256=pdf_sha256, page=page, scope=scope, crop=list(crop), text=text.strip())
+    end = scope['end']
+    if following is not None or continuation_of is not None:
+        if (page != end + 1 or not isinstance(following, str) or not isinstance(continuation_of, str)
+                or not re.fullmatch('[a-f0-9]{64}', continuation_of)):
+            raise ValueError('续页需紧邻本条末页并绑定已核对的末页摘录')
+        other = read_json_cached(following_recipe(folder, following))
+        if (not isinstance(other, dict) or not isinstance(other.get('source_url'), str)
+                or other['source_url'].partition('#')[0] != recipe['source_url'].partition('#')[0]
+                or review_source(other) != path or other['pdf_pages']['start'] != page):
+            raise ValueError('续页必须是同一原书中紧邻下一条的首页')
+        end = other['pdf_pages']['end']
+        frame.update(following=following, following_end=end, continuation_of=continuation_of)
+    elif not scope['start'] <= page <= end:
+        raise ValueError('原书页码超出范围')
+    size = _dimensions(path, pdf_sha256, page, end)
     left, top, right, bottom = (round(n * f) for n, f in zip(size * 2, crop))
     if left >= right or top >= bottom:
         raise ValueError('书页裁剪范围过小')
-    frame = dict(pdf_sha256=pdf_sha256, page=page, scope=scope, crop=list(crop), text=text.strip())
     token = hashlib.sha256(json.dumps(frame, sort_keys=True).encode()).hexdigest()
     return {**frame, 'local_page': token}
 
 
 def checked_line(folder: Path, frame: dict) -> dict:
-    expected = excerpt(folder, frame['page'], pdf_sha256=frame['pdf_sha256'], crop=frame['crop'], text=frame['text'])
-    if frame != expected or any(type(frame['scope'][k]) is not int for k in ('start', 'end')):
+    expected = excerpt(folder, frame['page'], pdf_sha256=frame['pdf_sha256'], crop=frame['crop'], text=frame['text'],
+                       following=frame.get('following'), continuation_of=frame.get('continuation_of'))
+    if (frame != expected or any(type(frame['scope'][k]) is not int for k in ('start', 'end'))
+            or ('following_end' in frame and type(frame['following_end']) is not int)):
         raise ValueError('原书摘录已失效')
     return {key: frame[key] for key in ('page', 'text', 'local_page')}
 
@@ -101,7 +129,8 @@ def render(folder: Path, frame: dict) -> bytes:
 
     checked_line(folder, frame)
     path = _source(read_json_cached(folder / 'recipe.json'), frame['pdf_sha256'])
-    with _page(path, frame['page'], frame['scope']['end'], render=True) as image, _crop(image, frame['crop']) as part:
+    end = frame.get('following_end', frame['scope']['end'])
+    with _page(path, frame['page'], end, render=True) as image, _crop(image, frame['crop']) as part:
         content = optimize_screenshot_image(part)
     checked_line(folder, frame)
     return content

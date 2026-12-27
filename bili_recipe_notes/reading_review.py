@@ -91,7 +91,7 @@ def reading_files(folder: Path) -> list[Path]:
 
 
 def reading_dependencies(folder: Path, state: dict) -> list[Path]:
-    from .book_evidence import dependencies as book_dependencies
+    from .book_evidence import dependencies as book_dependencies, following_recipe
     from .step_media import image_path
 
     reading = (state['ai_review'] or {}).get('reading_suggestion')
@@ -109,6 +109,13 @@ def reading_dependencies(folder: Path, state: dict) -> list[Path]:
         with suppress(ValueError, OSError, KeyError, TypeError):
             paths.extend(book_dependencies(read_json_cached(folder / 'recipe.json')))
     for frame in frames if isinstance(frames, list) else ():
+        if isinstance(frame, dict) and 'local_page' in frame and 'following' in frame:
+            # Notice removal and replacement of either the directory or the
+            # document, even when a rejected link is subsequently repaired.
+            paths.append(folder.parent)
+            with suppress(ValueError, OSError, TypeError):
+                paths.append(_sibling_directory(folder, frame['following']))
+                paths.append(following_recipe(folder, frame['following']))
         if isinstance(frame, dict) and ('original_step' in frame or 'local_page' in frame):
             # The index tracks original screenshots and the book separately.
             continue
@@ -391,9 +398,15 @@ def _source_lines(folder, inputs, frames, *, sibling='', previous=None):
 
         scope = read_json_cached(folder / 'recipe.json').get('pdf_pages')
         last_page = None
+        anchors = set()
         for frame in frames:
             if 'local_page' in frame:
-                lines.append(checked_line(folder, frame))
+                line = checked_line(folder, frame)
+                if 'continuation_of' in frame and frame['continuation_of'] not in anchors:
+                    raise ValueError('引用续页前请先核对本条末页')
+                if frame['page'] == scope['end']:
+                    anchors.add(frame['local_page'])
+                lines.append(line)
                 continue
             if ('observation' in frame or not isinstance(scope, dict)
                     or frame.get('scope') != scope or type(frame.get('page')) is not int
@@ -408,6 +421,7 @@ def _source_lines(folder, inputs, frames, *, sibling='', previous=None):
                 raise ValueError('补充书页超出范围')
             elif frame['page'] == scope['end']:
                 last_page = frame['page_sha256']
+                anchors.add(last_page)
             lines.append({'page': frame['page'], 'text': _text(frame['text'], 500), 'image': frame['sha256']})
         return lines
     ranges = _recipe_time_ranges(inputs['recipe']) if frames else None

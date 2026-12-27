@@ -451,6 +451,111 @@ def test_local_page_evidence_is_read_only_and_expires_in_admin_and_menu(
         assert not reading_review.load_reading(folder) and client.get(url).status_code == 404
 
 
+def test_read_only_continuation_requires_verified_end_and_tracks_next_entry(
+        book_source, monkeypatch, launch_without_worker, authorize_client):
+    ctx, folder, source = book_source
+    book = ctx.store.project_root / 'data/sources/book.pdf'
+    pages = [Image.new('RGB', (120, 80), color) for color in ('white', 'red', 'green')]
+    pages[0].save(book, 'PDF', save_all=True, append_images=pages[1:])
+    digest = file_sha256(book)
+    other = folder.parent / 'next'
+    following = dict(source, title='下一条', source_url=f'pdf://{book}#page=2', pdf_pages={'start': 2, 'end': 2})
+    target = other / 'recipe.json'
+    atomic_write_json(target, following)
+    first = book_evidence.excerpt(folder, 1, pdf_sha256=digest, crop=[0, .5, 1, 1], text='刷果胶。')
+
+    def tail(**overrides):
+        args = dict(page=2, pdf_sha256=digest, crop=[0, 0, .5, .15], text='放架上冷却。',
+                    following=other.name, continuation_of=first['local_page'])
+        return book_evidence.excerpt(folder, **{**args, **overrides})
+
+    last = tail()
+    for bad in [dict(following='../next'), dict(following=folder.name), dict(following=None),
+                dict(continuation_of=None), dict(page=1), dict(page=3)]:
+        with pytest.raises(ValueError):
+            tail(**bad)
+    other_book = book.with_name('other.pdf')
+    other_book.write_bytes(book.read_bytes())
+    for change in [dict(source_url=f'pdf://{other_book}#page=2'), dict(pdf_pages={'start': 3, 'end': 3}),
+                   dict(pdf_pages={'start': 2, 'end': 4})]:
+        atomic_write_json(target, dict(following, **change))
+        with pytest.raises(ValueError):
+            tail()
+    atomic_write_json(target, following)
+    mock_answer(monkeypatch, answer('uncertain'))
+    monkeypatch.setattr(index_checkpoint, 'fingerprint_is_stable', lambda _: True)
+    ai_review.review_recipe(folder)
+    set_ai_review_visibility(folder, 'visible')
+    prior = load_ai_review(folder)
+    review = file_sha256(folder / 'recipe.ai-review.json')
+    content = dict(title='果胶面包', ingredients=[], seasonings=[], questions=[],
+                   steps=[['刷面和冷却', '刷果胶，放架上冷却。', [0, 1]]])
+
+    def prepare(frames):
+        evidence = dict(fingerprint=get_review_state(folder)['content_fingerprint'], frames=frames)
+        return reading_review.prepare_revision(folder, content, review_sha256=review, evidence=evidence)
+
+    for frames in ([last, first], [first, tail(continuation_of='a' * 64)], [first, dict(last, following_end=3)]):
+        with pytest.raises(ValueError, match='末页|原书'):
+            prepare(frames)
+    revision = prepare([first, last])
+    moved = dict(following, pdf_pages={'start': 2, 'end': 3})
+    atomic_write_json(target, moved)
+    with pytest.raises(ValueError):
+        reading_review.save_revision(folder, revision, provider='codex')
+    assert load_ai_review(folder) == prior
+    atomic_write_json(target, following)
+    batch = ai_review_runner.start_ai_review_batch(ctx.root, reading=True, only_pending=False,
+                                                  reading_revisions={folder: revision})
+    assert ai_review_runner.run_ai_review_batch(ctx.root, batch['batch_id'], batch['run_token'])['completed'] == 1
+    assert list_review_history(folder)[0]['review'] == prior and load_ai_review(folder)['visibility_override'] == 'visible'
+    assert not ctx.store.index_recipes()['errors']
+    identity = next(row['id'] for row in ctx.store.list_recipes() if row['title'] == content['title'])
+
+    def check_menu(active):
+        assert not ctx.store.scheduled_index(datetime.now().astimezone())['errors']
+        assert ctx.store.recipe_details([identity])[0]['title'] == (content if active else source)['title']
+        assert bool(reading_review.load_reading(folder)) == active
+
+    app = create_app(ctx.store.project_root, out_dir=ctx.root, start_background_indexer=False)
+    with TestClient(app) as client:
+        authorize_client(client)
+        client.headers.update({'X-Admin-Request': '1'})
+        root = f'/api/admin/v1/recipes/{identity}'
+        row = client.get(root).json()['reading_sources'][-1]
+        assert row['page'] == 2 and row['used_by'] == ['刷面和冷却']
+        response = client.get(row['url'])
+        with Image.open(io.BytesIO(response.content)) as image:
+            assert image.size == (120, 24) and image.getpixel((50, 10))[0] > 240
+        check_menu(True)
+        atomic_write_json(target, moved)
+        check_menu(False)
+        assert client.get(row['url']).status_code == 404
+        atomic_write_json(target, following)
+        check_menu(True)
+        real = target.with_name('real.json')
+        target.rename(real)
+        target.symlink_to(real)
+        assert not reading_review.load_reading(folder) and client.get(row['url']).status_code == 404
+        with pytest.raises(ValueError, match='符号链接'):
+            tail()
+        target.unlink()
+        real.rename(target)
+        check_menu(True)
+        saved = other.with_name('elsewhere')
+        other.rename(saved)
+        other.symlink_to(saved, target_is_directory=True)
+        assert not reading_review.load_reading(folder)
+        with pytest.raises(ValueError):
+            tail()
+        other.unlink()
+        saved.rename(other)
+        check_menu(True)
+        assert client.get(row['url']).content == response.content
+    assert file_sha256(book) == digest and read_json(folder / 'recipe.json') == source
+    assert read_json(target) == following and not (folder / '.step-media').exists()
+
+
 def test_local_page_rejects_bad_crops_scopes_sources_and_corrupt_books(book_source):
     ctx, folder, source = book_source
     book = ctx.store.project_root / 'data/sources/book.pdf'
@@ -636,6 +741,14 @@ def test_book_continuation_requires_same_book_adjacent_page_and_end_evidence(tmp
     content = {'title': '面包', 'steps': [['烘焙', '预热至210℃，烤8分钟。', [0, 1]]],
                'ingredients': [], 'seasonings': [], 'questions': []}
     sha = file_sha256(folder / 'recipe.ai-review.json')
+    # An existing saved crop can anchor a read-only ending without saving another image.
+    local = book_evidence.excerpt(folder, 2, pdf_sha256=file_sha256(source / 'book.pdf'),
+                                  crop=crops[1][1], text=crops[1][2], following='面饼',
+                                  continuation_of=first['page_sha256'])
+    mixed = reading_review.prepare_revision(folder, content, review_sha256=sha,
+                                            evidence={**evidence, 'frames': [first, local]})
+    assert mixed['source_captions'] == [first, local]
+    assert book_evidence.render(folder, local).startswith(b'\xff\xd8')
     for edit in [dict(page=3), dict(continuation_of='a' * 64)]:
         with pytest.raises(ValueError, match='前页'):
             reading_review.prepare_revision(folder, content, review_sha256=sha,
