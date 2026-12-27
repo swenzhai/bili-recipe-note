@@ -1,3 +1,4 @@
+import io
 from copy import deepcopy
 from datetime import datetime
 from pathlib import Path
@@ -8,7 +9,7 @@ from fastapi.testclient import TestClient
 from PIL import Image
 
 from bili_recipe_notes import admin_settings, ai_review, ai_review_runner, frame_review, frame_selection_service
-from bili_recipe_notes import dish_info, reading_review, step_media
+from bili_recipe_notes import book_evidence, dish_info, index_checkpoint, reading_review, step_media
 from bili_recipe_notes.admin_common import AdminContext
 from bili_recipe_notes.cover_policy import automatic_cover
 from bili_recipe_notes.file_cache import file_sha256
@@ -370,6 +371,106 @@ def book_source(tmp_path, monkeypatch):
               'steps': [{'title': '烘焙', 'action': '烘烤。'}], 'ingredients': [{'name': '面粉'}]}
     atomic_write_json(folder / 'recipe.json', source)
     return ctx, folder, source
+
+
+def test_local_page_evidence_is_read_only_and_expires_in_admin_and_menu(
+        book_source, monkeypatch, launch_without_worker, authorize_client):
+    ctx, folder, source = book_source
+    book = ctx.store.project_root / 'data/sources/book.pdf'
+    monkeypatch.setattr(index_checkpoint, 'fingerprint_is_stable', lambda _: True)
+    mock_answer(monkeypatch, answer('uncertain'))
+    ai_review.review_recipe(folder)
+    set_ai_review_visibility(folder, 'visible')
+    prior = load_ai_review(folder)
+    assert ctx.store.index_recipes()['indexed'] == 1
+    identity = ctx.store.list_recipes()[0]['id']
+    original = (folder / 'recipe.json').read_bytes()
+    pdf = book.read_bytes()
+    frame = book_evidence.excerpt(folder, 1, pdf_sha256=file_sha256(book), crop=[0, 0, .5, .5],
+                                  text='面粉100g，预热至191℃')
+    review = file_sha256(folder / 'recipe.ai-review.json')
+    evidence = {'fingerprint': get_review_state(folder)['content_fingerprint'], 'frames': [frame]}
+    content = {'title': '小面包', 'ingredients': [['面粉', '100g', [0]]], 'seasonings': [],
+               'steps': [['预热', '预热至191℃。', [0]]], 'questions': []}
+    for invalid in (dict(text='面粉100g，预热至191℃后等待'), dict(scope={'start': 1, 'end': 2}),
+                    dict(page=True), dict(scope={'start': True, 'end': 1}), dict(page=2),
+                    dict(crop=[0, 0, .6, .5]), dict(observation=True),
+                    dict(local_page='a' * 64), dict(pdf_sha256='1' * 64), dict(continuation_of='a' * 64)):
+        with pytest.raises(ValueError):
+            reading_review.prepare_revision(folder, content, review_sha256=review,
+                                            evidence={**evidence, 'frames': [dict(frame, **invalid)]})
+    revision = reading_review.prepare_revision(folder, content, review_sha256=review, evidence=evidence)
+    book.write_bytes(b'changed')
+    with pytest.raises(ValueError, match='原书'):
+        reading_review.save_revision(folder, revision, provider='codex')
+    assert load_ai_review(folder) == prior
+    book.write_bytes(pdf)
+    batch = ai_review_runner.start_ai_review_batch(ctx.root, reading=True, only_pending=False,
+                                                  reading_revisions={folder: revision})
+    assert ai_review_runner.run_ai_review_batch(ctx.root, batch['batch_id'], batch['run_token'])['completed'] == 1
+    assert list_review_history(folder)[0]['review'] == prior
+    assert get_review_state(folder)['needs_confirmation'] and load_ai_review(folder)['visibility_override'] == 'visible'
+    assert ctx.store.index_recipes(pending_only=True)['indexed'] == 1
+
+    def menu_title():
+        assert not ctx.store.scheduled_index(datetime.now().astimezone())['errors']
+        return ctx.store.recipe_details([identity])[0]['title']
+
+    assert menu_title() == '小面包'
+    app = create_app(ctx.store.project_root, out_dir=ctx.root, start_background_indexer=False)
+    with TestClient(app) as client:
+        authorize_client(client)
+        client.headers.update({'X-Admin-Request': '1'})
+        root = f'/api/admin/v1/recipes/{identity}'
+        row, = client.get(root).json()['reading_sources']
+        assert row['kind'] == 'page' and row['page'] == 1 and row['used_by'] == ['面粉', '预热']
+        url = row['url']
+        response = client.get(url)
+        assert response.headers['content-type'] == 'image/jpeg'
+        with Image.open(io.BytesIO(response.content)) as image:
+            assert image.size == (120, 80)
+        assert client.get(root + '/media/page-' + '0' * 64).status_code == 404
+        book.unlink()
+        assert client.get(url).status_code == 404 and menu_title() == source['title']
+        book.write_bytes(pdf)
+        assert menu_title() == '小面包' and client.get(url).content == response.content
+        book.write_bytes(pdf + b'changed')
+        assert menu_title() == source['title'] and client.get(url).status_code == 404
+        book.write_bytes(pdf)
+        assert menu_title() == '小面包'
+        outside = ctx.store.project_root / 'outside.pdf'
+        book.rename(outside)
+        book.symlink_to(outside)
+        assert menu_title() == source['title'] and client.get(url).status_code == 404
+        book.unlink()
+        outside.rename(book)
+        assert menu_title() == '小面包'
+        assert not (folder / '.step-media').exists() and not (folder / 'transcript.json').exists()
+        assert book.read_bytes() == pdf and (folder / 'recipe.json').read_bytes() == original
+        atomic_write_json(folder / 'recipe.json', dict(source, pdf_pages={'start': 1, 'end': 2}))
+        assert not reading_review.load_reading(folder) and client.get(url).status_code == 404
+
+
+def test_local_page_rejects_bad_crops_scopes_sources_and_corrupt_books(book_source):
+    ctx, folder, source = book_source
+    book = ctx.store.project_root / 'data/sources/book.pdf'
+
+    def excerpt(crop):
+        return book_evidence.excerpt(folder, 1, pdf_sha256=file_sha256(book), crop=crop, text='面粉')
+
+    for crop in ([True, 0, 1, 1], [0, 0, 1, 2], [0, 0, 0.000001, .7], [0, .2, 0, .5], []):
+        with pytest.raises(ValueError, match='裁剪范围'):
+            excerpt(crop)
+    crop = [0, 0, 1, .7]
+    for bad in (dict(pdf_pages={'start': 1, 'end': 2}), dict(source_url='https://example.org/book.pdf'),
+                dict(source_url=f'file://{book}'), dict(source_url=f'pdf://{ctx.store.project_root}/other.pdf')):
+        atomic_write_json(folder / 'recipe.json', dict(source, **bad))
+        with pytest.raises(ValueError):
+            excerpt(crop)
+    atomic_write_json(folder / 'recipe.json', source)
+    book.write_bytes(b'broken')
+    with pytest.raises(ValueError, match='原书'):
+        excerpt(crop)
 
 
 def test_book_notes_bind_existing_crops_without_approving_items(book_source, launch_without_worker):

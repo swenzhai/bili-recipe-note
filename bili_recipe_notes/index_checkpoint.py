@@ -10,11 +10,12 @@ from datetime import datetime, timedelta
 from pathlib import Path
 
 from . import dish_info, reading_review, review_policy
+from .data_paths import data_root
 from .file_cache import file_fingerprint, fingerprint_is_stable
 from .output_layout import DISH_PLAN_FILE_NAME, iter_output_folders
 
 # Bump when deriving a different payload or changing which inputs must be watched.
-FORMAT_VERSION = 8
+FORMAT_VERSION = 9
 
 
 def day(now: datetime):
@@ -93,12 +94,17 @@ def _digest(paths, stamps):
 
 def _dependencies(root, item):
     # Prefix paths local to the dish with ./ to avoid storing the same long
-    # creator/title prefix for every file. Other dependencies are root-relative.
+    # creator/title prefix for every file. Book inputs live outside the menu.
     folder = item.folder
-    paths = json.dumps([
-        './' + path.relative_to(folder).as_posix() if path.is_relative_to(folder)
-        else path.relative_to(root).as_posix() for path in item.dependencies
-    ], ensure_ascii=False, separators=(',', ':'))
+
+    def relative(path):
+        if path.is_relative_to(folder):
+            return './' + path.relative_to(folder).as_posix()
+        if path.is_relative_to(root):
+            return path.relative_to(root).as_posix()
+        return {'book': path.relative_to(data_root()).as_posix()}
+
+    paths = json.dumps([relative(path) for path in item.dependencies], ensure_ascii=False, separators=(',', ':'))
     return folder.relative_to(root).as_posix(), paths, _digest(paths, item.fingerprint)
 
 
@@ -139,10 +145,28 @@ def _unchanged(root, name, paths, digest):
         names = json.loads(paths)
     except (ValueError, TypeError):
         return False
-    if not isinstance(names, list) or not names or not all(map(_safe, names)):
+    if not isinstance(names, list) or not names:
         return False
     folder = os.path.join(root, name)
-    stamps = tuple(file_fingerprint(os.path.join(folder, path[2:]) if path.startswith('./')
+    external = iter(())
+    if not all(map(_safe, names)):
+        if not all(_safe(n) or (isinstance(n, dict) and set(n) == {'book'}) for n in names):
+            return False
+        # Never interpret a saved checkpoint as permission to stat an arbitrary
+        # external path. Derive the allowed dependencies from this recipe again.
+        from .book_evidence import dependencies
+        from .file_cache import read_json_cached
+
+        try:
+            allowed = dependencies(read_json_cached(Path(folder) / 'recipe.json'))
+            library = data_root()
+            if [n for n in names if isinstance(n, dict)] != [{'book': p.relative_to(library).as_posix()} for p in allowed]:
+                return False
+            external = iter(allowed)
+        except (OSError, ValueError, KeyError, TypeError):
+            return False
+    stamps = tuple(file_fingerprint(next(external) if isinstance(path, dict)
+                                    else os.path.join(folder, path[2:]) if path.startswith('./')
                                     else os.path.join(root, path)) for path in names)
     return _digest(paths, stamps) == digest and all(map(fingerprint_is_stable, stamps))
 

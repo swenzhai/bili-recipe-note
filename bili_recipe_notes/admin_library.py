@@ -18,7 +18,7 @@ from PIL import Image, ImageOps
 from pydantic import BaseModel, Field
 
 from .admin_common import AdminContext, inside, read_object, revision
-from . import catalog
+from . import book_evidence, catalog
 from .cover_policy import MANUALLY_APPROVED_COVER_STATUSES
 from .dish_info import load_dish_info
 from .frame_notes import display_frame_notes
@@ -93,6 +93,8 @@ def _reading_sources(folder: Path, recipe: dict, state: dict, recipe_id: str):
         digest = line.get('image') or frames.get(index)
         if 'image' in line:
             path = step_media.image_path(folder, digest)
+        elif 'local_page' in line:
+            digest = line['local_page']
         elif 'archive_step' in line:
             digest = line['sha256']
             path = archive_image_path(folder, saved['sibling'], line['archive_step'])
@@ -106,11 +108,14 @@ def _reading_sources(folder: Path, recipe: dict, state: dict, recipe_id: str):
         kind = 'page' if 'page' in line else 'frame' if path else 'archive'
         if kind == 'frame' and line.get('observation'):
             kind = 'observation'
+        url = media_url(recipe_id, f'evidence-{digest}') if path else None
+        if 'local_page' in line:
+            url = media_url(recipe_id, f'page-{digest}')
         yield {
             'kind': kind, 'text': line['text'], 'used_by': references.get(index, []),
             **({'archived': True} if 'archive_step' in line else {}),
             'start': line.get('start', line.get('start_time')), 'page': line.get('page'),
-            'url': media_url(recipe_id, f'evidence-{digest}') if path else None,
+            'url': url,
         }, digest, path
 
 
@@ -344,6 +349,7 @@ def create_router(ctx: AdminContext) -> APIRouter:
         folder = ctx.folder(recipe_id)
         recipe = read_object(folder / "recipe.json")
         path = None
+        headers = {"Cache-Control": "private, no-cache", "X-Content-Type-Options": "nosniff"}
         if kind in {"cover", "thumbnail"}:
             path = _cover_path(folder, recipe)
         elif kind.startswith("step-") and kind[5:].isdigit():
@@ -362,6 +368,17 @@ def create_router(ctx: AdminContext) -> APIRouter:
             state = get_review_state(folder)
             path = next((path for _, digest, path in _reading_sources(folder, recipe, state, recipe_id)
                          if path and digest == kind[9:]), None)
+        elif match := re.fullmatch(r'page-([a-f0-9]{64})', kind):
+            state = get_review_state(folder)
+            if load_reading(folder, state):
+                frames = state['ai_review']['reading_suggestion'].get('source_captions', [])
+                frame = next((f for f in frames if f.get('local_page') == match[1]), None)
+                if frame:
+                    try:
+                        content = book_evidence.render(folder, frame)
+                    except (OSError, ValueError, TypeError, KeyError, IndexError) as exc:
+                        raise HTTPException(404, "原书摘录已失效") from exc
+                    return Response(content, media_type="image/jpeg", headers=headers)
         elif kind == "ai":
             candidate = load_frame_candidate(ctx.root, folder)
             if candidate and candidate["status"] in {"ok", "needs_review"}:
@@ -371,7 +388,6 @@ def create_router(ctx: AdminContext) -> APIRouter:
         if path is None or not path.is_file():
             raise HTTPException(404, "图片不存在或候选已失效")
         path = inside(path, ctx.root)
-        headers = {"Cache-Control": "private, no-cache", "X-Content-Type-Options": "nosniff"}
         if kind == "thumbnail":
             stamp = file_fingerprint(path)
             try:

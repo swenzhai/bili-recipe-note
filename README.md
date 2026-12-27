@@ -479,6 +479,8 @@ python -m bili_recipe_notes --export-curation-review --out data/recipes
 
 有本地 PDF 来源时，逐页核对后用 `step_media.retain_page_excerpts` 保存必要的原书局部摘图和文字。证据中保留 PDF 页码范围、页图摘要、裁剪坐标和摘图摘要，随同一整理修订队列提交。书页依据只用于整理建议或核对提示，不写成视频字幕，也不能替代原有的分类、隐藏与人工核对。页码范围变化或摘图失效后，建议自动失效。
 
+只读核对原书时，可用 `book_evidence.excerpt(folder, page, pdf_sha256=已核对的原书摘要, crop=[左, 上, 右, 下], text=原页文字)` 生成引用。页码按 PDF 文件从 1 开始，须在本条 `pdf_pages` 范围内，坐标按页宽和页高的比例填写。将引用追加到整理修订的 `evidence['frames']`，与已有引用一起提交。审核记录只保存文字和定位信息。管理页从资料目录的原书按需读取区域，不写入图片。原书缺失、更换或页码范围改变时，整理稿和图片链接失效。恢复同一原书和页码后，下一次索引会恢复有效整理稿，保留原有上下架决定。
+
 修订整理稿时，若已逐条核对现有菜品介绍对新稿仍然适用，可将 `dish_info.load_dish_info` 返回的完整介绍作为 `checked_info` 传给 `reading_review.prepare_revision`。需要采用原稿介绍时，使用 `load_dish_info(folder, original=True)` 单独核实原稿版本。队列保存前再次校验选定的介绍、新稿、来源和引用。审核记录只保存关联摘要，原介绍文件和生成时间不变。任一内容改变后该关联失效，新生成的有效介绍优先。未显式核对的旧介绍仍按原规则失效。
 
 核实原稿步骤图中的文字后，可调用 `reading_review.original_caption(folder, index, sha256=已核实的图片摘要, text=画面文字)`，将返回的记录追加到整理修订的 `evidence['frames']`，按追加后的行号引用。它保留原字幕和已有配图，只有原图摘要、步骤编号和截图时间仍一致时才有效。单菜旧图缺少截图时间时显示为无时间的画面证据。分段菜谱只接受时间落在本菜范围内的截图。

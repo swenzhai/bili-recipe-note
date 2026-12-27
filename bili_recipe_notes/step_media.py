@@ -18,6 +18,7 @@ from PIL import Image, ImageDraw, ImageFont, ImageOps
 from .data_paths import data_root, resolve_stored_path
 from .downloader import download_cover_video, download_lowres_video
 from .file_cache import file_sha256, read_json_cached
+from .frame_selection_pdf import PDFIUM_LOCK
 from .frame_selection_service import _existing_video, _in_ranges, _recipe_time_ranges
 from .recipe_models import RecipeStep
 from .review_policy import fingerprint_review_content, get_review_state, list_review_history
@@ -179,7 +180,7 @@ def _pages(ctx, document):
     if url.netloc or not path.resolve().is_relative_to(data_root(ctx.store.project_root) / 'sources'):
         raise ValueError('仅支持资料目录中的本地 PDF')
     scope = document['pdf_pages']
-    with pdfium.PdfDocument(str(path)) as book:
+    with PDFIUM_LOCK, pdfium.PdfDocument(str(path)) as book:
         if not 1 <= scope['start'] <= scope['end'] <= len(book) or scope['end'] - scope['start'] >= 30:
             raise ValueError('无效的菜谱页码范围')
         for number in range(scope['start'], scope['end'] + 1):

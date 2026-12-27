@@ -91,6 +91,7 @@ def reading_files(folder: Path) -> list[Path]:
 
 
 def reading_dependencies(folder: Path, state: dict) -> list[Path]:
+    from .book_evidence import dependencies as book_dependencies
     from .step_media import image_path
 
     reading = (state['ai_review'] or {}).get('reading_suggestion')
@@ -104,9 +105,12 @@ def reading_dependencies(folder: Path, state: dict) -> list[Path]:
             paths.append(_sibling_directory(folder, reading['sibling']))
             paths.extend(reading_files(_sibling(folder, reading['sibling'])))
     frames = reading.get('source_captions')
+    if isinstance(frames, list) and any(isinstance(f, dict) and 'local_page' in f for f in frames):
+        with suppress(ValueError, OSError, KeyError, TypeError):
+            paths.extend(book_dependencies(read_json_cached(folder / 'recipe.json')))
     for frame in frames if isinstance(frames, list) else ():
-        if isinstance(frame, dict) and 'original_step' in frame:
-            # The index already tracks every screenshot on the original recipe.
+        if isinstance(frame, dict) and ('original_step' in frame or 'local_page' in frame):
+            # The index tracks original screenshots and the book separately.
             continue
         if isinstance(frame, dict) and 'archive_step' in frame:
             with suppress(ValueError, OSError, KeyError, TypeError, IndexError):
@@ -383,9 +387,14 @@ def _source_lines(folder, inputs, frames, *, sibling='', previous=None):
         raise ValueError('画面观察标记无效')
     _check_retained(folder, inputs, frames, previous)
     if frames and str(inputs['recipe'].get('source_url', '')).startswith('pdf:'):
+        from .book_evidence import checked_line
+
         scope = read_json_cached(folder / 'recipe.json').get('pdf_pages')
         last_page = None
         for frame in frames:
+            if 'local_page' in frame:
+                lines.append(checked_line(folder, frame))
+                continue
             if ('observation' in frame or not isinstance(scope, dict)
                     or frame.get('scope') != scope or type(frame.get('page')) is not int
                     or not re.fullmatch('[a-f0-9]{64}', str(frame.get('page_sha256')))
@@ -404,6 +413,8 @@ def _source_lines(folder, inputs, frames, *, sibling='', previous=None):
     ranges = _recipe_time_ranges(inputs['recipe']) if frames else None
     originals = set()
     for frame in frames:
+        if 'local_page' in frame:
+            raise ValueError('本地书页需对应 PDF 菜谱')
         marker = {'observation': True} if frame.get('observation') else {}
         if 'original_step' in frame or 'archive_step' in frame:
             field = 'archive_step' if 'archive_step' in frame else 'original_step'

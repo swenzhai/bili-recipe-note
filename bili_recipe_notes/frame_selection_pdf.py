@@ -1,11 +1,15 @@
 """PDF page adapter for the official visual selector (one lossless frame/page)."""
 from contextlib import closing
 from pathlib import Path
+from threading import RLock
 from urllib.parse import parse_qs, unquote, urlparse
 from urllib.request import Request, urlopen
 import shutil
 
 from .data_paths import data_root, resolve_stored_path
+
+# PDFium must not be called concurrently, even for different documents.
+PDFIUM_LOCK = RLock()
 
 
 def is_pdf_source(url: str) -> bool:
@@ -45,7 +49,7 @@ def prepare_pdf(url: str, recipe: dict, work: Path) -> tuple[Path, list[dict]]:
     else:
         raise ValueError('不支持的 PDF 来源协议')
     pages = []
-    with pdfium.PdfDocument(str(source)) as document:
+    with PDFIUM_LOCK, pdfium.PdfDocument(str(source)) as document:
         scope = recipe.get('pdf_pages')
         if scope is not None:
             if not isinstance(scope, dict):
