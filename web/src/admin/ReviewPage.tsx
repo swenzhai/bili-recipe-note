@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import { api, errorMessage, post, safeUrl, taskPath } from './api';
 import type { PageProps, RecipeDetail, RecipeSummary, TaskSummary } from './types';
 import { EvidencePanel } from './ReviewEvidence';
-import { noteReference } from '../RecipeContent';
+import { noteReference, TranscriptNotes } from '../RecipeContent';
 import './review.css';
 
 type Evidence = { text: string; start?: number };
@@ -195,6 +195,7 @@ export default function ReviewPage({ navigate }: PageProps) {
             {items.map(row => <div key={`${selectedId}:${review.content_fingerprint}:${row.id}`} hidden={showIssues && !row.issue}>
               {data.frame_notes?.filter(note => note.items.includes(row.id)).map((note, i) =>
                 <p className="adm-notice" key={i}><strong>{note.frames[0]?.page == null && '原稿'}{noteReference(note)}</strong> · {note.text} 可在“补充依据”查看原图。</p>)}
+              <TranscriptNotes notes={data.transcript_notes} source={source} item={row.id} className="adm-notice"/>
               <ItemCheck {...row} save={saveReview} disabled={busy}/>
             </div>)}
           </section>;

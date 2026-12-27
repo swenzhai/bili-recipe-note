@@ -160,6 +160,14 @@ def _compact_evidence(text: str) -> str:
     return re.sub(r'\s+', '', re.sub(r'(?<=\d)\s+(?=\d)', '，', text))
 
 
+def parameters_supported(text: str, evidence: str) -> bool:
+    """Check the same literal quantities and heat settings for steps and public notes."""
+    def measures(value):
+        return set(_MEASURES.findall(_compact_evidence(value).translate(_UNITS)))
+
+    return measures(text) <= measures(evidence)
+
+
 def _amount_supported(amount: str, evidence: str) -> bool:
     """Match the quoted amount, never the tail of a larger number or fraction."""
     value = _compact_evidence(_text(amount, 60)).translate(_UNITS)
@@ -197,13 +205,12 @@ def _validate(data: dict, lines: list[dict]) -> dict:
             textual = [index for index in refs if not lines[index].get('observation')]
             if not textual or (section != 'steps' and textual != refs):
                 raise ValueError(f'{name} 的画面观察只能补充已有文字依据的步骤')
-            evidence = _compact_evidence(' '.join(lines[index]['text'] for index in textual))
+            evidence = ' '.join(lines[index]['text'] for index in textual)
             if section == 'steps':
                 value = _text(value, 360)
-                parameters = _MEASURES.findall(_compact_evidence(name + ' ' + value).translate(_UNITS))
-                if re.fullmatch(r'步骤\s*\d+', name) or not set(parameters) <= set(_MEASURES.findall(evidence.translate(_UNITS))):
+                if re.fullmatch(r'步骤\s*\d+', name) or not parameters_supported(name + ' ' + value, evidence):
                     raise ValueError(f'{name} 的参数或标题需要核对')
-            elif value and not _amount_supported(value, evidence):
+            elif value and not _amount_supported(value, _compact_evidence(evidence)):
                 source = '原书' if any('page' in lines[index] for index in refs) else '原视频'
                 result['questions'].append(f'{name}的用量需核对{source}。')
                 value = ''

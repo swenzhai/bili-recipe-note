@@ -1,17 +1,9 @@
 import { useState } from 'react';
+import { TimeLink } from '../RecipeContent';
 import { safeUrl } from './api';
 import type { RecipeDetail, RecipeDocument } from './types';
 
 type Cue = { text: string; start?: number; start_time?: number };
-
-function TimeLink({ source, start }: { source?: string; start?: number | null }) {
-  if (typeof start !== 'number' || !Number.isFinite(start) || start < 0) return null;
-  const seconds = Math.floor(start);
-  if (!source) return <small>{seconds} 秒</small>;
-  const link = new URL(source);
-  link.searchParams.set('t', String(seconds));
-  return <a href={link.href} target="_blank" rel="noreferrer">{seconds} 秒 ↗</a>;
-}
 
 // The reading prompt numbers original transcript cues from zero. Preserve indices during search.
 export function questionLines(question: string, count: number): number[] {

@@ -440,3 +440,21 @@ test('read-only evidence separates transcript, book pages, verified frames and m
   assert.match(withText, /独立原始字幕/);
   assert.doesNotMatch(withText, /生抽一勺/);
 });
+
+test("admin keeps transcript quantities unscaled and shows only linked notes for a selected item", async () => {
+  const { TranscriptNotes } = await import(await compiledModule("../RecipeContent.tsx"));
+  const recipe = { title: "炒蛋", ingredients: [{ name: "鸡蛋", amount: "2个" }] };
+  const transcriptNotes = [
+    { items: ["ingredients:0"], text: "原片提到2个。", quotes: [{ index: 1, text: "鸡蛋2个" }] },
+    { items: ["steps:0"], text: "时长待核对。", quotes: [{ index: 9, start: 3.4, text: "炒匀" }] }
+  ];
+  const render = doc => renderToStaticMarkup(React.createElement(RecipeContents, { recipe: doc, transcriptNotes, multiplier: 2 }));
+  assert.match(render(recipe), /原片份量.*原片提到2个。.*时长待核对。.*4个/);
+  assert.doesNotMatch(render({ ...recipe, reading_suggestion: true }), /原片提到|时长待核对/);
+  const selected = item => renderToStaticMarkup(React.createElement(TranscriptNotes, {
+    item, notes: transcriptNotes, source: "https://www.bilibili.com/video/test"
+  }));
+  assert.match(selected("steps:0"), /时长待核对.*第9行.*test\?t=3/);
+  assert.doesNotMatch(selected("steps:0"), /原片提到/);
+  assert.equal(selected("steps:1"), "");
+});

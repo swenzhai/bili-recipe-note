@@ -1,4 +1,4 @@
-import type { FrameNote } from "../sync";
+import type { FrameNote, TranscriptNote } from "../sync";
 
 export type PageProps = { navigate: (path: string) => void };
 
@@ -97,6 +97,7 @@ export type RecipeDetail = {
   reading_recipe?: RecipeDocument | null;
   pending_item_ids?: string[];
   frame_notes?: FrameNote[];
+  transcript_notes?: TranscriptNote[];
   reading_sources?: {
     kind: 'frame' | 'observation' | 'page' | 'archive';
     archived?: boolean;

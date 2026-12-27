@@ -20,6 +20,7 @@ from .review_policy import (
     load_ai_review, review_recipe_hash, load_review_record,
 )
 from .storage import atomic_write_json, file_lock
+from .transcript_notes import validate_transcript_notes
 
 _SECTIONS = ("ingredients", "seasonings", "steps")
 _FIELDS = {"status", "classification", "visibility", "confidence", "tags", "reason", "evidence", "item_checks"}
@@ -182,11 +183,11 @@ def _verify_checked_reading(folder: Path, classification: str, digest: str) -> N
 
 def prepare_review(
     folder: Path, decision: dict, *, keep_reading_gap: bool = False, checked_reading: dict | None = None,
-    frame_notes: list[dict] | None = None,
+    frame_notes: list[dict] | None = None, transcript_notes: list[dict] | None = None,
 ) -> dict:
     """Bind an individually checked decision to the exact source and previous review."""
     inputs = read_review_inputs(folder)
-    validate_ai_review(deepcopy(decision), inputs['recipe'], inputs['transcript'])
+    checked = validate_ai_review(deepcopy(decision), inputs['recipe'], inputs['transcript'])
     prepared = {'input_fingerprint': fingerprint_review_inputs(inputs), 'review_sha256': _review_digest(folder),
                 'decision': deepcopy(decision), 'keep_reading_gap': keep_reading_gap}
     if frame_notes is not None:
@@ -194,6 +195,11 @@ def prepare_review(
             raise ValueError("原稿截图提示与整理稿须分别核对")
         validate_frame_notes(folder, frame_notes, decision)
         prepared["frame_notes"] = deepcopy(frame_notes)
+    if transcript_notes is not None:
+        if keep_reading_gap or checked_reading is not None:
+            raise ValueError("原稿字幕提示与整理稿须分别核对")
+        validate_transcript_notes(transcript_notes, checked, inputs["transcript"])
+        prepared["transcript_notes"] = deepcopy(transcript_notes)
     if checked_reading is not None:
         if keep_reading_gap or not isinstance(checked_reading, dict):
             raise ValueError("请分别核对整理稿和空白缺口说明")
@@ -227,7 +233,8 @@ def review_recipe(
     if prepared is not None:
         fields = {'input_fingerprint', 'review_sha256', 'decision', 'keep_reading_gap'}
         if (not isinstance(prepared, dict)
-                or set(prepared) not in (fields, fields | {'checked_reading_sha256'}, fields | {'frame_notes'})
+                or not (fields <= set(prepared) <= fields | {'frame_notes', 'transcript_notes'}
+                        or set(prepared) == fields | {'checked_reading_sha256'})
                 or (set(prepared) != fields and prepared['keep_reading_gap'])
                 or type(prepared['keep_reading_gap']) is not bool or prepared['input_fingerprint'] != fingerprint):
             raise ValueError('核对结果与当前来源或审核规则不一致')
@@ -258,9 +265,16 @@ def review_recipe(
         elif (current.get('input_fingerprint') == fingerprint and isinstance(current.get('frame_notes'), list)
               and current.get('classification') == payload['classification'] == 'recipe'):
             payload['frame_notes'] = current['frame_notes']
+        if prepared and 'transcript_notes' in prepared:
+            validate_transcript_notes(prepared['transcript_notes'], payload, transcript)
+            payload['transcript_notes'] = deepcopy(prepared['transcript_notes'])
+        elif (current.get('input_fingerprint') == fingerprint and isinstance(current.get('transcript_notes'), list)
+              and current.get('classification') == payload['classification'] == 'recipe'):
+            payload['transcript_notes'] = current['transcript_notes']
         if prepared and prepared['review_sha256'] != _review_digest(folder):
             if (current.get('input_fingerprint') == fingerprint and all(current.get(k) == payload[k] for k in _FIELDS)
-                    and current.get('frame_notes') == payload.get('frame_notes')):
+                    and current.get('frame_notes') == payload.get('frame_notes')
+                    and current.get('transcript_notes') == payload.get('transcript_notes')):
                 return current
             raise ValueError('审核记录已更新，请按最新记录核对')
         override = current.get("visibility_override") if isinstance(current, dict) else None

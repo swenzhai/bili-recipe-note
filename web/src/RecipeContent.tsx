@@ -1,5 +1,5 @@
 import type { ReactNode } from "react";
-import type { FrameNote, Recipe } from "./sync";
+import type { FrameNote, Recipe, TranscriptNote } from "./sync";
 
 // Only shorten a single approximate measure. Keep the verbatim value in the review and title.
 export function readingAmount(amount: string): string {
@@ -49,6 +49,40 @@ export function safeSourceUrl(value?: string): string | undefined {
   catch { return undefined; }
 }
 
+export function TimeLink({ source, start }: { source?: string; start?: number | null }) {
+  if (typeof start !== "number" || !Number.isFinite(start) || start < 0) return null;
+  const seconds = Math.floor(start);
+  const url = safeSourceUrl(source);
+  if (!url) return <small>{seconds} 秒</small>;
+  const link = new URL(url);
+  link.searchParams.set("t", String(seconds));
+  return <a href={link.href} target="_blank" rel="noreferrer">{seconds} 秒 ↗</a>;
+}
+
+function originalLocation(item: string) {
+  const [section, index] = item.split(":");
+  const number = Number(index) + 1;
+  return section === "steps" ? `第 ${number} 步` : `${section === "ingredients" ? "食材" : "调料"} ${number}`;
+}
+
+export function TranscriptNotes({ notes, source, className, scaled = false, item }: {
+  notes?: TranscriptNote[]; source?: string; className: string; scaled?: boolean; item?: string;
+}) {
+  const rows = item ? notes?.filter(note => note.items.includes(item)) : notes;
+  if (!rows?.length) return null;
+  return <section className={className} aria-label="原稿字幕核对提示">
+    {item ? <strong>对照字幕</strong> : <h2>对照字幕</h2>}
+    <small>AI 整理，原稿仍待核对。{scaled && "这里的用量仍为原片份量。"}</small>
+    {rows.map((note, i) => <div key={i}>
+      <p>{note.text}</p>
+      <details><summary>{note.items.map(originalLocation).join("、")} · 查看原句</summary>
+        {note.quotes.map(quote => <p key={quote.index}><small>第{quote.index}行 </small>
+          <TimeLink source={source} start={quote.start}/> {quote.text}</p>)}
+      </details>
+    </div>)}
+  </section>;
+}
+
 export function RecipeContent({ recipe, renderImage }: { recipe: Recipe; renderImage?: (digest: string, alt: string) => ReactNode }) {
   const issues = originalIssues(recipe, recipe.pending_item_ids);
   const info = Boolean(recipe.reading_suggestion) === Boolean(recipe.dish_info?.based_on_reading || recipe.dish_info?.checked_for_reading) ? recipe.dish_info : undefined;
@@ -85,6 +119,7 @@ export function RecipeContent({ recipe, renderImage }: { recipe: Recipe; renderI
   }
   return <>
     {!recipe.reading_suggestion && <FrameNotes notes={recipe.frame_notes} className="dishTips"/>}
+    {!recipe.reading_suggestion && <TranscriptNotes notes={recipe.transcript_notes} source={source} className="dishTips"/>}
     {issues.all && <p className="dishTips">原稿的用料和步骤均待核对，请以{recipe.source_url?.startsWith("pdf:") ? "原书" : "原视频"}为准。</p>}
     {recipe.reading_suggestion && <section className="dishTips">
       <strong>AI 整理建议 · 待核对</strong>

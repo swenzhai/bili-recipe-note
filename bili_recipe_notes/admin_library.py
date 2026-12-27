@@ -22,6 +22,7 @@ from . import book_evidence, catalog
 from .cover_policy import MANUALLY_APPROVED_COVER_STATUSES
 from .dish_info import load_dish_info
 from .frame_notes import display_frame_notes
+from .transcript_notes import display_transcript_notes
 from .file_cache import FileFingerprint, file_fingerprint, file_sha256, fingerprint_is_stable
 from .frame_selection_service import load_frame_candidate
 from .markdown_writer import render_markdown
@@ -322,6 +323,7 @@ def create_router(ctx: AdminContext) -> APIRouter:
                 'reading_recipe': reading,
                 'pending_item_ids': pending_item_ids(state),
                 'frame_notes': [] if reading else display_frame_notes(folder, state),
+                'transcript_notes': [] if reading else display_transcript_notes(folder, state),
                 'reading_sources': [item for item, _, _ in _reading_sources(folder, recipe, state, recipe_id)] if reading else [],
                 'supplemental_images': [
                     {'index': index, 'url': media_url(recipe_id, f"supplement-{index}" + (f"-{pos}" if pos else ""),

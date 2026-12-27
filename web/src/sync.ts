@@ -6,6 +6,12 @@ export type FrameNote = {
   frames: { step: number; caption: string; page?: number; sha256?: string }[];
 };
 
+export type TranscriptNote = {
+  text: string;
+  items: string[];
+  quotes: { index: number; start?: number; text: string }[];
+};
+
 type MenuIngredient = { name?: string; amount?: string; stage?: string; note?: string };
 
 export type Recipe = {
@@ -33,6 +39,7 @@ export type Recipe = {
   summary_tips?: string[];
   reading_suggestion?: boolean;
   frame_notes?: FrameNote[];
+  transcript_notes?: TranscriptNote[];
   pending_item_ids?: string[];
   uncertain_points?: string[];
   dish_info?: {

@@ -23,6 +23,7 @@ from .cover_policy import has_manually_approved_cover
 from .dish_info import DISH_INFO_FILE_NAME, READING_INFO_FILE_NAME, load_dish_info
 from .file_cache import file_fingerprint, fingerprint_is_stable, read_json_cached
 from .frame_notes import display_frame_notes
+from .transcript_notes import display_transcript_notes
 from .review_policy import AI_REVIEW_FILE_NAME, get_review_state, pending_item_ids, resolve_recipe_visibility
 from .reading_review import reading_dependencies, reading_document
 from .sync_common import (
@@ -668,6 +669,9 @@ class MobileSyncStore(RecipeIndex, MealOperations, PracticeOperations):
         payload.pop("frame_notes", None)
         if not reading and (notes := display_frame_notes(folder, review_state)):
             payload["frame_notes"] = notes
+        payload.pop("transcript_notes", None)
+        if not reading and (notes := display_transcript_notes(folder, review_state)):
+            payload["transcript_notes"] = notes
         # Older book imports may use bare ingredient names, unlike the menu API.
         for section in ('ingredients', 'seasonings'):
             if isinstance(payload.get(section), list):

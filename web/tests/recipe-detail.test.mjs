@@ -180,3 +180,22 @@ test("menu indexing searches dish facts without scanning the entire recipe docum
   assert.ok(!changed.categories.includes('海鲜'));
   assert.ok(changed.search.includes('葱油面'));
 });
+
+test("offline transcript notes keep verbatim quotes and link to the right video part", () => {
+  const recipe = { title: "炒蛋", source_url: "https://www.bilibili.com/video/test?p=3&t=8",
+    ingredients: [{ name: "鸡蛋" }], steps: [{ action: "翻炒" }, { action: "起锅" }],
+    pending_item_ids: ["ingredients:0", "steps:1"],
+    transcript_notes: [{ items: ["ingredients:0", "steps:1"], text: "另有一份蛋液。", quotes: [
+      { index: 0, start: 0, text: "鸡蛋" }, { index: 5, start: 12.5, text: "<b>蛋液</b>" },
+      { index: 7, text: "装盘" }
+    ] }] };
+  const html = render(recipe);
+  assert.match(html, /对照字幕.*另有一份蛋液。.*食材 1、第 2 步 · 查看原句/);
+  assert.match(html, /第0行 .*p=3&amp;t=0".*第5行 .*p=3&amp;t=12".*&lt;b&gt;蛋液/);
+  assert.match(html, /第7行 <\/small> 装盘/);
+  assert.match(html, /起锅/);
+  assert.equal(html.match(/class="needsCheck"/g)?.length, 2);
+  assert.doesNotMatch(html, /<b>/);
+  assert.doesNotMatch(render({ ...recipe, source_url: "javascript:alert(1)" }), /href=|javascript:/);
+  assert.doesNotMatch(render({ ...recipe, reading_suggestion: true }), /另有一份|对照字幕|第0行/);
+});
