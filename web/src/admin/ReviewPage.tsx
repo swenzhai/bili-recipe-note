@@ -58,7 +58,7 @@ export function reviewItems(data: RecipeDetail, review: Review) {
       const step = section === 'steps';
       const original = typeof item === 'string' ? item : (step
         ? [item?.action, item?.heat, item?.duration, item?.tips]
-        : [item?.name, item?.amount, item?.note]).filter(Boolean).join(' · ');
+        : [item?.stage, item?.name, item?.amount, item?.note]).filter(Boolean).join(' · ');
       return {
         section, id, original, title: `${label} ${index + 1}${step && item?.title ? ' · ' + item.title : ''}`,
         issue: (decision?.verdict || ai?.verdict) === 'needs_review',

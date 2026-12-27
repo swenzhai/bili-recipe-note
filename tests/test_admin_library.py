@@ -688,6 +688,14 @@ def test_pending_content_breakdown_and_bound_reading_evidence(library, monkeypat
         assert rows['total'] == 1
         assert rows['items'][0]['review_focus'] == focus
         assert rows['items'][0]['review_issues'] == count
+        detail = client.get(ROOT + f'/recipes/{identity}').json()
+        pending = detail['pending_item_ids']
+        assert len(pending) == (count or 0) and 'pending_item_ids' not in detail['recipe']
+        menu = store.recipe_details([identity])[0]
+        if detail['reading_recipe'] or not pending:
+            assert 'pending_item_ids' not in menu
+        else:
+            assert menu['pending_item_ids'] == pending
         for key in catalog.REVIEW_FOCUS:
             result = client.get(ROOT + '/recipes?review_status=' + key).json()
             assert result['total'] == int(key == focus)
@@ -727,6 +735,48 @@ def test_pending_content_breakdown_and_bound_reading_evidence(library, monkeypat
     (folder / 'transcript.json').unlink()
     ai_review.review_recipe(folder, prepared=ai_review.prepare_review(folder, decision), only_pending=False)
     check('missing', 2)
+
+
+def test_only_current_item_ids_reach_original_menu_through_incremental_sync(library):
+    from datetime import datetime
+    from bili_recipe_notes import ai_review, review_policy
+    from bili_recipe_notes.storage import atomic_write_json
+    from test_ai_review import answer
+
+    app, client, folder, identity = library
+    store = app.state.store
+    path = folder / 'recipe.json'
+    recipe = dict(json.loads(path.read_text()), pending_item_ids=['steps:999'])
+    atomic_write_json(path, recipe)
+    now = datetime.now().astimezone()
+
+    def check(expected):
+        assert not store.scheduled_index(now)['errors']
+        menu = store.recipe_details([identity])[0]
+        assert menu.get('pending_item_ids', []) == expected
+        assert ('pending_item_ids' in menu) == bool(expected)
+        assert '仅管理员' not in json.dumps(menu, ensure_ascii=False)
+        assert client.get(ROOT + f'/recipes/{identity}').json()['pending_item_ids'] == expected
+        return menu['menu_revision']
+
+    check([])
+    decision = answer()
+    decision['item_checks'].pop(1)
+    decision['item_checks'][-1].update(verdict='needs_review', reason='仅管理员可见的审核理由')
+    ai_review.review_recipe(folder, prepared=ai_review.prepare_review(folder, decision))
+    first = check(['steps:0'])
+    review_policy.set_ai_review_item_decision(folder, 'ingredients:0', 'needs_review', comment='仅管理员可见')
+    second = check(['ingredients:0', 'steps:0'])
+    assert second > first
+    review_policy.set_ai_review_item_decision(folder, 'steps:0', 'supported', comment='仅管理员可见的核对说明')
+    assert check(['ingredients:0']) > second
+    review_policy.set_ai_review_visibility(folder, 'hidden')
+    assert not store.scheduled_index(now)['errors'] and not store.recipe_details([identity])
+    review_policy.set_ai_review_visibility(folder, 'visible')
+    check(['ingredients:0'])
+    assert json.loads(path.read_text()) == recipe
+    atomic_write_json(path, dict(recipe, ingredients=[{'name': '鸭蛋'}]))
+    check([])
 
 
 @pytest.mark.parametrize('verdict', ['matched', 'needs_review'])

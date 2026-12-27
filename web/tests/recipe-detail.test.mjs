@@ -37,6 +37,28 @@ test("frame notes cite the original step without mixing with the reading or rend
   assert.doesNotMatch(render({ ...recipe, reading_suggestion: true }), /出锅前再淋油/);
 });
 
+test("pending positions, ingredient stages and notes survive offline without crossing into a reading", () => {
+  const recipe = {
+    title: "面包", source_url: "pdf://book#page=1",
+    ingredients: [{ name: "面粉", amount: "20克", stage: "酵头" },
+      { name: "面粉", amount: "100克", stage: "面团", note: "<script>分次用</script>" }],
+    seasonings: [{ name: "盐", note: "已计入主面团" }],
+    steps: [{ title: "准备" }, { title: "和面" }],
+    pending_item_ids: ["ingredients:1", "seasonings:0", "steps:1"]
+  };
+  const html = render(recipe);
+  assert.equal(html.match(/class="needsCheck"/g)?.length, 3);
+  assert.match(html, /面粉<small class="ingredientNote">酵头/);
+  assert.match(html, /面团 · &lt;script&gt;分次用/);
+  assert.match(html, /盐<small class="needsCheck">待核对/);
+  assert.match(html, /和面<small class="needsCheck">待核对/);
+  assert.doesNotMatch(html, /<script>|准备<small/);
+  assert.doesNotMatch(render({ ...recipe, reading_suggestion: true }), /needsCheck|均待核对/);
+  const all = render({ ...recipe, pending_item_ids: [...recipe.pending_item_ids, "ingredients:0", "steps:0"] });
+  assert.match(all, /均待核对，请以原书为准/);
+  assert.doesNotMatch(all, /needsCheck|原视频/);
+});
+
 test("saved book excerpts identify the PDF page for each original step", () => {
   const recipe = { title: "面包", source_url: "pdf://book#page=3", steps: [{}, {}, {}],
     frame_notes: [{ text: "按原书核对面粉。", items: ["ingredients:0"], frames: [

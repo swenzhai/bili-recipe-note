@@ -12,6 +12,17 @@ export function noteReference(note: FrameNote) {
   return pages.length ? `PDF 第 ${pages.join("、")} 页` : `第 ${note.frames.map(f => f.step + 1).join("、")} 步截图`;
 }
 
+// Keep review IDs tied to the original arrays. Show a single notice if every row needs checking.
+export function originalIssues(recipe: {
+  ingredients?: unknown[]; seasonings?: unknown[]; steps?: unknown[]; reading_suggestion?: unknown;
+}, ids?: string[]) {
+  const pending = new Set<string>(!recipe.reading_suggestion && Array.isArray(ids) ? ids : []);
+  const sections = ["ingredients", "seasonings", "steps"] as const;
+  const all = pending.size > 0 && sections.some(key => recipe[key]?.length) && sections.every(key =>
+    (recipe[key] || []).every((_, index) => pending.has(`${key}:${index}`)));
+  return { all, items: all ? new Set<string>() : pending };
+}
+
 export function FrameNotes({ notes, className, scaled = false }: {
   notes?: FrameNote[]; className: string; scaled?: boolean;
 }) {
@@ -39,6 +50,7 @@ export function safeSourceUrl(value?: string): string | undefined {
 }
 
 export function RecipeContent({ recipe, renderImage }: { recipe: Recipe; renderImage?: (digest: string, alt: string) => ReactNode }) {
+  const issues = originalIssues(recipe, recipe.pending_item_ids);
   const info = Boolean(recipe.reading_suggestion) === Boolean(recipe.dish_info?.based_on_reading || recipe.dish_info?.checked_for_reading) ? recipe.dish_info : undefined;
   const names = (recipe.ingredients || []).map(item => item.name).filter(Boolean);
   const summary = info?.summary || (!recipe.reading_suggestion && recipe.summary) || (names.length ? `主要用料：${names.join("、")}。` : "这道菜暂时没有单独的介绍，可查看下方做法。");
@@ -73,6 +85,7 @@ export function RecipeContent({ recipe, renderImage }: { recipe: Recipe; renderI
   }
   return <>
     {!recipe.reading_suggestion && <FrameNotes notes={recipe.frame_notes} className="dishTips"/>}
+    {issues.all && <p className="dishTips">原稿的用料和步骤均待核对，请以{recipe.source_url?.startsWith("pdf:") ? "原书" : "原视频"}为准。</p>}
     {recipe.reading_suggestion && <section className="dishTips">
       <strong>AI 整理建议 · 待核对</strong>
       {recipe.uncertain_points?.length ? <details open={!recipe.steps?.length}><summary>需对照{recipe.source_url?.startsWith("pdf:") ? "原书" : "原视频"}确认的内容（{recipe.uncertain_points.length}）</summary>
@@ -85,9 +98,12 @@ export function RecipeContent({ recipe, renderImage }: { recipe: Recipe; renderI
     </section>
     <section className="dishIngredients" aria-labelledby="dish-ingredients-heading">
       <h2 id="dish-ingredients-heading">用料</h2>
-      <div className="ingredientGroups">{([['主要食材', recipe.ingredients], ['调料', recipe.seasonings]] as const).map(([label, items]) => items?.length ? <div key={label}><h3>{label}</h3><ul>{items.map((item, index) => {
+      <div className="ingredientGroups">{([['主要食材', 'ingredients'], ['调料', 'seasonings']] as const).map(([label, key]) => recipe[key]?.length ? <div key={key}><h3>{label}</h3><ul>{recipe[key].map((item, index) => {
         const amount = recipe.reading_suggestion && item.amount ? readingAmount(item.amount) : item.amount;
-        return <li key={index}><span>{item.name || "未命名用料"}</span>
+        return <li key={index}><span>{item.name || "未命名用料"}
+          {issues.items.has(`${key}:${index}`) && <small className="needsCheck">待核对</small>}
+          {(item.stage || item.note) && <small className="ingredientNote">{[item.stage, item.note].filter(Boolean).join(" · ")}</small>}
+        </span>
           {amount && <b title={item.amount !== amount ? item.amount : undefined}>{amount}</b>}</li>;
       })}</ul></div> : null)}</div>
       {!recipe.ingredients?.length && !recipe.seasonings?.length && <p className="hint">这道菜暂时没有用料清单。</p>}
@@ -96,7 +112,8 @@ export function RecipeContent({ recipe, renderImage }: { recipe: Recipe; renderI
     {Boolean(recipe.prep_items?.length) && <section><h2>动手之前</h2><ul>{recipe.prep_items!.map((item, index) => <li key={index}>{item}</li>)}</ul></section>}
     <section aria-labelledby="dish-steps-heading"><h2 id="dish-steps-heading">详细做法</h2>
       {recipe.steps?.length ? <ol className="recipeSteps">{recipe.steps.map((step, index) => <li key={index}>
-        <span className="stepNumber" aria-hidden="true">{index + 1}</span><div><h3>{step.title || `第 ${index + 1} 步`}</h3>
+        <span className="stepNumber" aria-hidden="true">{index + 1}</span><div><h3>{step.title || `第 ${index + 1} 步`}
+          {issues.items.has(`steps:${index}`) && <small className="needsCheck">待核对</small>}</h3>
           {step.action && <p>{step.action}</p>}{(step.heat || step.duration) && <p className="stepTiming">{[step.heat, step.duration].filter(Boolean).join(" · ")}</p>}
           {step.tips && <p className="stepTip">提示：{step.tips}</p>}
           {illustrations(index, `${recipe.title}：${step.title || `第 ${index + 1} 步`}`)}

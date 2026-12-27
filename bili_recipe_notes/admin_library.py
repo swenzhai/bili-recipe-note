@@ -32,7 +32,7 @@ from .recipe_extractor import Recipe
 from .quality import browsing_quality
 from .reading_review import load_reading, reading_document
 from . import step_media
-from .review_policy import get_review_state, review_content_fingerprint
+from .review_policy import get_review_state, pending_item_ids, review_content_fingerprint
 from .ai_cover_review import load_cover_review
 from .screenshot import crop_screenshot_box_content
 from .storage import atomic_write_bytes, atomic_write_json, atomic_write_text, file_lock
@@ -311,6 +311,7 @@ def create_router(ctx: AdminContext) -> APIRouter:
         supplements = step_media.display_image_groups(folder, reading or recipe, state)
         result = {"id": recipe_id, "recipe": recipe, "revision": version, "review": state,
                 'reading_recipe': reading,
+                'pending_item_ids': pending_item_ids(state),
                 'frame_notes': [] if reading else display_frame_notes(folder, state),
                 'reading_sources': [item for item, _, _ in _reading_sources(folder, recipe, state, recipe_id)] if reading else [],
                 'supplemental_images': [

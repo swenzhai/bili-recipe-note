@@ -332,6 +332,16 @@ def get_review_state(output_folder: str | Path) -> dict:
                 or any(item["verdict"] == "needs_review" for item in decisions.values())), "error": error, **policy}
 
 
+def pending_item_ids(state: dict) -> list[str]:
+    """Return original item positions only. Current human decisions take precedence."""
+    if not state["needs_confirmation"] or state["classification"] != "recipe":
+        return []
+    review = state.get("ai_review") or {}
+    checks = {item["id"]: item for item in review.get("item_checks", [])}
+    checks.update(state.get("item_decisions", {}))
+    return sorted(key for key, item in checks.items() if item["verdict"] == "needs_review")
+
+
 def resolve_recipe_visibility(output_folder: str | Path, *, source_classification: str | None = None, published: bool = True) -> dict:
     record = load_review_record(output_folder)
     valid = load_ai_review(output_folder)

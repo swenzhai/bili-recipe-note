@@ -373,6 +373,20 @@ test('review topics apply only to content and retain the original item IDs and m
   assert.deepEqual(items.filter(i => i.issue).map(i => i.id), ['ingredients:1', 'steps:0']);
 });
 
+test('admin keeps unresolved original item numbers separate from the reading, even for repeated ingredients', () => {
+  const recipe = { title: '面包', ingredients: [{ name: '面粉', stage: '酵头', amount: '20克' },
+    { name: '面粉', stage: '主面团', amount: '100克', note: '分次' }], steps: [{ action: '拌匀' }] };
+  const pendingIds = ['ingredients:1', 'steps:0'];
+  const render = doc => renderToStaticMarkup(React.createElement(RecipeContents, { recipe: doc, pendingIds }));
+  const html = render(recipe);
+  assert.equal(html.match(/待核对/g)?.length, 2);
+  assert.match(html, /面粉<small>酵头/);
+  assert.match(html, /主面团 · 分次/);
+  assert.doesNotMatch(render({ ...recipe, reading_suggestion: true }), /待核对/);
+  const items = reviewItems({ recipe }, {});
+  assert.equal(items[1].original, '主面团 · 面粉 · 100克 · 分次');
+});
+
 test('book notes link only the verified excerpt of the right page and step', () => {
   const recipe = { title: '面包', source_url: 'pdf://book#page=11' };
   const frameNotes = [{ text: '见用量表。', items: ['ingredients:0'],

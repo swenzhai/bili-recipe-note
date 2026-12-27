@@ -6,6 +6,8 @@ export type FrameNote = {
   frames: { step: number; caption: string; page?: number; sha256?: string }[];
 };
 
+type MenuIngredient = { name?: string; amount?: string; stage?: string; note?: string };
+
 export type Recipe = {
   id: string;
   menu_revision?: number;
@@ -26,11 +28,12 @@ export type Recipe = {
   servings?: string;
   difficulty?: string;
   summary?: string;
-  seasonings?: { name?: string; amount?: string }[];
+  seasonings?: MenuIngredient[];
   tools?: string[];
   summary_tips?: string[];
   reading_suggestion?: boolean;
   frame_notes?: FrameNote[];
+  pending_item_ids?: string[];
   uncertain_points?: string[];
   dish_info?: {
     based_on_reading?: boolean;
@@ -42,7 +45,7 @@ export type Recipe = {
   };
   cover_image_sha256?: string;
   cover_image_status?: string;
-  ingredients?: { name?: string; amount?: string }[];
+  ingredients?: MenuIngredient[];
   prep_items?: string[];
   steps?: { title?: string; action?: string; heat?: string; duration?: string; tips?: string; image_sha256?: string; screenshot_page?: number }[];
   assets?: { sha256: string; kind?: string; step_index?: number }[];

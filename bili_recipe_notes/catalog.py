@@ -7,6 +7,7 @@ import sqlite3
 from .cover_policy import MANUALLY_APPROVED_COVER_STATUSES
 from .file_cache import file_fingerprint
 from .quality import browsing_quality
+from .review_policy import pending_item_ids
 
 
 COVER_DECIDED = MANUALLY_APPROVED_COVER_STATUSES | {'no_suitable', 'unavailable'}
@@ -112,9 +113,7 @@ def review_attention(state: dict, reading: dict | None) -> dict:
         return {'review_focus': 'invalid'}
     if state['classification'] != 'recipe':
         return {'review_focus': 'classification'}
-    checks = {item['id']: item for item in state['ai_review']['item_checks']}
-    checks.update(state.get('item_decisions', {}))
-    issues = sum(item['verdict'] == 'needs_review' for item in checks.values())
+    issues = len(pending_item_ids(state))
     if not state['has_transcript']:
         focus = 'missing'
     elif not reading or not reading.get('steps'):

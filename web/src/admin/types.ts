@@ -54,7 +54,7 @@ export type TaskSummary = {
   current_progress?: Record<string, unknown>;
 };
 
-export type RecipeIngredient = { name: string; amount?: string | null; note?: string | null; evidence?: string | null; source_time?: number | null };
+export type RecipeIngredient = { name: string; amount?: string | null; note?: string | null; stage?: string; evidence?: string | null; source_time?: number | null };
 export type RecipeStep = { title?: string; action: string; heat?: string | null; duration?: string | null; tips?: string | null; start_time?: number; evidence?: string | null; original_step_index?: number };
 export type DishInfo = {
   based_on_reading?: boolean;
@@ -95,6 +95,7 @@ export type RecipeDetail = {
   id: string;
   recipe: RecipeDocument;
   reading_recipe?: RecipeDocument | null;
+  pending_item_ids?: string[];
   frame_notes?: FrameNote[];
   reading_sources?: {
     kind: 'frame' | 'observation' | 'page' | 'archive';

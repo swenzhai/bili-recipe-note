@@ -107,6 +107,9 @@
 .ingredientGroups ul{list-style:none;padding:0;margin:0}
 .ingredientGroups li{display:flex;justify-content:space-between;gap:12px;border-bottom:1px solid var(--line);padding:6px 0}
 .ingredientGroups b{font-weight:400;color:var(--muted);text-align:right}
+.ingredientGroups li>*{min-width:0;overflow-wrap:anywhere}
+.ingredientGroups .ingredientNote{display:block;margin-top:4px;font-size:12px;line-height:1.5;color:var(--muted)}
+.needsCheck{display:inline-block;color:#844314;background:#faecd9;font-size:11px;font-weight:500;line-height:1.6;border-radius:4px;margin-left:6px;padding:1px 5px;vertical-align:middle}
 .dishTools{color:var(--muted)}
 .recipeSteps{list-style:none;padding:0;margin:0}
 .recipeSteps>li{display:grid;grid-template-columns:28px minmax(0,1fr);gap:12px;margin:20px 0}
@@ -138,7 +141,7 @@
   .detailToolbar{top:0}
   .detailOrder{bottom:0;padding-left:16px;padding-right:16px}
   .detailBody{padding:20px 16px}
-  .ingredientGroups{gap:14px}
+  .ingredientGroups{grid-template-columns:1fr;gap:14px}
   .shell{padding-left:12px;padding-right:12px}
   .recipe{grid-template-columns:72px minmax(0,1fr) 42px;gap:10px}
   .dishThumbnail{width:72px}
