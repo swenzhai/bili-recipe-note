@@ -836,6 +836,65 @@ def test_cover_assessment_binds_display_without_changing_manual_decisions_or_mob
     assert not store.list_management_cards()[0].get('cover_verdict')
 
 
+def test_archive_picture_expires_and_recovers_in_admin_and_incremental_menu(library, monkeypatch):
+    from datetime import datetime
+    from shutil import copytree
+
+    from bili_recipe_notes import ai_review, reading_review
+    from bili_recipe_notes.file_cache import file_sha256
+    from bili_recipe_notes.review_policy import get_review_state
+    from test_ai_review import answer
+
+    app, client, folder, identity = library
+    store = app.state.store
+    other = copytree(folder, folder.with_name('archive'))
+    (folder / 'transcript.json').unlink()
+    recipe = json.loads((other / 'recipe.json').read_text())
+    recipe['steps'][0]['screenshot_time'] = 2.5
+    (other / 'recipe.json').write_text(json.dumps(recipe))
+    (folder / 'recipe.json').touch()
+    image = other / 'images/step.jpg'
+    Image.new('RGB', (100, 55), 'blue').save(image)
+    originals = {p: p.read_bytes() for root in (folder, other) for p in root.rglob('*') if p.is_file()}
+    ai_review.review_recipe(folder, prepared=ai_review.prepare_review(folder, answer('uncertain')))
+    content = {'title': '炒鸡蛋', 'ingredients': [['鸡蛋', '两个', [0]]], 'seasonings': [],
+               'steps': [['下锅', '中火炒熟。', [0]]], 'questions': []}
+    monkeypatch.setattr(reading_review, 'complete_markdown_prompt', lambda *args, **kw: json.dumps(content))
+    reading_review.suggest_reading(folder, provider='local')
+    local = reading_review.original_caption(folder, 0, sha256=file_sha256(folder / 'images/step.jpg'), text='鸡蛋')
+    caption = reading_review.archive_caption(folder, 0, sha256=file_sha256(image), text='盐3克')
+    visual = reading_review.archive_caption(folder, 0, sha256=file_sha256(image), text='蛋液已入锅', observation=True)
+    content.update(seasonings=[['盐', '3克', [2]]], steps=[['下锅', '加盐，中火炒熟。', [0, 1, 2, 3]]])
+    checks = {'frames': [local, caption, visual], 'fingerprint': get_review_state(folder)['content_fingerprint']}
+    revision = reading_review.prepare_revision(folder, content, review_sha256=file_sha256(folder / 'recipe.ai-review.json'),
+                                               evidence=checks)
+    reading_review.save_revision(folder, revision, provider='codex')
+    assert image in reading_review.reading_dependencies(folder, get_review_state(folder))
+    monkeypatch.setattr('bili_recipe_notes.index_checkpoint.fingerprint_is_stable', lambda _: True)
+    monkeypatch.setattr('bili_recipe_notes.mobile_sync.fingerprint_is_stable', lambda _: True)
+    assert not store.index_recipes()['errors']
+    assert store.scheduled_index(datetime.now().astimezone())['rebuilt'] == 0
+    route = ROOT + f'/recipes/{identity}'
+    detail = client.get(route).json()
+    transcript, local, archived, visual = detail['reading_sources']
+    assert transcript['kind'] == 'archive' and not transcript['url']
+    assert not local.get('archived') and client.get(local['url']).content == originals[folder / 'images/step.jpg']
+    assert archived['archived'] and archived['start'] == 2.5 and archived['used_by'] == ['盐', '下锅']
+    assert archived['url'] == visual['url'] and client.get(archived['url']).content == originals[image]
+    assert visual['archived'] and visual['kind'] == 'observation'
+    assert detail['review']['needs_confirmation'] and not detail['review']['manual_completed']
+    assert '同源存档画面字幕：盐3克' in detail['reading_recipe']['steps'][0]['evidence']
+    assert detail['reading_recipe']['steps'][0]['start_time'] == 0
+    assert store.recipe_details([identity])[0]['seasonings'][0]['amount'] == '3克'
+    assert all(p.read_bytes() == data for p, data in originals.items())
+    for valid in (False, True):
+        image.write_bytes(originals[image] if valid else originals[folder / 'images/step.jpg'])
+        assert client.get(archived['url']).status_code == (200 if valid else 404)
+        assert bool(client.get(route).json()['reading_sources']) is valid
+        assert not store.scheduled_index(datetime.now().astimezone())['errors']
+        assert bool(store.recipe_details([identity])[0]['seasonings']) is valid
+
+
 def test_untimed_original_caption_is_separate_and_expires_on_image_change(library):
     from datetime import datetime
 

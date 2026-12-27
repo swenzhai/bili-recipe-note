@@ -93,7 +93,7 @@ export function ReadingSources({ data, search = '' }: { data: RecipeDetail; sear
       })}
     </div>)}
     {rows.map((row, i) => <div className="adm-transcript-line" key={i}>
-      <strong>{row.kind === 'page' ? `原书第 ${row.page} 页` : labels[row.kind]}</strong>{' '}
+      <strong>{row.archived && '同源存档'}{row.kind === 'page' ? `原书第 ${row.page} 页` : labels[row.kind]}</strong>{' '}
       <TimeLink source={source} start={row.start}/>
       {row.url && <a href={row.url} target="_blank" rel="noreferrer" aria-label="放大查看原始依据">
         <img className="adm-source-image" src={row.url} alt={row.kind === 'page' ? '书页摘图' : '原片截图'} loading="lazy"/>

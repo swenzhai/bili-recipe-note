@@ -415,6 +415,8 @@ test('read-only evidence separates transcript, book pages, verified frames and m
       { kind: 'page', text: '100g', page: 17, used_by: ['面粉'], url: '/media/page' },
       { kind: 'archive', text: '炒至金黄', used_by: ['翻炒'], start: 0 },
       { kind: 'frame', text: '生抽一勺', start: 19.5, used_by: ['生抽'], url: '/media/sauce' },
+      { kind: 'frame', archived: true, text: '韭黄', start: 22, used_by: ['配菜'], url: '/media/archive' },
+      { kind: 'observation', archived: true, text: '锅里已有韭黄', start: 22, used_by: ['配菜'], url: '/media/archive' },
       { kind: 'observation', text: '碗里已有葱花', start: 25, used_by: ['盛汤'], url: '/media/bowl' },
     ] };
   const panel = renderToStaticMarkup(React.createElement(EvidencePanel, { data }));
@@ -428,6 +430,10 @@ test('read-only evidence separates transcript, book pages, verified frames and m
   const visual = renderToStaticMarkup(React.createElement(ReadingSources, { data, search: '盛汤' }));
   assert.match(visual, /画面观察.*碗里已有葱花/);
   assert.doesNotMatch(visual, /画面字幕|同源存档字幕/);
+  const archived = renderToStaticMarkup(React.createElement(ReadingSources, { data, search: '配菜' }));
+  assert.match(archived, /同源存档画面字幕.*href="\/media\/archive".*韭黄/);
+  assert.match(archived, /同源存档画面观察.*锅里已有韭黄/);
+  assert.doesNotMatch(archived, /生抽|炒至金黄/);
   const withText = renderToStaticMarkup(React.createElement(EvidencePanel, { data: { ...data,
     transcript: [{ text: '独立原始字幕' }] }, quotes: [{ text: '用于判定' }] }));
   assert.match(withText, /分类引文/);

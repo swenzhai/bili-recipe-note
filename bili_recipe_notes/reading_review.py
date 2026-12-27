@@ -54,7 +54,7 @@ def _identity(folder: Path) -> tuple[str, str]:
     return meta['recipe_id'], meta['source_identity']
 
 
-def _inputs(folder: Path, sibling: str = '') -> dict:
+def _inputs(folder: Path, sibling: str = '', *, bound_reading: dict | None = None) -> dict:
     inputs = read_review_inputs(folder)
     if not sibling:
         return inputs
@@ -64,14 +64,24 @@ def _inputs(folder: Path, sibling: str = '') -> dict:
     alternate = read_review_inputs(other)
     if alternate['recipe'] != inputs['recipe'] or not alternate['transcript']:
         raise ValueError('存档内容不一致或缺少字幕')
+    if bound_reading is not None and (bound_reading.get('sibling') != sibling
+                                      or bound_reading.get('source_fingerprint') != fingerprint_review_inputs(alternate)):
+        raise ValueError('同源存档字幕或来源已改变，请重新核对整理稿')
     return alternate
 
 
-def _sibling(folder: Path, name: str) -> Path:
-    if not isinstance(name, str) or Path(name).name != name or name.startswith('.'):
+def _sibling_directory(folder: Path, name: str) -> Path:
+    if not isinstance(name, str) or not name or Path(name).name != name or name.startswith('.'):
         raise ValueError('同源存档目录无效')
     other = folder.parent / name
-    if other.is_symlink() or any(path.is_symlink() for path in reading_files(other)):
+    if other == folder or other.is_symlink():
+        raise ValueError('同源存档目录无效')
+    return other
+
+
+def _sibling(folder: Path, name: str) -> Path:
+    other = _sibling_directory(folder, name)
+    if any(path.is_symlink() for path in reading_files(other)):
         raise ValueError('不能引用符号链接存档')
     return other
 
@@ -88,12 +98,22 @@ def reading_dependencies(folder: Path, state: dict) -> list[Path]:
         return []
     paths = []
     if reading.get('sibling'):
+        # Also notice recovery from a rejected link without following it.
+        paths.append(folder.parent)
         with suppress(ValueError, OSError):
+            paths.append(_sibling_directory(folder, reading['sibling']))
             paths.extend(reading_files(_sibling(folder, reading['sibling'])))
     frames = reading.get('source_captions')
     for frame in frames if isinstance(frames, list) else ():
         if isinstance(frame, dict) and 'original_step' in frame:
             # The index already tracks every screenshot on the original recipe.
+            continue
+        if isinstance(frame, dict) and 'archive_step' in frame:
+            with suppress(ValueError, OSError, KeyError, TypeError, IndexError):
+                other = _sibling(folder, reading['sibling'])
+                if not (other / 'images').is_symlink():
+                    paths.append(other / 'images')
+                paths.append(archive_image_path(folder, reading['sibling'], frame['archive_step']))
             continue
         with suppress(ValueError, OSError, KeyError, TypeError):
             paths.append(image_path(folder, frame['sha256']))
@@ -219,12 +239,51 @@ def original_observation(folder: Path, index: int, *, sha256: str, text: str) ->
     return {**_original_frame(folder, index, sha256), 'text': _text(text, 250), 'observation': True}
 
 
+def archive_image_path(folder: Path, sibling: str, index: int) -> Path:
+    """Locate a screenshot in the reading's archive, never an arbitrary media path."""
+    other = _sibling(folder, sibling)
+    steps = read_json_cached(other / 'recipe.json')['steps']
+    if type(index) is not int or not 0 <= index < len(steps) or not isinstance(steps[index], dict):
+        raise ValueError('同源存档步骤不存在')
+    name = steps[index].get('screenshot_path')
+    if not isinstance(name, str) or not re.fullmatch(r'images/[^/\\]+\.(?:jpe?g|png|webp)', name, re.I):
+        raise ValueError('同源存档截图路径无效')
+    path = other / name
+    if path.parent.is_symlink() or path.is_symlink():
+        raise ValueError('同源存档截图不能是符号链接')
+    return path
+
+
+def _archive_frame(folder, sibling, index, sha256, text, observation):
+    archive_image_path(folder, sibling, index)
+    other = folder.parent / sibling
+    frame = _original_frame(other, index, sha256)
+    source = other / 'source.json'
+    duration = read_json_cached(source).get('duration') if source.is_file() else None
+    if frame['time'] is None or (type(duration) in (int, float) and math.isfinite(duration)
+                                 and duration > 0 and frame['time'] >= duration):
+        raise ValueError('同源存档截图缺少有效的原片时间')
+    return {'archive_step': index, 'sha256': sha256, 'time': frame['time'], 'text': _text(text, 250),
+            **({'observation': True} if observation else {})}
+
+
+def archive_caption(folder: Path, index: int, *, sha256: str, text: str, observation: bool = False) -> dict:
+    """Use only the same verified archive that already supplies the reading's transcript."""
+    review = get_review_state(folder)['ai_review'] or {}
+    reading = review.get('reading_suggestion') or {}
+    sibling = reading.get('sibling')
+    if not sibling or type(observation) is not bool:
+        raise ValueError('缺少有效的同源存档或观察标记')
+    _inputs(folder, sibling, bound_reading=reading)
+    return _archive_frame(folder, sibling, index, sha256, text, observation)
+
+
 def _with_captions(folder: Path, lines: list[dict], captions: list[dict]) -> list[dict]:
     corrected = set()
     for caption in captions:
         row = caption['line']
         if (type(row) is not int or not 0 <= row < len(lines)
-                or row in corrected or 'image' in lines[row] or 'original_step' in lines[row]
+                or row in corrected or 'image' in lines[row] or 'original_step' in lines[row] or 'archive_step' in lines[row]
                 or caption['sha256'] != _frame_digest(folder, caption['step'])):
             raise ValueError('画面证据已失效')
         lines[row] = {**lines[row], 'text': _text(caption['text'], 120), 'frame': caption['step']}
@@ -232,7 +291,7 @@ def _with_captions(folder: Path, lines: list[dict], captions: list[dict]) -> lis
     return lines
 
 
-def _source_lines(folder, inputs, frames):
+def _source_lines(folder, inputs, frames, *, sibling=''):
     from .frame_selection_service import _in_ranges, _recipe_time_ranges
     from .step_media import _manifest, image_path
 
@@ -264,15 +323,19 @@ def _source_lines(folder, inputs, frames):
     originals = set()
     for frame in frames:
         marker = {'observation': True} if frame.get('observation') else {}
-        if 'original_step' in frame:
-            index = frame['original_step']
-            verify = original_observation if marker else original_caption
-            checked = verify(folder, index, sha256=frame.get('sha256'), text=frame.get('text'))
-            key = index, bool(marker)
+        if 'original_step' in frame or 'archive_step' in frame:
+            field = 'archive_step' if 'archive_step' in frame else 'original_step'
+            index = frame[field]
+            if field == 'archive_step':
+                checked = _archive_frame(folder, sibling, index, frame.get('sha256'), frame.get('text'), bool(marker))
+            else:
+                verify = original_observation if marker else original_caption
+                checked = verify(folder, index, sha256=frame.get('sha256'), text=frame.get('text'))
+            key = field, index, bool(marker)
             if frame != checked or isinstance(frame.get('time'), bool) or key in originals:
                 raise ValueError('原步骤截图的时间、内容或编号无效')
             originals.add(key)
-            lines.append({'original_step': index, 'sha256': checked['sha256'], 'text': checked['text'],
+            lines.append({field: index, 'sha256': checked['sha256'], 'text': checked['text'],
                           'start': checked['time'], 'end': checked['time'], **marker})
             continue
         when = frame['time']
@@ -300,8 +363,8 @@ def load_reading(folder: Path, state: dict | None = None) -> dict | None:
         inputs = _inputs(folder, reading['sibling'])
         if fingerprint_review_inputs(inputs) != reading['source_fingerprint']:
             return None
-        lines = _with_captions(folder, _source_lines(folder, inputs, reading.get('source_captions', [])),
-                               reading.get('captions', []))
+        lines = _source_lines(folder, inputs, reading.get('source_captions', []), sibling=reading['sibling'])
+        lines = _with_captions(folder, lines, reading.get('captions', []))
         return {**_validate(reading['content'], lines), 'lines': lines}
     except (OSError, ValueError, TypeError, KeyError, IndexError):
         return None
@@ -331,6 +394,8 @@ def _reading_document(recipe, reading, tags):
     def excerpt(line):
         if 'page' in line:
             return f"PDF 第 {line['page']} 页：{line['text']}"
+        if 'archive_step' in line:
+            return ('同源存档画面观察：' if line.get('observation') else '同源存档画面字幕：') + line['text']
         if line.get('observation'):
             return '画面观察：' + line['text']
         return ('画面字幕：' if 'frame' in line or 'image' in line or 'original_step' in line else '') + line['text']
@@ -348,9 +413,10 @@ def _reading_document(recipe, reading, tags):
     for title, action, refs in reading['steps']:
         refs = sorted(refs, key=lambda index: _time(lines[index], 'start') or 0)
         # Additional evidence should not shift existing step times or change their illustrations.
-        timed = [index for index in refs if 'original_step' not in lines[index] and not lines[index].get('observation')]
+        local = [index for index in refs if 'archive_step' not in lines[index]] or refs
+        timed = [index for index in local if 'original_step' not in lines[index] and not lines[index].get('observation')]
         if not timed:
-            timed = [index for index in refs if _time(lines[index], 'start') is not None] or refs
+            timed = [index for index in local if _time(lines[index], 'start') is not None] or local
         start = _time(lines[timed[0]], 'start')
         end = _time(lines[timed[-1]], 'end')
         step = {'title': title, 'action': action, 'start_time': start, 'end_time': end, 'evidence': evidence(refs)}
@@ -438,9 +504,10 @@ def prepare_revision(folder: Path, content: dict, *, review_sha256: str, evidenc
     if evidence is not None and state['content_fingerprint'] != evidence['fingerprint']:
         raise ValueError('画面与本菜谱来源不一致')
     frames = evidence['frames'] if evidence is not None else []
-    sibling = (review.get('reading_suggestion') or {}).get('sibling', '')
-    inputs = _inputs(folder, sibling)
-    lines = _source_lines(folder, inputs, frames)
+    reading = review.get('reading_suggestion') or {}
+    sibling = reading.get('sibling', '')
+    inputs = _inputs(folder, sibling, bound_reading=reading)
+    lines = _source_lines(folder, inputs, frames, sibling=sibling)
     checked = _validate(content, lines)
     revision = {'review_sha256': review_sha256, 'version': VERSION, 'sibling': sibling,
                 'input_fingerprint': review['input_fingerprint'], 'source_fingerprint': fingerprint_review_inputs(inputs),
@@ -521,12 +588,14 @@ def save_revision(folder: Path, revision: dict, *, provider: str) -> dict:
             if load_dish_info(folder):
                 return current
             raise ValueError('已核对的菜品介绍发生变化或已失效')
-        inputs = _inputs(folder, revision['sibling'])
+        if revision['sibling'] != reading.get('sibling', ''):
+            raise ValueError('整理期间同源存档已改变')
+        inputs = _inputs(folder, revision['sibling'], bound_reading=reading)
         if (revision['version'] != VERSION or revision['input_fingerprint'] != current['input_fingerprint']
                 or revision['source_fingerprint'] != fingerprint_review_inputs(inputs)
                 or revision['classification'] != state['classification']):
             raise ValueError('整理期间来源或分类已改变')
-        lines = _source_lines(folder, inputs, revision['source_captions'])
+        lines = _source_lines(folder, inputs, revision['source_captions'], sibling=revision['sibling'])
         content = _validate(revision['content'], lines)
         if 'checked_info_sha256' in revision:
             from .dish_info import checked_info_digest
@@ -552,7 +621,8 @@ def revise_reading(folder: Path, content: dict, *, generated_at: str, captions: 
             raise ValueError('整理建议已更新')
         inputs = _inputs(folder, reading['sibling'])
         frames = [{**caption, 'sha256': _frame_digest(folder, caption['step'])} for caption in captions]
-        lines = _with_captions(folder, _source_lines(folder, inputs, reading.get('source_captions', [])), frames)
+        lines = _source_lines(folder, inputs, reading.get('source_captions', []), sibling=reading['sibling'])
+        lines = _with_captions(folder, lines, frames)
         suggestion = {**reading, 'content': _validate(content, lines), 'captions': frames, 'generated_at': _now()}
         payload = {**current, 'reading_suggestion': suggestion}
         archive_review(folder, current, event='reading_revision')

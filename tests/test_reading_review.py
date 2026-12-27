@@ -118,6 +118,107 @@ def test_reading_requires_matching_archive_and_current_transcript(monkeypatch, t
     assert load_ai_review(folder)['classification'] == 'uncertain'
 
 
+def test_archive_frame_requires_the_bound_archive_and_matching_timed_image(tmp_path, monkeypatch, launch_without_worker):
+    from bili_recipe_notes.file_cache import file_sha256
+
+    folder = write_recipe(tmp_path)
+    other = write_recipe(tmp_path, 'archive')
+    (folder / 'transcript.json').unlink()
+    (other / 'images').mkdir()
+    (other / 'source.json').write_text('{"duration":30}')
+    image = other / 'images/step_01.jpg'
+    image.write_bytes(b'archive')
+    for path in (folder, other):
+        (path / 'sync-meta.json').write_text(json.dumps({'recipe_id': 'same', 'source_identity': 'same-source'}))
+    recipe = json.loads((other / 'recipe.json').read_text())
+    step = recipe['steps'][0]
+    step.update(screenshot_path='images/step_01.jpg', screenshot_time=2)
+    (other / 'recipe.json').write_text(json.dumps(recipe))
+    mock_answer(monkeypatch, answer('uncertain'))
+    ai_review.review_recipe(folder)
+    set_ai_review_visibility(folder, 'visible')
+    digest = file_sha256(image)
+
+    def caption(index=0):
+        return reading_review.archive_caption(folder, index, sha256=digest, text='加盐3克')
+
+    with pytest.raises(ValueError, match='同源'):
+        caption()
+    monkeypatch.setattr(reading_review, 'complete_markdown_prompt', lambda *args, **kw: json.dumps(suggestion()))
+    first = reading_review.suggest_reading(folder, provider='local')
+    for index in (False, -1, 1):
+        with pytest.raises(ValueError):
+            caption(index)
+    for fields in ({'screenshot_time': None}, {'screenshot_time': -1}, {'screenshot_time': 31},
+                   {'screenshot_time': float('inf')}, {'screenshot_path': '../other.jpg'},
+                   {'screenshot_path': 'images/../step.jpg'}, {'screenshot_path': 'note.md'}):
+        (other / 'recipe.json').write_text(json.dumps({**recipe, 'steps': [{**step, **fields}]}))
+        with pytest.raises(ValueError):
+            caption()
+    (other / 'recipe.json').write_text(json.dumps(recipe))
+    frame = caption()
+    assert frame == {'archive_step': 0, 'time': 2, 'sha256': digest, 'text': '加盐3克'}
+    visual = reading_review.archive_caption(folder, 0, sha256=digest, text='锅中有鸡蛋', observation=True)
+    path = folder / 'recipe.ai-review.json'
+    previous = path.read_bytes()
+    content = {**suggestion(), 'seasonings': [['盐', '3克', [3]]], 'steps': [['加盐', '加盐3克。', [0, 3, 4]]]}
+
+    def prepare(*frames):
+        evidence = {'fingerprint': get_review_state(folder)['content_fingerprint'], 'frames': list(frames)}
+        return reading_review.prepare_revision(folder, content, review_sha256=file_sha256(path), evidence=evidence)
+
+    for bad in (frame, {**visual, 'time': 4}, {**visual, 'archive_step': False}, {**visual, 'other': 'archive'}):
+        with pytest.raises(ValueError):
+            prepare(frame, bad)
+    with pytest.raises(ValueError, match='画面观察'):
+        prepare(visual, frame)
+    revision = prepare(frame, visual)
+    archive_transcript = other / 'transcript.json'
+    original_transcript = archive_transcript.read_bytes()
+    archive_transcript.write_text('[{"start":0,"text":"换了字幕"}]')
+    for operation in (caption, lambda: prepare(frame, visual),
+                      lambda: reading_review.save_revision(folder, revision, provider='codex')):
+        with pytest.raises(ValueError, match='同源存档字幕'):
+            operation()
+    archive_transcript.write_bytes(original_transcript)
+    with pytest.raises(ValueError, match='同源'):
+        reading_review.save_revision(folder, {**revision, 'sibling': ''}, provider='codex')
+    image.write_bytes(b'changed')
+    with pytest.raises(ValueError, match='失效'):
+        reading_review.save_revision(folder, revision, provider='codex')
+    image.unlink()
+    image.symlink_to(folder / 'note.md')
+    with pytest.raises(ValueError, match='符号链接'):
+        caption()
+    image.unlink()
+    image.write_bytes(b'archive')
+    assert path.read_bytes() == previous
+    batch = ai_review_runner.start_ai_review_batch(tmp_path, only_pending=False, reading=True,
+                                                   reading_revisions={folder: revision})
+    done = ai_review_runner.run_ai_review_batch(tmp_path, batch['batch_id'], batch['run_token'])
+    assert done['completed'] == 1 and done['status'] == 'completed'
+    assert list_review_history(folder)[0]['review'] == first
+    assert load_ai_review(folder)['visibility_override'] == 'visible'
+    assert reading_review.load_reading(folder)['lines'][-1]['observation']
+    assert get_review_state(folder)['needs_confirmation'] and not (folder / 'transcript.json').exists()
+    for field, bad in [('screenshot_time', 3), ('action', '另一个做法')]:
+        (other / 'recipe.json').write_text(json.dumps({**recipe, 'steps': [{**step, field: bad}]}))
+        assert reading_review.load_reading(folder) is None
+    (other / 'recipe.json').write_text(json.dumps(recipe))
+    (other / 'sync-meta.json').write_text(json.dumps({'recipe_id': 'same', 'source_identity': 'different'}))
+    assert reading_review.load_reading(folder) is None
+
+
+def test_archive_frame_never_moves_illustration_on_a_step_without_asr():
+    images = [{'screenshot_time': time, 'screenshot_path': f'{time}.jpg'} for time in (2, 8)]
+    reading = {**suggestion(), 'ingredients': [], 'seasonings': [], 'steps': [['下锅', '加盐', [0, 1]]],
+               'lines': [{'text': '加盐', 'start': 8, 'end': 8, 'original_step': 1},
+                         {'text': '准备好盐', 'start': 2, 'end': 2, 'archive_step': 0}]}
+    step = reading_review._reading_document({'steps': images}, reading, [])['steps'][0]
+    assert step['start_time'] == step['end_time'] == 8
+    assert step['original_step_index'] == 1 and '同源存档画面字幕' in step['evidence']
+
+
 def test_reject_unsupported_parameters_and_bad_source_rows():
     data = suggestion()
     data['steps'][0][1] = '大火炒10分钟'

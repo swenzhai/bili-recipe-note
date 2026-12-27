@@ -30,7 +30,7 @@ from .pipeline import (capture_recipe_cover_candidate, mark_recipe_cover_unavail
                        save_recipe_cover_content, suggest_recipe_cover_screenshots)
 from .recipe_extractor import Recipe
 from .quality import browsing_quality
-from .reading_review import load_reading, reading_document
+from .reading_review import archive_image_path, load_reading, reading_document
 from . import step_media
 from .review_policy import get_review_state, pending_item_ids, review_content_fingerprint
 from .ai_cover_review import load_cover_review
@@ -93,6 +93,9 @@ def _reading_sources(folder: Path, recipe: dict, state: dict, recipe_id: str):
         digest = line.get('image') or frames.get(index)
         if 'image' in line:
             path = step_media.image_path(folder, digest)
+        elif 'archive_step' in line:
+            digest = line['sha256']
+            path = archive_image_path(folder, saved['sibling'], line['archive_step'])
         elif 'original_step' in line:
             digest = line['sha256']
             path = _image_path(folder, recipe['steps'][line['original_step']].get('screenshot_path'))
@@ -105,6 +108,7 @@ def _reading_sources(folder: Path, recipe: dict, state: dict, recipe_id: str):
             kind = 'observation'
         yield {
             'kind': kind, 'text': line['text'], 'used_by': references.get(index, []),
+            **({'archived': True} if 'archive_step' in line else {}),
             'start': line.get('start', line.get('start_time')), 'page': line.get('page'),
             'url': media_url(recipe_id, f'evidence-{digest}') if path else None,
         }, digest, path

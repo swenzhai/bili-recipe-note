@@ -99,6 +99,7 @@ export type RecipeDetail = {
   frame_notes?: FrameNote[];
   reading_sources?: {
     kind: 'frame' | 'observation' | 'page' | 'archive';
+    archived?: boolean;
     text: string;
     used_by: string[];
     start?: number | null;

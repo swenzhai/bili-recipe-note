@@ -14,7 +14,7 @@ from .file_cache import file_fingerprint, fingerprint_is_stable
 from .output_layout import DISH_PLAN_FILE_NAME, iter_output_folders
 
 # Bump when deriving a different payload or changing which inputs must be watched.
-FORMAT_VERSION = 7
+FORMAT_VERSION = 8
 
 
 def day(now: datetime):
