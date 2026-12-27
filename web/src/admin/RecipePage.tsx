@@ -45,7 +45,9 @@ export function RecipeContents({ recipe, info: introduction, images = [], multip
 }) {
   const info = Boolean(recipe.reading_suggestion) === Boolean(introduction?.based_on_reading || introduction?.checked_for_reading) ? introduction : null;
   if (recipe.reading_suggestion && !recipe.steps?.length) return <section className="adm-panel">
-    <h2>视频内容待核对</h2><p>字幕不足以整理出完整做法，已保留原稿供对照。</p>
+    {recipe.source_url?.startsWith("pdf:")
+      ? <><h2>书页内容待核对</h2><p>现有书页不足以整理出完整做法，已保留原稿供对照。</p></>
+      : <><h2>视频内容待核对</h2><p>字幕不足以整理出完整做法，已保留原稿供对照。</p></>}
     {recipe.uncertain_points?.map((point, index) => <p key={index}>{point}</p>)}
   </section>;
   const description = info?.summary || (recipe.ingredients?.length ? `主要用料：${recipe.ingredients.map(item => displayIngredient(item).name).join("、")}。` : "暂未补充介绍，可以先查看下方用料与做法。");

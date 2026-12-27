@@ -373,6 +373,28 @@ test('review topics apply only to content and retain the original item IDs and m
   assert.deepEqual(items.filter(i => i.issue).map(i => i.id), ['ingredients:1', 'steps:0']);
 });
 
+test('book notes link only the verified excerpt of the right page and step', () => {
+  const recipe = { title: '面包', source_url: 'pdf://book#page=11' };
+  const frameNotes = [{ text: '见用量表。', items: ['ingredients:0'],
+    frames: [{ step: 1, page: 12, sha256: 'current', caption: '面粉100g' }] }];
+  const match = { index: 1, page: 12, sha256: 'current', url: '/book' };
+  const data = { recipe, frame_notes: frameNotes, step_images: [{ index: 1, url: '/video' }],
+    supplemental_images: [{ ...match, index: 0, url: '/step' }, { ...match, page: 11, url: '/page' },
+      { ...match, sha256: 'old', url: '/old' }, match] };
+  const render = search => renderToStaticMarkup(React.createElement(ReadingSources, { data, search }));
+  assert.match(render('12'), /PDF 第 12 页 · 原稿第 2 步 · 面粉100g/);
+  assert.match(render('面粉'), /href="\/book"/);
+  assert.doesNotMatch(render('11'), /面粉/);
+  data.supplemental_images.pop();
+  assert.doesNotMatch(render(''), /<img|href=|原片/);
+  const scaled = renderToStaticMarkup(React.createElement(RecipeContents, { recipe, frameNotes, multiplier: 2 }));
+  assert.match(scaled, /原书份量/);
+  assert.doesNotMatch(scaled, /原片/);
+  const gap = renderToStaticMarkup(React.createElement(RecipeContents, { recipe: { ...recipe, reading_suggestion: true } }));
+  assert.match(gap, /书页内容待核对/);
+  assert.doesNotMatch(gap, /视频|字幕/);
+});
+
 test('read-only evidence separates transcript, book pages, verified frames and matching archives', () => {
   const data = { recipe: { source_url: 'https://example.com/video?p=1&t=200#play' },
     reading_recipe: { title: '面包' }, reading_sources: [

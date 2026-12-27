@@ -7,18 +7,26 @@ export function readingAmount(amount: string): string {
   return match ? `约${match[1]}` : amount;
 }
 
+export function noteReference(note: FrameNote) {
+  const pages = [...new Set(note.frames.map(frame => frame.page).filter(page => page != null))];
+  return pages.length ? `PDF 第 ${pages.join("、")} 页` : `第 ${note.frames.map(f => f.step + 1).join("、")} 步截图`;
+}
+
 export function FrameNotes({ notes, className, scaled = false }: {
   notes?: FrameNote[]; className: string; scaled?: boolean;
 }) {
   if (!notes?.length) return null;
-  return <section className={className} aria-label="步骤截图核对提示">
-    <h2>对照原片</h2>
-    <small>AI 根据步骤截图整理，原稿保留。{scaled && "这里的用量仍为原片份量。"}</small>
+  const book = notes[0].frames[0]?.page != null;
+  return <section className={className} aria-label={book ? "书页核对提示" : "步骤截图核对提示"}>
+    <h2>{book ? "对照原书" : "对照原片"}</h2>
+    <small>AI 根据{book ? "原书摘图" : "步骤截图"}整理，原稿保留。{scaled && (book ? "这里的用量仍为原书份量。" : "这里的用量仍为原片份量。")}</small>
     <ul>{notes.map((note, index) => <li key={index}>
       <p>{note.text}</p>
       <details>
-        <summary>查看第 {note.frames.map(frame => frame.step + 1).join("、")} 步截图文字</summary>
-        {note.frames.map((frame, pos) => <p key={pos}>第 {frame.step + 1} 步 · {frame.caption}</p>)}
+        <summary>查看{noteReference(note)}{book ? "摘录" : "文字"}</summary>
+        {note.frames.map((frame, pos) => <p key={pos}>
+          {frame.page != null && `PDF 第 ${frame.page} 页 · `}第 {frame.step + 1} 步 · {frame.caption}
+        </p>)}
       </details>
     </li>)}</ul>
   </section>;
@@ -56,7 +64,7 @@ export function RecipeContent({ recipe, renderImage }: { recipe: Recipe; renderI
   if (recipe.reading_suggestion && !recipe.steps?.length && !names.length && !recipe.seasonings?.length) {
     return <>
       <section className="dishTips">
-        <h2>视频内容待核对</h2>
+        <h2>{recipe.source_url?.startsWith("pdf:") ? "书页内容待核对" : "视频内容待核对"}</h2>
         <p>AI 整理建议 · 暂无完整做法</p>
         {recipe.uncertain_points?.map((point, index) => <p key={index}>{point}</p>)}
       </section>

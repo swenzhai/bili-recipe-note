@@ -75,16 +75,19 @@ export function ReadingSources({ data, search = '' }: { data: RecipeDetail; sear
   const rows = (data.reading_sources || []).filter(row =>
     [row.text, ...row.used_by, row.page != null ? String(row.page) : ''].some(value => value.includes(search)));
   const notes = (data.frame_notes || []).filter(note =>
-    [note.text, ...note.frames.map(frame => frame.caption)].some(value => value.includes(search)));
+    [note.text, ...note.frames.flatMap(frame => [frame.caption, String(frame.page ?? '')])].some(value => value.includes(search)));
   return <>
     {notes.map((note, i) => <div key={`frame-${i}`} className="adm-transcript-line">
-      <strong>对照原片</strong><p>{note.text}</p>
+      <strong>{note.frames[0]?.page != null ? '对照原书' : '对照原片'}</strong><p>{note.text}</p>
       {note.frames.map((frame, pos) => {
-        const image = data.step_images?.find(item => item.index === frame.step);
+        const image = frame.page != null
+          ? data.supplemental_images?.find(item => item.index === frame.step && item.page === frame.page
+            && frame.sha256 && item.sha256 === frame.sha256)
+          : data.step_images?.find(item => item.index === frame.step);
         return <div key={pos}>
-          <small>原稿第 {frame.step + 1} 步 · {frame.caption}</small>
+          <small>{frame.page != null && `PDF 第 ${frame.page} 页 · `}原稿第 {frame.step + 1} 步 · {frame.caption}</small>
           {image && <a href={image.url} target="_blank" rel="noreferrer" aria-label="放大查看原始依据">
-            <img className="adm-source-image" src={image.url} alt={`第 ${frame.step + 1} 步原片截图`} loading="lazy"/>
+            <img className="adm-source-image" src={image.url} alt={frame.page != null ? `第 ${frame.page} 页书页摘图` : `第 ${frame.step + 1} 步原片截图`} loading="lazy"/>
           </a>}
         </div>;
       })}

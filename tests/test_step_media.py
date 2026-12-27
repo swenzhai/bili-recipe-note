@@ -1,4 +1,5 @@
 from copy import deepcopy
+from datetime import datetime
 from pathlib import Path
 
 import av
@@ -11,9 +12,10 @@ from bili_recipe_notes import dish_info, reading_review, step_media
 from bili_recipe_notes.admin_common import AdminContext
 from bili_recipe_notes.cover_policy import automatic_cover
 from bili_recipe_notes.file_cache import file_sha256
+from bili_recipe_notes.frame_notes import book_caption, display_frame_notes
 from bili_recipe_notes.mobile_api import create_app
 from bili_recipe_notes.mobile_sync import MobileSyncStore
-from bili_recipe_notes.review_policy import list_review_history, load_ai_review, set_ai_review_visibility
+from bili_recipe_notes.review_policy import get_review_state, list_review_history, load_ai_review, set_ai_review_visibility
 from bili_recipe_notes.storage import atomic_write_json, read_json
 from test_ai_review import answer, mock_answer
 from test_ai_review_runner import launch_without_worker
@@ -355,7 +357,8 @@ def test_step_start_allows_one_float_rounding_unit_only():
             step_media._check_step(document, 0, {**frame, 'time': when})
 
 
-def test_book_excerpts_support_reading_only_and_expire_with_scope_or_image(tmp_path, monkeypatch, launch_without_worker):
+@pytest.fixture
+def book_source(tmp_path, monkeypatch):
     data = tmp_path / 'data'
     monkeypatch.setenv('BILI_RECIPE_DATA_DIR', str(data))
     ctx = AdminContext(MobileSyncStore(tmp_path), None)
@@ -366,6 +369,75 @@ def test_book_excerpts_support_reading_only_and_expire_with_scope_or_image(tmp_p
     source = {'title': '面包', 'source_url': f'pdf://{book}#page=1', 'pdf_pages': {'start': 1, 'end': 1},
               'steps': [{'title': '烘焙', 'action': '烘烤。'}], 'ingredients': [{'name': '面粉'}]}
     atomic_write_json(folder / 'recipe.json', source)
+    return ctx, folder, source
+
+
+def test_book_notes_bind_existing_crops_without_approving_items(book_source, launch_without_worker):
+    ctx, folder, source = book_source
+    decision = answer()
+    decision.update(status='needs_review', evidence=[])
+    del decision['item_checks'][1]
+    for check in decision['item_checks']:
+        check.update(verdict='needs_review', reason='无同目录字幕，需核对原书')
+    ai_review.review_recipe(folder, prepared=ai_review.prepare_review(folder, decision))
+    set_ai_review_visibility(folder, 'visible')
+    prior = load_ai_review(folder)
+    assert ctx.store.index_recipes()['indexed'] == 1
+    identity = ctx.store.list_recipes()[0]['id']
+    operation = stage_frames(ctx, [identity], interval=1)['id']
+    crop = [0, 0.2, 0.9, 0.6]
+    saved = step_media.publish_steps(ctx, operation, identity, {0: 0}, crops={0: crop})[0]
+    step_media.discard_candidates(ctx, operation, identity)
+    manifest = folder / '.step-media/steps.json'
+    image = step_media.image_path(folder, saved['sha256'])
+    originals = {p: p.read_bytes() for p in (folder / 'recipe.json', manifest, image)}
+    caption = book_caption(folder, 0, sha256=saved['sha256'], text='烘烤至金黄色')
+    note = {'items': ['steps:0'], 'text': '原书以颜色判断。', 'frames': [caption]}
+    for invalid in (dict(page=True), dict(page=2), dict(book_step=False), dict(sha256='0' * 64),
+                    dict(crop=[False, *crop[1:]]), dict(crop=[0, 0, 1, 1]), dict(page_sha256='1' * 64)):
+        with pytest.raises(ValueError, match='书页'):
+            ai_review.prepare_review(folder, decision, frame_notes=[dict(note, frames=[dict(caption, **invalid)])])
+    prepared = ai_review.prepare_review(folder, decision, frame_notes=[note])
+    image.write_bytes(b'bad')
+    with pytest.raises(ValueError, match='书页'):
+        ai_review.review_recipe(folder, prepared=prepared, only_pending=False)
+    assert load_ai_review(folder) == prior
+    image.write_bytes(originals[image])
+    batch = ai_review_runner.start_ai_review_batch(ctx.root, only_pending=False, prepared_reviews={folder: prepared})
+    assert ai_review_runner.run_ai_review_batch(ctx.root, batch['batch_id'], batch['run_token'])['completed'] == 1
+    state = get_review_state(folder)
+    review = state['ai_review']
+    assert state['needs_confirmation'] and not state['manual_completed'] and review['visibility_override'] == 'visible'
+    assert review['item_checks'] == decision['item_checks'] and not review['evidence']
+    assert list_review_history(folder)[0]['review'] == prior
+    assert not (folder / 'transcript.json').exists()
+    assert all(p.read_bytes() == original for p, original in originals.items())
+    public = [dict(note, frames=[{'step': 0, 'page': 1, 'sha256': saved['sha256'], 'caption': caption['text']}])]
+    now = datetime.now().astimezone()
+
+    def shown():
+        assert not ctx.store.scheduled_index(now)['errors']
+        menu = ctx.store.recipe_details([identity])[0]
+        assert menu.get('frame_notes', []) == display_frame_notes(folder, get_review_state(folder))
+        return menu.get('frame_notes', [])
+
+    assert shown() == public
+    image.write_bytes(b'bad')
+    assert not shown()
+    image.write_bytes(originals[image])
+    assert shown() == public
+    changed = read_json(manifest)
+    changed['images'][0]['crop'] = [0.1, 0.2, 0.9, 0.6]
+    atomic_write_json(manifest, changed)
+    assert not shown()
+    manifest.write_bytes(originals[manifest])
+    assert shown() == public
+    atomic_write_json(folder / 'recipe.json', dict(source, pdf_pages={'start': 1, 'end': 2}))
+    assert not shown()
+
+
+def test_book_excerpts_support_reading_only_and_expire_with_scope_or_image(book_source, monkeypatch, launch_without_worker):
+    ctx, folder, source = book_source
     mock_answer(monkeypatch, answer('uncertain'))
     ai_review.review_recipe(folder)
     set_ai_review_visibility(folder, 'visible')

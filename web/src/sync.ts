@@ -3,7 +3,7 @@
 export type FrameNote = {
   text: string;
   items: string[];
-  frames: { step: number; caption: string }[];
+  frames: { step: number; caption: string; page?: number; sha256?: string }[];
 };
 
 export type Recipe = {

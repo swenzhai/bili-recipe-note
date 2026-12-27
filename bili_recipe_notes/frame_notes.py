@@ -1,8 +1,33 @@
-"""Short, independently verified screenshot notes for a recipe's original text."""
+"""Independent notes on a recipe's original screenshots and saved book excerpts."""
 
+import re
 from pathlib import Path
 
+from .file_cache import read_json_cached
 from .reading_review import original_caption
+from .review_policy import fingerprint_review_content, read_review_inputs
+
+
+def _valid_crop(crop) -> bool:
+    return (isinstance(crop, list) and len(crop) == 4 and all(type(n) in (int, float) for n in crop)
+            and 0 <= crop[0] < crop[2] <= 1 and 0 <= crop[1] < crop[3] <= 1)
+
+
+def book_caption(folder: Path, index: int, *, sha256: str, text: str) -> dict:
+    """Bind a checked PDF caption to the original step, its page and its existing crop."""
+    from .step_media import verified_images
+
+    recipe = read_json_cached(folder / "recipe.json")
+    if (type(index) is not int or not str(recipe.get("source_url", "")).startswith("pdf:")
+            or not isinstance(text, str) or not 0 < len(text.strip()) <= 250):
+        raise ValueError("书页摘图或文字无效")
+    fingerprint = fingerprint_review_content(read_review_inputs(folder))
+    frame = verified_images(folder, recipe, fingerprint).get(index)
+    if (not frame or frame["sha256"] != sha256 or not _valid_crop(frame.get("crop"))
+            or not re.fullmatch(r"[a-f0-9]{64}", str(frame.get("page_sha256", "")))):
+        raise ValueError("原稿书页摘图已失效")
+    return {"book_step": index, "page": frame["page"], "page_sha256": frame["page_sha256"],
+            "sha256": sha256, "crop": list(frame["crop"]), "text": text.strip()}
 
 
 def _check_note(folder: Path, note: dict, ids: set[str]) -> None:
@@ -17,6 +42,12 @@ def _check_note(folder: Path, note: dict, ids: set[str]) -> None:
     if not isinstance(frames, list) or not 1 <= len(frames) <= 6:
         raise ValueError("每条提示须提供一至六张已核对的原图")
     for frame in frames:
+        if isinstance(frame, dict) and "book_step" in frame:
+            if (type(frame.get("page")) is not int or not _valid_crop(frame.get("crop"))
+                    or frame != book_caption(folder, frame["book_step"], sha256=frame.get("sha256"),
+                                             text=frame.get("text"))):
+                raise ValueError("原稿书页或摘图已变化")
+            continue
         if (not isinstance(frame, dict) or set(frame) != {"original_step", "time", "sha256", "text"}
                 or type(frame["time"]) is bool
                 or frame != original_caption(folder, frame["original_step"], sha256=frame["sha256"], text=frame["text"])):
@@ -52,7 +83,10 @@ def display_frame_notes(folder: Path, state: dict) -> list[dict]:
             _check_note(folder, note, ids)
         except (KeyError, TypeError, ValueError, OSError, OverflowError):
             continue
-        result.append({"text": note["text"], "items": note["items"], "frames": [
-            {"step": frame["original_step"], "caption": frame["text"]} for frame in note["frames"]
-        ]})
+        frames = [
+            {"step": frame["book_step"], "page": frame["page"], "sha256": frame["sha256"], "caption": frame["text"]}
+            if "book_step" in frame else {"step": frame["original_step"], "caption": frame["text"]}
+            for frame in note["frames"]
+        ]
+        result.append({"text": note["text"], "items": note["items"], "frames": frames})
     return result

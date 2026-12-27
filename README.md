@@ -477,13 +477,15 @@ python -m bili_recipe_notes --export-curation-review --out data/recipes
 
 补图与来源复核使用后台服务的 Python 接口。通过 `step_media.start_step_media_batch` 采样，逐张核对后用 `publish_steps` 发布每道最多四张补图，保留原有步骤图。视频记录真实时间和 PTS，PDF 摘图记录原书页码及裁剪范围。`retain_captions` 可保留逐帧核对过的画面字幕证据，`reading_review.prepare_revision` 生成绑定当前审核版本的修订，交给 `start_ai_review_batch(reading=True, only_pending=False, reading_revisions=...)` 写入。菜品介绍也可用 `prepare_dish_info` 核对后交给 `start_dish_info_batch(prepared=...)`。来源变化时应重新核对。
 
-有本地 PDF 来源时，逐页核对后用 `step_media.retain_page_excerpts` 保存必要的原书局部摘图和文字。证据中保留 PDF 页码范围、页图摘要、裁剪坐标和摘图摘要，随同一整理修订队列提交。书页依据只用于整理建议，不写成视频字幕，也不能替代原有的分类、隐藏与人工核对。页码范围变化或摘图失效后，建议自动失效。
+有本地 PDF 来源时，逐页核对后用 `step_media.retain_page_excerpts` 保存必要的原书局部摘图和文字。证据中保留 PDF 页码范围、页图摘要、裁剪坐标和摘图摘要，随同一整理修订队列提交。书页依据只用于整理建议或核对提示，不写成视频字幕，也不能替代原有的分类、隐藏与人工核对。页码范围变化或摘图失效后，建议自动失效。
 
 修订整理稿时，若已逐条核对现有菜品介绍对新稿仍然适用，可将 `dish_info.load_dish_info` 返回的完整介绍作为 `checked_info` 传给 `reading_review.prepare_revision`。需要采用原稿介绍时，使用 `load_dish_info(folder, original=True)` 单独核实原稿版本。队列保存前再次校验选定的介绍、新稿、来源和引用。审核记录只保存关联摘要，原介绍文件和生成时间不变。任一内容改变后该关联失效，新生成的有效介绍优先。未显式核对的旧介绍仍按原规则失效。
 
 核实原稿步骤图中的文字后，可调用 `reading_review.original_caption(folder, index, sha256=已核实的图片摘要, text=画面文字)`，将返回的记录追加到整理修订的 `evidence['frames']`，按追加后的行号引用。它保留原字幕和已有配图，只有原图摘要、步骤编号和截图时间仍一致时才有效。单菜旧图缺少截图时间时显示为无时间的画面证据。分段菜谱只接受时间落在本菜范围内的截图。
 
 没有整理稿时，管理页和手机菜单会在原稿前展示“对照原片”。可在 `ai_review.prepare_review` 中传入 `frame_notes=[{"items": ["steps:0"], "text": "示范从上气后计时。", "frames": [caption]}]`，其中 `caption` 来自上面的 `original_caption`。通过 `start_ai_review_batch` 的 `prepared_reviews` 提交，复核既有审核时显式指定 `only_pending=False`。截图提示单独保存在审核记录里，不改变逐项结论或原稿。仅在截图、时间和审核仍有效时展示，已有人工意见的条目优先保留人工决定。提示里的用量始终对应原片份量。
+
+已有原书摘图的 PDF 原稿也可使用上述队列。核对书页后，用 `frame_notes.book_caption(folder, index, sha256=已核实的摘图摘要, text=摘图文字)` 生成提示依据。`index` 是配图对应的原稿步骤下标，从 0 开始。管理页和手机菜单会显示“对照原书”及 PDF 页码。仅当原稿、页码范围、页图摘要、裁剪位置和摘图仍匹配时才显示提示，不生成新配图，也不据此将待核对项标为已通过。
 
 步骤文字变动后，原补图默认失效。若已查看每张补图，确认仍对应新稿的同一步骤，可在上述修订中传入 `checked_images={步骤下标: 图片SHA256}`，下标从 0 开始，必须覆盖整份补图清单。系统核验清单来自相同来源的原稿、当前整理稿或审核历史中的有效版本，重新检查时间、页码、图片内容与步骤对应关系。关联摘要只写入独立审核记录，无需改动配图清单和图片。
 

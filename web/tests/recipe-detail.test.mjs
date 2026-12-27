@@ -37,6 +37,21 @@ test("frame notes cite the original step without mixing with the reading or rend
   assert.doesNotMatch(render({ ...recipe, reading_suggestion: true }), /出锅前再淋油/);
 });
 
+test("saved book excerpts identify the PDF page for each original step", () => {
+  const recipe = { title: "面包", source_url: "pdf://book#page=3", steps: [{}, {}, {}],
+    frame_notes: [{ text: "按原书核对面粉。", items: ["ingredients:0"], frames: [
+      { step: 0, caption: "<i>面粉</i>", page: 3 }, { step: 1, caption: "筛粉", page: 3 },
+      { step: 2, caption: "混匀", page: 4 }
+    ] }] };
+  const html = render(recipe);
+  assert.match(html, /对照原书/);
+  assert.match(html, /查看PDF 第 3、4 页摘录/);
+  assert.match(html, /PDF 第 3 页 · 第 1 步 · &lt;i&gt;面粉/);
+  assert.match(html, /PDF 第 4 页 · 第 3 步 · 混匀/);
+  assert.doesNotMatch(html, /原片|<i>/);
+  assert.match(render({ ...recipe, reading_suggestion: true, steps: [] }), /书页内容待核对/);
+});
+
 test('shared images stay available without displaying duplicate photos in the step list', () => {
   const html = render({ title: '炖汤', steps: [
     { title: '备料', image_sha256: 'shared' }, { title: '加水', image_sha256: 'water' },
