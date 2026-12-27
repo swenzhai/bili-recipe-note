@@ -219,6 +219,21 @@ def test_archive_frame_never_moves_illustration_on_a_step_without_asr():
     assert step['original_step_index'] == 1 and '同源存档画面字幕' in step['evidence']
 
 
+def test_retained_timing_does_not_move_another_steps_original_caption():
+    reading = {**suggestion(), 'ingredients': [], 'seasonings': [],
+               'steps': [['下锅', '加盐', [0, 1]], ['翻炒', '翻炒', [1, 2]]],
+               'lines': [{'text': '加盐', 'start': 1, 'end': 1.5},
+                         {'text': '搅动', 'start': 2, 'end': 2, 'image': 'a' * 64,
+                          'observation': True, 'timing_step': 0},
+                         {'text': '翻炒', 'start': 8, 'end': 8, 'original_step': 0}]}
+    recipe = {'steps': [{'screenshot_time': 8, 'screenshot_path': 'photo.jpg'}]}
+    first, second = reading_review._reading_document(recipe, reading, [])['steps']
+    assert (first['start_time'], first['end_time']) == (1, 2)
+    assert (second['start_time'], second['end_time']) == (8, 8)
+    assert second['original_step_index'] == 0 and 'caption_frames' not in second
+    assert '画面观察：搅动' in second['evidence']
+
+
 def test_reject_unsupported_parameters_and_bad_source_rows():
     data = suggestion()
     data['steps'][0][1] = '大火炒10分钟'

@@ -693,6 +693,83 @@ def test_retained_caption_can_be_corrected_to_observation_without_replacing_imag
     assert ctx.store.recipe_details([identity])[0]['title'] == '炒鸡蛋'
 
 
+@pytest.mark.parametrize('cue,photo', [(0, 1), (3, 2)])
+def test_retained_observation_keeps_only_its_previously_cited_step_time(
+        kitchen, monkeypatch, launch_without_worker, cue, photo):
+    ctx, folder, identity = kitchen
+    atomic_write_json(folder / 'transcript.json', [{'text': '把鸡蛋下锅炒', 'start': 1.6, 'end': 1.9}])
+    mock_answer(monkeypatch, answer('uncertain'))
+    ai_review.review_recipe(folder)
+    set_ai_review_visibility(folder, 'visible')
+    review = folder / 'recipe.ai-review.json'
+    operation = stage_frames(ctx, [identity], interval=0.5)
+    evidence = step_media.retain_captions(ctx, operation['id'], identity, [(cue, '翻动鸡蛋')])
+    source, = evidence['frames']
+    content = {'title': '炒蛋', 'ingredients': [['鸡蛋', '', [0]]], 'seasonings': [], 'questions': [],
+               'steps': [['下锅', '把鸡蛋下锅炒。', [0, 1]], ['提示', '鸡蛋要炒。', [0]]]}
+    initial = reading_review.prepare_revision(folder, content, review_sha256=file_sha256(review), evidence=evidence)
+    previous = reading_review.save_revision(folder, initial, provider='codex')
+    frame, = step_media.publish_steps(ctx, operation['id'], identity, {0: photo})
+    document, fingerprint = step_media._document(ctx, folder)
+    assert not 1.6 <= frame['time'] < 1.9
+    unchanged = {path: path.read_bytes() for path in [
+        folder / 'recipe.json', folder / 'transcript.json', folder / '.step-media/steps.json',
+        step_media.image_path(folder, frame['sha256']), step_media.image_path(folder, source['sha256'])]}
+
+    def observe(step):
+        return reading_review.retained_observation(folder, 0, sha256=source['sha256'],
+                                                   text='锅铲翻动鸡蛋', timing_step=step)
+
+    def prepare(item, dish=content, checked=True):
+        return reading_review.prepare_revision(
+            folder, dish, review_sha256=file_sha256(review), evidence={**evidence, 'frames': [item]},
+            checked_images={0: frame['sha256']} if checked else None)
+
+    with pytest.raises(ValueError, match='时间范围'):
+        prepare(observe(None))
+    for step in (-1, False, 1, 2):
+        with pytest.raises(ValueError, match='步骤'):
+            observe(step)
+    marked = observe(0)
+    with pytest.raises(ValueError, match='步骤'):
+        prepare(dict(source, timing_step=0))
+    with pytest.raises(ValueError, match='观察'):
+        prepare(dict(marked, timing_step=1))
+    with pytest.raises(ValueError, match='直接引用'):
+        prepare(marked, {**content, 'steps': [['下锅', '炒鸡蛋', [0]], ['出锅', '翻动鸡蛋', [0, 1]]]})
+    with pytest.raises(ValueError, match='参数'):
+        prepare(dict(marked, text='炒10秒'), {**content, 'steps': [['下锅', '炒10秒', [0, 1]]]})
+    forged = dict(marked, timing_step=1)
+    forged['retained_fingerprint'] = reading_review._retained_fingerprint(
+        forged, previous['reading_suggestion']['source_fingerprint'])
+    with pytest.raises(ValueError, match='未绑定'):
+        prepare(forged, checked=False)
+    with pytest.raises(ValueError, match='未绑定'):
+        reading_review.save_revision(folder, {**prepare(marked, checked=False), 'source_captions': [forged]},
+                                     provider='codex')
+    assert load_ai_review(folder) == previous
+    # Citing the same observation on a second step does not change that step's times.
+    revised = deepcopy(content)
+    revised['steps'][1][2].append(1)
+    revision = prepare(marked, revised)
+    task = ai_review_runner.start_ai_review_batch(ctx.root, reading=True, reading_revisions={folder: revision},
+                                                 only_pending=False)
+    result = ai_review_runner.run_ai_review_batch(ctx.root, task['batch_id'], task['run_token'])
+    assert result['completed'] == 1
+    assert list_review_history(folder)[0]['review'] == previous
+    assert observe(None) == marked
+    updated, _ = step_media._document(ctx, folder)
+    assert [(step['start_time'], step['end_time']) for step in updated['steps']] == [
+        (step['start_time'], step['end_time']) for step in document['steps']]
+    assert step_media.verified_images(folder, updated, fingerprint) == {0: frame}
+    assert all(path.read_bytes() == data for path, data in unchanged.items())
+    ctx.store.index_recipes(pending_only=True)
+    first, second = ctx.store.recipe_details([identity])[0]['steps']
+    assert first['image_sha256'] == frame['sha256'] and not second.get('image_sha256')
+    assert '画面观察：锅铲翻动鸡蛋' in first['evidence']
+    assert (second['start_time'], second['end_time']) == (1.6, 1.9)
+
+
 def test_sidecar_guards_missing_out_of_range_untrusted_and_changed_images(kitchen, tmp_path):
     ctx, folder, identity = kitchen
     operation = stage_frames(ctx, [identity], interval=0.5)

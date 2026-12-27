@@ -199,6 +199,11 @@ def _validate(data: dict, lines: list[dict]) -> dict:
             result[section].append([name, value or '', refs])
     if not result['steps'] and not result['questions']:
         raise ValueError('缺少操作或证据不足的说明')
+    for index, line in enumerate(lines):
+        if line.get('observation') and 'timing_step' in line:
+            step = line['timing_step']
+            if not 0 <= step < len(result['steps']) or index not in result['steps'][step][2]:
+                raise ValueError('保留时间的步骤仍需直接引用该画面')
     return result
 
 
@@ -293,13 +298,35 @@ def _with_captions(folder: Path, lines: list[dict], captions: list[dict]) -> lis
 
 def _retained_fingerprint(frame, source):
     binding = [source, frame['sha256'], frame['time'], frame['pts']]
+    if 'timing_step' in frame:
+        binding.append(frame['timing_step'])
     return hashlib.sha256(json.dumps(binding, allow_nan=False).encode()).hexdigest()
 
 
-def retained_observation(folder: Path, index: int, *, sha256: str, text: str) -> dict:
+def _retained_keys(reading, active):
+    """Only a step already citing the caption can keep its position on the video timeline."""
+    frames = reading.get('source_captions', [])
+    offset = len(active['lines']) - len(frames)
+    source = reading['source_fingerprint']
+    for index, frame in enumerate(frames):
+        if 'pts' not in frame:
+            continue
+        if frame.get('observation'):
+            if 'retained_fingerprint' in frame:
+                yield frame['retained_fingerprint']
+            continue
+        yield _retained_fingerprint(frame, source)
+        for step, (_, _, refs) in enumerate(active['steps']):
+            if offset + index in refs:
+                yield _retained_fingerprint({**frame, 'timing_step': step}, source)
+
+
+def retained_observation(folder: Path, index: int, *, sha256: str, text: str,
+                         timing_step: int | None = None) -> dict:
     """Reclassify a previously retained video frame without publishing a new step image."""
     state = get_review_state(folder)
-    if not load_reading(folder, state):
+    active = load_reading(folder, state)
+    if not active:
         raise ValueError('需要有效的整理稿')
     reading = state['ai_review']['reading_suggestion']
     frames = reading.get('source_captions', [])
@@ -309,28 +336,38 @@ def retained_observation(folder: Path, index: int, *, sha256: str, text: str) ->
     if (frame.get('sha256') != sha256 or 'pts' not in frame
             or (frame.get('observation') and 'retained_fingerprint' not in frame)):
         raise ValueError('留存画面与原证据不符')
-    return {key: frame[key] for key in ('sha256', 'time', 'pts')} | {
-        'text': _text(text, 250), 'observation': True,
-        'retained_fingerprint': _retained_fingerprint(frame, reading['source_fingerprint'])}
+    result = {key: frame[key] for key in ('sha256', 'time', 'pts')}
+    if timing_step is None:
+        timing_step = frame.get('timing_step')
+    if timing_step is not None:
+        if type(timing_step) is not int or not 0 <= timing_step < len(active['steps']):
+            raise ValueError('留存画面的步骤编号无效')
+        result['timing_step'] = timing_step
+    digest = _retained_fingerprint(result, reading['source_fingerprint'])
+    if digest not in _retained_keys(reading, active):
+        raise ValueError('留存画面未绑定该步骤')
+    return {**result, 'text': _text(text, 250), 'observation': True, 'retained_fingerprint': digest}
 
 
 def _check_retained(folder, inputs, frames, previous):
+    if any('timing_step' in row and ('retained_fingerprint' not in row or type(row['timing_step']) is not int
+                                    or row['timing_step'] < 0) for row in frames):
+        raise ValueError('留存画面的步骤编号无效')
     retained = [frame for frame in frames if 'retained_fingerprint' in frame]
     if not retained:
         return
     source = fingerprint_review_inputs(inputs)
     for frame in retained:
-        if (set(frame) != {'sha256', 'time', 'pts', 'text', 'observation', 'retained_fingerprint'}
+        if (set(frame) - {'timing_step'} != {'sha256', 'time', 'pts', 'text', 'observation', 'retained_fingerprint'}
                 or frame['observation'] is not True or frame['retained_fingerprint'] != _retained_fingerprint(frame, source)):
             raise ValueError('留存画面观察与原证据不符')
     # Reads are self-contained. Both preparation and the locked save must also
     # match an actual retained frame in the current, still valid suggestion.
     if previous is not None:
-        if not load_reading(folder, previous):
+        active = load_reading(folder, previous)
+        if not active:
             raise ValueError('留存画面的整理稿已失效')
-        old = previous['ai_review']['reading_suggestion'].get('source_captions', [])
-        keys = {_retained_fingerprint(row, source) for row in old if 'pts' in row
-                and (not row.get('observation') or 'retained_fingerprint' in row)}
+        keys = set(_retained_keys(previous['ai_review']['reading_suggestion'], active))
         if any(frame['retained_fingerprint'] not in keys for frame in retained):
             raise ValueError('画面观察未绑定原有留存证据')
 
@@ -392,6 +429,8 @@ def _source_lines(folder, inputs, frames, *, sibling='', previous=None):
                 or type(frame['pts']) is not int or not _in_ranges(when, ranges)
                 or file_sha256(image_path(folder, frame['sha256'])) != frame['sha256']):
             raise ValueError('补充画面字幕已失效')
+        if 'timing_step' in frame:
+            marker['timing_step'] = frame['timing_step']
         lines.append({'start': when, 'end': when, 'text': _text(frame['text'], 250), 'image': frame['sha256'], **marker})
     return lines
 
@@ -456,11 +495,13 @@ def _reading_document(recipe, reading, tags):
         result[section] = [{'name': name, 'amount': amount or None, 'source_time': _time(lines[refs[0]], 'start'),
                             'evidence': evidence(refs)} for name, amount, refs in reading[section]]
     used = set()
-    for title, action, refs in reading['steps']:
+    for step_index, (title, action, refs) in enumerate(reading['steps']):
         refs = sorted(refs, key=lambda index: _time(lines[index], 'start') or 0)
         # Additional evidence should not shift existing step times or change their illustrations.
-        local = [index for index in refs if 'archive_step' not in lines[index]] or refs
-        timed = [index for index in local if 'original_step' not in lines[index] and not lines[index].get('observation')]
+        eligible = [index for index in refs if lines[index].get('timing_step', step_index) == step_index]
+        local = [index for index in eligible if 'archive_step' not in lines[index]] or eligible
+        timed = [index for index in local if 'original_step' not in lines[index] and (
+            not lines[index].get('observation') or lines[index].get('timing_step') == step_index)]
         if not timed:
             timed = [index for index in local if _time(lines[index], 'start') is not None] or local
         start = _time(lines[timed[0]], 'start')
@@ -469,11 +510,11 @@ def _reading_document(recipe, reading, tags):
         if any('page' in lines[index] for index in refs):
             result['steps'].append(step)
             continue
-        if any('image' in lines[index] for index in refs):
-            step['caption_frames'] = [lines[index]['image'] for index in refs if 'image' in lines[index]]
+        if any('image' in lines[index] for index in eligible):
+            step['caption_frames'] = [lines[index]['image'] for index in eligible if 'image' in lines[index]]
             result['steps'].append(step)
             continue
-        images = [lines[index]['frame'] for index in refs if 'frame' in lines[index]]
+        images = [lines[index]['frame'] for index in eligible if 'frame' in lines[index]]
         for index, original in enumerate(recipe['steps']):
             when = _time(original, 'screenshot_time')
             if when is not None and start is not None and end is not None and start <= when <= end:

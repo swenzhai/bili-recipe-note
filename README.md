@@ -485,6 +485,8 @@ python -m bili_recipe_notes --export-curation-review --out data/recipes
 
 若旧整理稿将无字幕画面的动作误记为字幕，逐帧核实后可用 `reading_review.retained_observation(folder, index, sha256=原图摘要, text=观察到的动作)` 替换 `evidence['frames']` 中对应记录。`index` 是当前整理稿 `source_captions` 的下标，从 0 开始。保存前会再次核对原有证据图、所属来源、时间和 PTS，无需换图。画面观察只能补充已有文字依据的步骤，不能充当用料、用量、火候或时长的依据。
 
+若该画面原本决定了步骤的起止位置，纠正后仍要保留原配图的时间范围，可传入 `timing_step=步骤下标`（从 0 开始）。只有原先引用这帧且修订后仍引用它的步骤可以保留该时间点。其他步骤引用它时只显示观察文字。需要沿用已有补图时，仍要用 `checked_images` 核对原图。画面本身不能证明操作持续了多久。
+
 本目录没有字幕、整理稿已绑定同源存档字幕时，可以用 `reading_review.archive_caption(folder, index, sha256=已核实的图片摘要, text=画面文字)` 引用该存档中带时间的原步骤截图。这里只接受菜谱标识、来源标识和核心内容一致的既有存档，`index` 是存档里的步骤下标。加 `observation=True` 可记录画面动作，只用于补充已有文字依据的步骤。管理页将存档截图和本菜原图分开标明。此引用不替代原稿逐项核对所需的同目录字幕，也不改变配图和人工决定。图片、时间或来源失效后，对应整理稿失效，手机菜单在索引更新后按已有副本和展示规则处理。
 
 没有整理稿时，管理页和手机菜单会在原稿前展示“对照原片”。可在 `ai_review.prepare_review` 中传入 `frame_notes=[{"items": ["steps:0"], "text": "示范从上气后计时。", "frames": [caption]}]`，其中 `caption` 来自上面的 `original_caption`。通过 `start_ai_review_batch` 的 `prepared_reviews` 提交，复核既有审核时显式指定 `only_pending=False`。截图提示单独保存在审核记录里，不改变逐项结论或原稿。仅在截图、时间和审核仍有效时展示，已有人工意见的条目优先保留人工决定。提示里的用量始终对应原片份量。
