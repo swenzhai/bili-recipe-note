@@ -38,6 +38,29 @@ def test_mixed_measure_preserves_every_spoken_digit_and_the_unit():
         verify(heard='二用三分之一杯', amount='二又三分之一杯')
 
 
+@pytest.mark.parametrize('text,name,heard,amount,quote,bad_quotes', [
+    ('小茴香7边5克', '小茴香', '7边5克', '7.5克', '放7.5的小茴香', ['7.5的盐', '7.5', '17.5克', '7.5斤']),
+    ('这里花生酱三熟', '花生酱', '三熟', '三勺', '3勺花生醬', ['3勺', '3勺麻醬', '13勺花生醬']),
+])
+def test_spoon_and_decimal_checks_require_the_original_measure_and_ingredient(text, name, heard, amount,
+                                                                             quote, bad_quotes):
+    from bili_recipe_notes.reading_units import checked_units
+
+    cues = [{'text': text, 'start': 14}]
+    source = {'bvid': 'BV13p411d7oQ', 'uploader': '示范厨房'}
+    inputs = {'recipe': {}, 'source': source, 'transcript': cues}
+    item = {'seasonings': [[name, amount, [0]]]}
+    record = {**source, 'url': 'https://www.youtube.com/watch?v=abcdefghijk', 'row': 0, 'section': 'seasonings',
+              'line': 0, 'heard': heard, 'amount': amount, 'quote': quote}
+    assert checked_units([record], inputs, item, cues, saved=False)[0]['amount'] == amount
+    for bad in bad_quotes:
+        with pytest.raises(ValueError):
+            checked_units([{**record, 'quote': bad}], inputs, item, cues, saved=False)
+    cues[0]['text'] = '其他食材' + heard.rstrip('克')
+    with pytest.raises(ValueError):
+        checked_units([record], inputs, item, cues, saved=False)
+
+
 def _uncertain_reading(monkeypatch, tmp_path):
     folder = write_recipe(tmp_path)
     mock_answer(monkeypatch, answer('uncertain'))

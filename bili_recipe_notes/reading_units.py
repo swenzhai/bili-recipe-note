@@ -10,13 +10,14 @@ from .review_policy import fingerprint_review_content
 # Only unambiguous transcription patterns reviewed in context are eligible.
 # A bare number, a different valid unit or a missing digit needs more evidence.
 _READINGS = {'色': '克', '套': '克', '小一上': '小时', '小以上': '小时',
-             '盆油': '成', '个葱': '分钟'}
+             '盆油': '成', '个葱': '分钟', '熟': '勺'}
 _SINGLE = dict(zip('一二三四五六七八九两', '1234567892'))
 _NUMERIC = r'\d一二三四五六七八九十百千万萬零半两兩点'
 _PREFIX = rf'(?<![{_NUMERIC}])(?<![{_NUMERIC}][.．/])(?<!分之)'
 _SUFFIX = r'(?![0-9]|[.．/][0-9])'
 _SOURCE = re.compile(r'https://www\.youtube\.com/watch\?v=[A-Za-z0-9_-]{11}')
 _FIELDS = {'section', 'row', 'line', 'heard', 'amount', 'bvid', 'uploader', 'quote', 'url'}
+_CHINESE = str.maketrans('時鐘兩醬薑顆', '时钟两酱姜颗')
 
 
 def _matches(number, unit, text):
@@ -24,6 +25,17 @@ def _matches(number, unit, text):
 
 
 def _quantity(heard, text, quote):
+    if not heard or heard not in text or len(_matches(heard, '', text)) != 1 or len(quote) > 60:
+        raise ValueError('校读用量需要唯一的原句和简短的同版出处')
+    # A garbled decimal separator may only be restored between existing digits.
+    # Retain the spoken unit. An unqualified decimal needs the named ingredient
+    # immediately attached to the number in the second source.
+    decimal = re.fullmatch(r'([0-9]+)边([0-9]+)(克|毫升)', heard)
+    if decimal:
+        literal = f'{decimal[1]}.{decimal[2]}'
+        if not _matches(literal, decimal[3], quote) and not _matches(literal, '的', quote):
+            raise ValueError('校读小数须有同版原值')
+        return literal, decimal[3]
     # In a mixed fraction the linking sound 又 can be transcribed as 用.
     # Require the *same* whole number, numerator, denominator and spoken unit.
     mixed = re.fullmatch(r'([一二三四五六七八九两])用([二三四五六七八九])分之([一二三四五六七八])(杯|勺)', heard)
@@ -41,9 +53,7 @@ def _quantity(heard, text, quote):
         literal = match[1]
         unit = _READINGS[match[2]]
         spellings = [literal, _SINGLE.get(literal, literal)]
-    if heard not in text or len(_matches(heard, '', text)) != 1:
-        raise ValueError('原句没有唯一可核对的单位误写')
-    if len(quote) > 60 or not any(_matches(n, unit, quote) for n in spellings):
+    if not any(_matches(n, unit, quote) for n in spellings):
         raise ValueError('同版原句不支持校读后的用量或单位')
     return literal, unit
 
@@ -65,8 +75,20 @@ def _verify_unit(record, inputs, content, lines):
     if (not isinstance(item, list) or len(item) != 3 or not isinstance(item[2], list) or index not in item[2]
             or lines[index] != cue or type(when) not in (float, int) or not math.isfinite(when) or when < 0):
         raise ValueError('校读单位须直接引用带时间的原始字幕')
-    quote = record['quote'].translate(str.maketrans('時鐘兩', '时钟两'))
+    quote = record['quote'].translate(_CHINESE)
     number, unit = _quantity(record['heard'], cue['text'], quote)
+    if record['heard'].endswith('熟'):
+        # 熟 may actually describe doneness. Require a matching named sauce in both
+        # sources and bind the spoon count to its seasoning row alone.
+        ingredient = item[0]
+        if (section != 'seasonings' or not isinstance(ingredient, str) or not ingredient.endswith('酱')
+                or len(ingredient) < 2 or ingredient + record['heard'] not in cue['text']
+                or not any(_matches(n, unit + ingredient, quote) for n in {number, _SINGLE.get(number, number)})):
+            raise ValueError('校读勺数时须有两处相符的酱料名')
+    if '边' in record['heard'] and not _matches(number, unit, quote):
+        if (section == 'steps' or not isinstance(item[0], str) or not item[0]
+                or not _matches(number, '的' + item[0], quote)):
+            raise ValueError('同版小数未指明所校读的食材')
     if (not isinstance(item[1], str) or record['amount'] != number + unit
             or (section == 'steps' and not _matches(number, unit, item[1]))
             or (section != 'steps' and item[1] != record['amount'])):
