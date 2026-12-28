@@ -1219,6 +1219,16 @@ def test_review_intro_tracks_steps_in_queue_admin_and_offline_menu(
     assert not bound['sources'] and not bound['origin']
     assert ctx.store.index_recipes(pending_only=True)['indexed'] == 1
     mobile = ctx.store.recipe_details([identity])[0]['dish_info']
+    # An older service may have drained the queue before the upgrade.
+    with monkeypatch.context() as old:
+        old.setattr(index_checkpoint, 'FORMAT_VERSION', 11)
+        old.setattr('bili_recipe_notes.mobile_sync.load_dish_info', lambda *a, **kw: None)
+        legacy = MobileSyncStore(ctx.store.project_root)
+        legacy.index_recipes()
+        assert not legacy.recipe_details([identity])[0].get('dish_info')
+    upgraded = MobileSyncStore(ctx.store.project_root)
+    assert upgraded.scheduled_index(datetime.now().astimezone())['mode'] == 'full'
+    assert upgraded.recipe_details([identity])[0]['dish_info'] == mobile
     app = create_app(ctx.store.project_root, out_dir=ctx.root, start_background_indexer=False)
     with TestClient(app) as client:
         authorize_client(client)
