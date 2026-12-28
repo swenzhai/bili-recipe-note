@@ -40,8 +40,10 @@ def _sha256_file(path: Path) -> str:
 
 def _recipe_card(recipe_id: str, payload: dict, review: dict | None) -> dict:
     from .ai_cover_review import review_for_payload
+    from .ai_cooking_review import review_for_payload as cooking_review_for_payload
 
     checked = review_for_payload((review or {}).get('ai_review'), payload)
+    cooking = cooking_review_for_payload(review, payload)
     cover = payload.get("cover_image_sha256")
     if not cover and payload.get("cover_image_status") not in {"no_suitable", "unavailable"}:
         cover = next((
@@ -57,6 +59,7 @@ def _recipe_card(recipe_id: str, payload: dict, review: dict | None) -> dict:
         "review_state": {key: review[key] for key in ("manual_completed", "needs_confirmation")} if review else None,
         **(catalog.review_attention(review, payload if payload.get('reading_suggestion') else None) if review else {}),
         **({'cover_verdict': checked['verdict']} if checked else {}),
+        **({'cooking_review': cooking} if cooking else {}),
     }
 
 

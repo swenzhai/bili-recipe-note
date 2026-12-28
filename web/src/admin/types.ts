@@ -2,7 +2,14 @@ import type { FrameNote, TranscriptNote } from "../sync";
 
 export type PageProps = { navigate: (path: string) => void };
 
+export type CookingReview = {
+  edition: "reading" | "original";
+  verdict: "ready" | "reference";
+  reason: string;
+};
+
 export type RecipeSummary = {
+  cooking_review?: CookingReview | null;
   quality_score?: number;
   id: string;
   title: string;
@@ -90,6 +97,7 @@ export type RecipeDocument = {
   [key: string]: unknown;
 };
 export type RecipeDetail = {
+  cooking_review?: CookingReview | null;
   quality?: { score: number; summary: string; issues: { message: string; suggestion: string }[] };
   sync_warning?: string | null;
   id: string;

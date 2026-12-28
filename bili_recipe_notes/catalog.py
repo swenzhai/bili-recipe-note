@@ -12,6 +12,7 @@ from .review_policy import pending_item_ids
 
 COVER_DECIDED = MANUALLY_APPROVED_COVER_STATUSES | {'no_suitable', 'unavailable'}
 REVIEW_FOCUS = {'invalid', 'classification', 'missing', 'original', 'questions', 'reading'}
+COOKING_STATUS = {'cook_ready': 'ready', 'cook_reference': 'reference'}
 ALIASES = {'西红柿': '番茄', '洋芋': '土豆', '马铃薯': '土豆', '青葱': '小葱', '芫荽': '香菜',
            '包菜': '卷心菜', '圆白菜': '卷心菜', '花椰菜': '菜花', '凤梨': '菠萝'}
 
@@ -20,7 +21,7 @@ def initialize(connection: sqlite3.Connection) -> None:
     existing = {row[1] for row in connection.execute('PRAGMA table_info(admin_recipe_cards)')}
     for name, kind in {'title': 'TEXT', 'category': 'TEXT', 'creator': 'TEXT', 'confirmed': 'INTEGER',
                        'pending': 'INTEGER', 'review_focus': 'TEXT', 'covered': 'INTEGER', 'cover_verdict': 'TEXT',
-                       'score': 'INTEGER', 'minutes': 'INTEGER',
+                       'score': 'INTEGER', 'minutes': 'INTEGER', 'cooking_verdict': 'TEXT',
                        'search_text': 'TEXT', 'updated': 'TEXT', 'published': 'INTEGER', 'source_hash': 'TEXT'}.items():
         if name not in existing:
             connection.execute(f'ALTER TABLE admin_recipe_cards ADD COLUMN {name} {kind}')
@@ -31,6 +32,7 @@ def initialize(connection: sqlite3.Connection) -> None:
         CREATE INDEX IF NOT EXISTS cards_review ON admin_recipe_cards(hidden,confirmed,title,id);
         CREATE INDEX IF NOT EXISTS cards_pending ON admin_recipe_cards(pending,title,id);
         CREATE INDEX IF NOT EXISTS cards_review_focus ON admin_recipe_cards(review_focus,title,id);
+        CREATE INDEX IF NOT EXISTS cards_cooking ON admin_recipe_cards(cooking_verdict,hidden,title,id);
         CREATE INDEX IF NOT EXISTS cards_coverage ON admin_recipe_cards(hidden,covered,published,pending);
         CREATE INDEX IF NOT EXISTS cards_quality ON admin_recipe_cards(hidden,score);
         CREATE INDEX IF NOT EXISTS cards_author ON admin_recipe_cards(creator,hidden,title,id);
@@ -137,19 +139,20 @@ def update_card(connection, identity, folder, hidden, document, payload, score, 
                                *sorted(ingredients), *steps]))
     connection.execute('''
         INSERT INTO admin_recipe_cards(id,output_folder,hidden,card_json,title,category,creator,confirmed,
-            pending,review_focus,covered,cover_verdict,score,minutes,search_text,source_hash,updated,published)
-        VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,COALESCE((SELECT updated_at FROM recipes WHERE id=?),''),
+            pending,review_focus,covered,cover_verdict,cooking_verdict,score,minutes,search_text,source_hash,updated,published)
+        VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,COALESCE((SELECT updated_at FROM recipes WHERE id=?),''),
             COALESCE((SELECT published FROM recipes WHERE id=?),1))
         ON CONFLICT(id) DO UPDATE SET output_folder=excluded.output_folder,hidden=excluded.hidden,
             card_json=excluded.card_json,title=excluded.title,category=excluded.category,creator=excluded.creator,
             confirmed=excluded.confirmed,pending=excluded.pending,review_focus=excluded.review_focus,
             covered=excluded.covered,score=excluded.score,
-            cover_verdict=excluded.cover_verdict,
+            cover_verdict=excluded.cover_verdict,cooking_verdict=excluded.cooking_verdict,
             minutes=excluded.minutes,search_text=excluded.search_text,source_hash=excluded.source_hash,
             updated=excluded.updated,published=excluded.published
     ''', (identity, folder, hidden, document, card['title'], card['category'], card['creator_name'],
           review.get('manual_completed'), review.get('needs_confirmation'), card.get('review_focus'),
-          card['payload'].get('cover_image_status') in COVER_DECIDED, card.get('cover_verdict'), score, _minutes(payload.get('total_time')),
+          card['payload'].get('cover_image_status') in COVER_DECIDED, card.get('cover_verdict'),
+          (card.get('cooking_review') or {}).get('verdict'), score, _minutes(payload.get('total_time')),
           text, content_hash, identity, identity))
     previous = {row[0] for row in connection.execute('SELECT name FROM recipe_ingredients WHERE recipe_id=?', (identity,))}
     connection.executemany('DELETE FROM recipe_ingredients WHERE recipe_id=? AND name=?',
@@ -194,6 +197,9 @@ def browse(store, query, category, visibility, published, page, page_size, revie
             return None
         clauses = ['1']
         params = []
+        if review_status in COOKING_STATUS:
+            clauses.append('card.cooking_verdict=? AND card.hidden=0')
+            params.append(COOKING_STATUS[review_status])
         if review_status in REVIEW_FOCUS:
             if connection.execute("SELECT 1 FROM admin_recipe_cards WHERE pending=1 AND review_focus IS NULL LIMIT 1").fetchone():
                 return None  # Pre-upgrade cards awaiting the first full index.

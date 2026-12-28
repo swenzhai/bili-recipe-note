@@ -18,6 +18,7 @@ from typing import Any, Callable
 
 from .ai_review import _now, review_recipe
 from .ai_cover_review import load_cover_review, save_cover_review
+from .ai_cooking_review import load_cooking_review, save_cooking_review
 from .batch_runner import _pid_is_alive, _process_start_id
 from .data_paths import DATA_DIR_ENV, data_root
 from .llm import SUPPORTED_LLM_PROVIDERS
@@ -289,6 +290,7 @@ def start_ai_review_batch(
     reading_revisions: dict[str | Path, dict] | None = None,
     prepared_reviews: dict[str | Path, dict] | None = None,
     cover_reviews: dict[str | Path, dict] | None = None,
+    cooking_reviews: dict[str | Path, dict] | None = None,
     workers: int = 1,
     max_attempts: int = 3,
     consecutive_failure_limit: int = 5,
@@ -296,6 +298,12 @@ def start_ai_review_batch(
     **llm_options: Any,
 ) -> dict:
     root = _root(out_dir)
+    if cooking_reviews is not None:
+        if (reading or folders is not None or prepared_reviews is not None or reading_revisions is not None
+                or cover_reviews is not None or retry_failed or not cooking_reviews):
+            raise ValueError('做菜判断只能使用单独提交的逐份核对意见')
+        cooking_reviews = {_folder(root, path): value for path, value in cooking_reviews.items()}
+        folders = list(cooking_reviews)
     if cover_reviews is not None:
         if (reading or folders is not None or prepared_reviews is not None or reading_revisions is not None
                 or retry_failed or not cover_reviews):
@@ -344,14 +352,15 @@ def start_ai_review_batch(
         if retry_failed:
             latest: dict[str, str] = {}
             for batch in batches:
-                if batch.get('cover_review') or batch.get('reading', False) != reading:
+                if batch.get('cover_review') or batch.get('cooking_review') or batch.get('reading', False) != reading:
                     continue
                 for item in batch["items"]:
                     latest.setdefault(item["folder"], item["status"])
             candidates = [path for path in candidates if latest.get(path.relative_to(root).as_posix()) == "failed"]
             only_pending = False
         if only_pending:
-            existing = load_cover_review if cover_reviews else load_reading if reading else load_ai_review
+            existing = (load_cooking_review if cooking_reviews else load_cover_review if cover_reviews
+                        else load_reading if reading else load_ai_review)
             candidates = [path for path in candidates if existing(path) is None]
         if limit is not None:
             candidates = candidates[:limit]
@@ -376,6 +385,10 @@ def start_ai_review_batch(
             state['cover_review'] = True
             for item, path in zip(state['items'], candidates):
                 item['cover_review'] = cover_reviews[path]
+        if cooking_reviews:
+            state['cooking_review'] = True
+            for item, path in zip(state['items'], candidates):
+                item['cooking_review'] = cooking_reviews[path]
         if not candidates:
             state["finished_at"] = _now()
             return _decorate(_write(root, state))
@@ -463,7 +476,8 @@ def run_ai_review_batch(out_dir: str | Path, batch_id: str, run_token: str) -> d
         _update(root, batch_id, begin)
 
     reading = state.get('reading', False)
-    existing = load_cover_review if state.get('cover_review') else load_reading if reading else load_ai_review
+    existing = (load_cooking_review if state.get('cooking_review') else load_cover_review if state.get('cover_review')
+                else load_reading if reading else load_ai_review)
     process = suggest_reading if reading else review_recipe
 
     def run_item(pending: int, state: dict) -> None:
@@ -486,7 +500,9 @@ def run_ai_review_batch(out_dir: str | Path, batch_id: str, run_token: str) -> d
                                          "run_token": run_token})
                     _update(root, batch_id, attempt_start)
                     try:
-                        if state.get('cover_review'):
+                        if state.get('cooking_review'):
+                            review = save_cooking_review(folder, item['cooking_review'], provider=state['provider'])
+                        elif state.get('cover_review'):
                             review = save_cover_review(folder, item['cover_review'], provider=state['provider'])
                         elif reading and 'reading_revision' in state['items'][pending]:
                             review = save_revision(folder, state['items'][pending]['reading_revision'], provider=state['provider'])
@@ -514,6 +530,8 @@ def run_ai_review_batch(out_dir: str | Path, batch_id: str, run_token: str) -> d
                                   "visibility": review["visibility"]}
                         if state.get('cover_review'):
                             result['cover_verdict'] = review['cover_review']['verdict']
+                        if state.get('cooking_review'):
+                            result['cooking_verdict'] = review['cooking_review']['verdict']
                         def attempt_done(current: dict) -> None:
                             current["items"][pending]["attempts"][-1].update(status="completed", finished_at=_now(), error=None)
                         _update(root, batch_id, attempt_done)

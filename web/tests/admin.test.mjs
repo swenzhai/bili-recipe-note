@@ -83,6 +83,7 @@ const { libraryQuery } = await import(await compiledModule("LibraryPage.tsx"));
 const { RecipeCard } = await import(await compiledModule("HomePage.tsx"));
 const { default: TasksPage, GenerationDishes, queueOptions, controlOptions, matchesTaskFilter, taskExecutionLabels } = await import(await compiledModule("TasksPage.tsx"));
 const { aiFrameCandidates, queueQuery, CoverAssessment, reviewItems } = await import(await compiledModule("ReviewPage.tsx"));
+const { CookingAssessment } = await import(await compiledModule("CookingAssessment.tsx"));
 const { ReadingSources, EvidencePanel, ReadingQuestion, questionLines } = await import(await compiledModule("ReviewEvidence.tsx"));
 
 test("question line numbers refer to original zero-based cues with separate ranges and no duplicate quotations", () => {
@@ -346,6 +347,23 @@ test("review queues keep unresolved work separate from all unconfirmed items", (
   assert.equal(queueQuery('cover', 'pending', '', 1).get('visibility'), 'visible');
   assert.equal(queueQuery('cover', 'unconfirmed', '', 1).get('visibility'), 'all');
   assert.equal(queueQuery('cover', 'hidden', '', 1).get('visibility'), 'hidden');
+});
+
+test("cooking scope selects the checked edition and cannot claim manual approval", () => {
+  for (const topic of ['cook_ready', 'cook_reference']) {
+    assert.equal(queueQuery('content', topic, '', 1).get('review_status'), topic);
+    assert.equal(queueQuery('content', topic, '', 1).get('visibility'), 'visible');
+    assert.equal(queueQuery('cover', topic, '', 1).get('cover_status'), null);
+  }
+  const render = props => renderToStaticMarkup(React.createElement(CookingAssessment, props));
+  assert.equal(render({}), '');
+  const assessment = { edition: 'reading', verdict: 'ready', reason: '仅限原书蛋清刷面法。' };
+  assert.equal(render({ assessment, reading: false }), '');
+  const html = render({ assessment, reading: true });
+  assert.match(html, /整理稿.*可按主流程做.*蛋清刷面/);
+  assert.doesNotMatch(html, /已核实|已人工确认/);
+  assert.match(render({ assessment: { ...assessment, verdict: 'reference', edition: 'original' }, compact: true }),
+    /原稿 · 仅供参考/);
 });
 
 test("AI cover assessment stays separate from photo provenance and manual approval", () => {

@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { FrameNotes, originalIssues, readingAmount, TranscriptNotes } from "../RecipeContent";
 import { api, errorMessage, safeUrl } from "./api";
+import { CookingAssessment } from "./CookingAssessment";
 import type { DishInfo, PageProps, RecipeDetail, RecipeDocument, RecipeIngredient } from "./types";
 
 export function scaledAmount(amount: string | null | undefined, multiplier: number): string {
@@ -106,6 +107,7 @@ export default function RecipePage({ navigate }: PageProps) {
     navigate(target);
   };
   return <div className="adm-page adm-recipe-detail">
+    <CookingAssessment assessment={detail.cooking_review} reading={!!reading}/>
     {detail.reading_recipe && <section className="adm-panel adm-section-head">
       <div><strong>{reading ? "AI 整理建议 · 待核对" : "原始生成稿"}</strong>
         <p className="adm-muted">{reading ? (fromBook ? "已按书页整理，用量与步骤可对照原书摘图。编辑和审核仍以原稿为准。" : "已按字幕提炼。用量与步骤请对照原视频，编辑和审核仍以原稿为准。") : "这里保留了最初生成的内容。"}</p>

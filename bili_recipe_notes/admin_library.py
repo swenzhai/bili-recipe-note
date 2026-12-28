@@ -18,6 +18,7 @@ from PIL import Image, ImageOps
 from pydantic import BaseModel, Field
 
 from .admin_common import AdminContext, inside, read_object, revision
+from .ai_cooking_review import load_cooking_review
 from . import book_evidence, catalog
 from .cover_policy import MANUALLY_APPROVED_COVER_STATUSES
 from .dish_info import load_dish_info
@@ -181,6 +182,7 @@ def _summary(row: dict, root: Path) -> dict:
     return {key: row[key] for key in ("id", "title", "category", "creator_name", "published", "recommended", "hidden", "updated_at")} | {
         "cover_status": recipe.get("cover_image_status") or "unreviewed",
         "cover_verdict": row.get('cover_verdict'),
+        "cooking_review": row.get('cooking_review') if not row['hidden'] else None,
         "cover_url": media_url(row["id"], "thumbnail", version) if version else None,
         "review_status": "confirmed" if state["manual_completed"] else "needs_review" if state["needs_confirmation"] else "reviewed",
         "review_focus": row.get("review_focus"), "review_issues": row.get("review_issues"),
@@ -240,7 +242,8 @@ def create_router(ctx: AdminContext) -> APIRouter:
                 published: Literal["all", "true", "false"] = "all", page: int = Query(1, ge=1),
                 page_size: int = Query(24, ge=1, le=100),
                 review_status: Literal['', 'pending', 'reviewed', 'confirmed', 'unconfirmed',
-                                       'invalid', 'classification', 'missing', 'original', 'questions', 'reading'] = "",
+                                       'invalid', 'classification', 'missing', 'original', 'questions', 'reading',
+                                       'cook_ready', 'cook_reference'] = "",
                 cover_status: Literal['', 'pending', 'reviewed', 'flagged', 'confirmed', 'unconfirmed'] = "",
                 quality: Literal['', 'high', 'medium', 'low'] = ''):
         if len(q) > 512 or len(q.split()) > 32:
@@ -267,7 +270,13 @@ def create_router(ctx: AdminContext) -> APIRouter:
             for row in rows:
                 if row["review_state"] is None:
                     row["review_state"] = get_review_state(inside(Path(row["output_folder"]), ctx.store.out_dir))
-            if review_status in catalog.REVIEW_FOCUS:
+            if review_status in catalog.COOKING_STATUS:
+                for row in rows:
+                    if 'cooking_review' not in row and not row['hidden']:
+                        row['cooking_review'] = load_cooking_review(inside(Path(row['output_folder']), ctx.store.out_dir))
+                rows = [row for row in rows if not row['hidden']
+                        and (row.get('cooking_review') or {}).get('verdict') == catalog.COOKING_STATUS[review_status]]
+            elif review_status in catalog.REVIEW_FOCUS:
                 for row in rows:
                     if row['review_state']['needs_confirmation'] and not row.get('review_focus'):
                         folder = inside(Path(row['output_folder']), ctx.store.out_dir)
@@ -324,6 +333,7 @@ def create_router(ctx: AdminContext) -> APIRouter:
         supplements = step_media.display_image_groups(folder, reading or recipe, state)
         result = {"id": recipe_id, "recipe": recipe, "revision": version, "review": state,
                 'reading_recipe': reading,
+                'cooking_review': None if policy.get('hidden') else load_cooking_review(folder, state),
                 'pending_item_ids': pending_item_ids(state),
                 'frame_notes': [] if reading else display_frame_notes(folder, state),
                 'transcript_notes': [] if reading else display_transcript_notes(folder, state),
