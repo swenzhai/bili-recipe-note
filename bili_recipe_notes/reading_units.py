@@ -111,7 +111,14 @@ def _verify_seasoning(record, item, cue, number, quote):
             raise ValueError('不能将计件的食材按克换算')
     if amount_first:
         names.append(amount_first[1])
-    if (any(alias + heard + '从锅边淋入' in text for alias in ('生猪酱油', '生猪酱有'))
+    if heard.endswith('颗') and re.fullmatch(
+            r'(?:还有就是这儿有|放入|加|加入|再加)?' + re.escape(heard) + r'的泡打粉[。，]?', text):
+        # Keep the unit attached to the powder, never a nearby count of eggs.
+        if not any(re.search(_PREFIX + re.escape(n) + r'克泡打粉(?:[，、。]|$)', quote)
+                   for n in {number, _SINGLE.get(number, number)}):
+            raise ValueError('同版说明未单列泡打粉克数')
+        names.append('泡打粉')
+    if (any(alias + heard + '从锅边淋入' in text for alias in ('生猪酱油', '生猪酱有', '生抽酱有'))
             and '从锅边淋入' in quote):
         names.append('生抽酱油')
     if len(names) != 1:
@@ -119,7 +126,7 @@ def _verify_seasoning(record, item, cue, number, quote):
     name = names[0]
     digits = {number, _SINGLE.get(number, number)}
     amounts = {n + '克' for n in digits}
-    reverse = amount_first and any(_matches(n, '克' + name, quote) for n in digits)
+    reverse = (amount_first or name == '泡打粉') and any(_matches(n, '克' + name, quote) for n in digits)
     if not reverse and not any(name + value in quote or name + '（' + value + '）' in quote for value in amounts):
         raise ValueError('同版说明须明确调料名和对应克数')
     if record['section'] == 'seasonings' and item[0] in (name, name + '（拌米）'):
@@ -248,7 +255,7 @@ def _verify_unit(record, inputs, content, lines):
             or lines[index] != cue or type(when) not in (float, int) or not math.isfinite(when) or when < 0):
         raise ValueError('校读单位须直接引用带时间的原始字幕')
     quote = record['quote'].translate(_CHINESE)
-    quote = re.sub(r'(?<=\d)g(?=盐|蜂蜜)', '克', quote)
+    quote = re.sub(r'(?<=\d)g(?=盐|蜂蜜|泡打粉)', '克', quote)
     if section == 'ingredients' and heard.endswith('颗'):
         number, unit = _ingredient_list(record, item, inputs['transcript'], quote)
     elif heard in ('保持中和', '转中途'):

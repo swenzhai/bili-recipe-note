@@ -115,6 +115,8 @@ def test_spoken_weights_require_adjacent_subject_and_same_digits(section, texts,
     ('加入胡椒粉兩顆拌勻', '胡椒粉', '兩顆', '两克', '胡椒粉（2克）', 'https://www.youtube.com/watch?v=abcdefghijk'),
     ('加入生猪酱有两颗从锅边淋入', '生抽酱油', '两颗', '两克', '加入生抽酱油2克从锅边淋入',
      'https://m.xiachufang.com/recipe/87654321/'),
+    ('然后再加入生抽酱有两颗从锅边淋入翻炒均匀', '生抽酱油', '两颗', '两克', '生抽酱油2克从锅边淋入',
+     'https://m.xiachufang.com/recipe/12345678/'),
     ('再加入生猪酱油3颗从锅边淋入', '生抽酱油', '3颗', '3克', '加入生抽酱油（3克）从锅边淋入',
      'https://k.sina.cn/article_1234567890_abc123.html?from=food'),
 ])
@@ -190,6 +192,31 @@ def test_contextual_readings_require_action_in_both_sources_and_the_same_food(li
     cues[0]['text'] = '烘烤时' + heard
     with pytest.raises(ValueError):
         verify()
+
+
+def test_powder_measure_keeps_the_number_bound_to_the_named_powder():
+    from bili_recipe_notes.reading_units import checked_units
+
+    cue = {'text': '还有就是这儿有两颗的泡打粉', 'start': 4.3}
+    source = {'bvid': 'BV13p411d7oQ', 'uploader': '示范厨房'}
+    data = {'recipe': {}, 'source': source, 'transcript': [cue]}
+    recipe = {'seasonings': [['泡打粉', '两克', [0]]], 'steps': [['混合', '泡打粉两克与面粉混合。', [0]]]}
+    record = {**source, 'url': 'https://www.youtube.com/watch?v=abcdefghijk', 'row': 0, 'line': 0,
+              'section': 'seasonings', 'heard': '两颗', 'amount': '两克', 'quote': '250g低筋粉，2g泡打粉'}
+
+    def verify(**change):
+        return checked_units([{**record, **change}], data, recipe, [cue], saved=False)
+
+    saved = verify()
+    assert checked_units(saved, data, recipe, [cue]) == saved
+    assert verify(section='steps', quote='2克泡打粉')
+    for quote in ('2个泡打粉', '12克泡打粉', '2克糖，3克泡打粉', '2克泡打粉混合物', '0.2g泡打粉'):
+        with pytest.raises(ValueError):
+            verify(quote=quote)
+    for text in ('鸡蛋两颗的泡打粉', '两颗的泡打粉另加了', '还有就是这儿有两颗的鸡蛋'):
+        cue['text'] = text
+        with pytest.raises(ValueError):
+            verify()
 
 
 @pytest.mark.parametrize('line,heard,amount,quote,action,wrong', [
