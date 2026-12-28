@@ -100,10 +100,12 @@ test('menu distinguishes suggestions from confirmed instructions and stale intro
   const html = render({title: '炒蛋', reading_suggestion: true, uncertain_points: ['油量待确认'],
     summary: '原稿错误', dish_info: {method: '原稿错误'}, steps: [{ title: '翻炒', action: '炒匀' }]});
   assert.match(html, /AI 整理建议/);
-  assert.match(html, /油量待确认/);
+  assert.match(html, /<details open=""><summary>备料前对照原视频.*油量待确认.*菜品简介/);
+  assert.equal(html.match(/油量待确认/g)?.length, 1);
   assert.match(html, /炒匀/);
   assert.doesNotMatch(html, /原稿错误/);
   const intro = { based_on_reading: true, summary: '来自整理稿' };
+  assert.doesNotMatch(render({ reading_suggestion: true, steps: [{ title: '炒蛋' }] }), /备料前对照/);
   assert.match(render({reading_suggestion: true, dish_info: intro, steps: [{title: '炒蛋'}]}), /来自整理稿/);
   assert.doesNotMatch(render({dish_info: intro}), /来自整理稿/);
   const checked = { summary: '已核实的原稿介绍', checked_for_reading: true };

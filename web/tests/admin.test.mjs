@@ -391,6 +391,20 @@ test('review topics apply only to content and retain the original item IDs and m
   assert.deepEqual(items.filter(i => i.issue).map(i => i.id), ['ingredients:1', 'steps:0']);
 });
 
+test('reading notes are visible before prep and stay at the original scale', () => {
+  const recipe = { title: '焗饭', uncertain_points: ['合盘后焗6分钟，炉温不详。'],
+    ingredients: [{name: '米饭', amount: '200克'}], steps: [{action: '焗饭'}] };
+  const render = (reading, multiplier) => renderToStaticMarkup(React.createElement(RecipeContents, {
+    recipe: { ...recipe, reading_suggestion: reading }, multiplier,
+  }));
+  const html = render(true, 2);
+  assert.match(html, /<details open=""[^>]*>.*备料前对照原视频.*未随份量调整.*合盘后焗6分钟.*准备好这些食材.*400克/);
+  assert.equal(html.match(/合盘后焗6分钟/g)?.length, 1);
+  assert.doesNotMatch(render(true, 1), /未随份量调整/);
+  assert.match(render(false, 1), /做之前再确认一下.*合盘后焗6分钟/);
+  assert.doesNotMatch(render(false, 1), /备料前对照/);
+});
+
 test('admin keeps unresolved original item numbers separate from the reading, even for repeated ingredients', () => {
   const recipe = { title: '面包', ingredients: [{ name: '面粉', stage: '酵头', amount: '20克' },
     { name: '面粉', stage: '主面团', amount: '100克', note: '分次' }], steps: [{ action: '拌匀' }] };

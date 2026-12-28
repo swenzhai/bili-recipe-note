@@ -83,6 +83,17 @@ export function TranscriptNotes({ notes, source, className, scaled = false, item
   </section>;
 }
 
+export function ReadingNotes({ points, book, scaled, className }: {
+  points?: string[]; book?: boolean; scaled?: boolean; className?: string;
+}) {
+  if (!points?.length) return null;
+  return <details open className={className}>
+    <summary>备料前对照{book ? "原书" : "原视频"}（{points.length}）</summary>
+    {scaled && <small>这里的用量仍按原配方列出，未随份量调整。</small>}
+    <ul>{points.map((point, index) => <li key={index}>{point}</li>)}</ul>
+  </details>;
+}
+
 export function RecipeContent({ recipe, renderImage }: { recipe: Recipe; renderImage?: (digest: string, alt: string) => ReactNode }) {
   const issues = originalIssues(recipe, recipe.pending_item_ids);
   const info = Boolean(recipe.reading_suggestion) === Boolean(recipe.dish_info?.based_on_reading || recipe.dish_info?.checked_for_reading) ? recipe.dish_info : undefined;
@@ -123,8 +134,7 @@ export function RecipeContent({ recipe, renderImage }: { recipe: Recipe; renderI
     {issues.all && <p className="dishTips">原稿的用料和步骤均待核对，请以{recipe.source_url?.startsWith("pdf:") ? "原书" : "原视频"}为准。</p>}
     {recipe.reading_suggestion && <section className="dishTips">
       <strong>AI 整理建议 · 待核对</strong>
-      {recipe.uncertain_points?.length ? <details open={!recipe.steps?.length}><summary>需对照{recipe.source_url?.startsWith("pdf:") ? "原书" : "原视频"}确认的内容（{recipe.uncertain_points.length}）</summary>
-        <ul>{recipe.uncertain_points.map((point, index) => <li key={index}>{point}</li>)}</ul></details> : null}
+      <ReadingNotes key={recipe.id} points={recipe.uncertain_points} book={recipe.source_url?.startsWith("pdf:")}/>
     </section>}
     <section className="dishIntroduction" aria-labelledby="dish-introduction-heading">
       <h2 id="dish-introduction-heading">菜品简介</h2><p>{summary}</p>
