@@ -505,6 +505,8 @@ python -m bili_recipe_notes --export-curation-review --out data/recipes
 
 若原视频自动截取的封面帧保留了关键字幕，可用 `reading_review.original_cover_caption(folder, sha256=已核实的图片摘要, text=画面文字)` 按同样方式引用。只读取原稿标为 `auto_finished_dish` 的 `images/cover.jpg`，要求有本菜范围内的原片时间。管理页可查看该帧和引用位置。换图或时间变化会使引用它的整理稿失效，恢复原图和时间后可重新生效。菜单另选封面、原稿逐项审核和人工决定相互独立。
 
+若选帧任务已保留关键原片画面，可用 `selected_evidence.selected_frame(folder, sha256=未裁剪原图摘要, text=烧录字幕)` 引用。记录画面动作时传 `observation=True`，只补充有文字依据的步骤，不能据此填写分量、时间或火力。新引用需要本菜当前有效、状态为 `ok` 的视频原帧，不接受生成图和展示裁剪。管理页的补充依据会列出原图、时间和引用位置。换封面不影响已引用的原图，原图损坏或丢失时整理稿失效。存储清理保留审核和历史快照引用的画面。
+
 若旧整理稿将无字幕画面的动作误记为字幕，逐帧核实后可用 `reading_review.retained_observation(folder, index, sha256=原图摘要, text=观察到的动作)` 替换 `evidence['frames']` 中对应记录。`index` 是当前整理稿 `source_captions` 的下标，从 0 开始。保存前会再次核对原有证据图、所属来源、时间和 PTS，无需换图。画面观察只能补充已有文字依据的步骤，不能充当用料、用量、火候或时长的依据。
 
 若该画面原本决定了步骤的起止位置，纠正后仍要保留原配图的时间范围，可传入 `timing_step=步骤下标`（从 0 开始）。只有原先引用这帧且修订后仍引用它的步骤可以保留该时间点。其他步骤引用它时只显示观察文字。需要沿用已有补图时，仍要用 `checked_images` 核对原图。画面本身不能证明操作持续了多久。

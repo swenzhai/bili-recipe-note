@@ -11,6 +11,7 @@ from pathlib import Path
 from .file_cache import file_sha256, read_json_cached
 from .llm import complete_markdown_prompt, get_last_llm_error
 from .reading_units import checked_units as validate_units
+from . import selected_evidence
 from .review_policy import (
     AI_REVIEW_FILE_NAME, _now, archive_review, fingerprint_review_content, fingerprint_review_inputs,
     get_review_state, read_review_inputs,
@@ -110,6 +111,10 @@ def reading_dependencies(folder: Path, state: dict) -> list[Path]:
         with suppress(ValueError, OSError, KeyError, TypeError):
             paths.extend(book_dependencies(read_json_cached(folder / 'recipe.json')))
     for frame in frames if isinstance(frames, list) else ():
+        if isinstance(frame, dict) and 'selected_frame' in frame:
+            with suppress(ValueError, OSError, KeyError, TypeError):
+                paths.extend(selected_evidence.dependencies(folder, frame))
+            continue
         if isinstance(frame, dict) and 'local_page' in frame and ('following' in frame or 'reference' in frame):
             # Notice removal and replacement of either the directory or the
             # document, even when a rejected link is subsequently repaired.
@@ -349,7 +354,8 @@ def _with_captions(folder: Path, lines: list[dict], captions: list[dict]) -> lis
     for caption in captions:
         row = caption['line']
         if (type(row) is not int or not 0 <= row < len(lines)
-                or row in corrected or {'image', 'original_step', 'archive_step', 'original_cover'}.intersection(lines[row])
+                or row in corrected or {'image', 'original_step', 'archive_step', 'original_cover',
+                                        'selected_frame'}.intersection(lines[row])
                 or caption['sha256'] != _frame_digest(folder, caption['step'])):
             raise ValueError('画面证据已失效')
         lines[row] = {**lines[row], 'text': _text(caption['text'], 120), 'frame': caption['step']}
@@ -450,7 +456,7 @@ def _source_lines(folder, inputs, frames, *, sibling='', previous=None):
         last_page = None
         anchors = set()
         for frame in frames:
-            if 'original_cover' in frame:
+            if 'original_cover' in frame or 'selected_frame' in frame:
                 raise ValueError('书页不能引用视频封面截图')
             if 'local_page' in frame:
                 line = checked_line(folder, frame)
@@ -483,6 +489,16 @@ def _source_lines(folder, inputs, frames, *, sibling='', previous=None):
         if 'local_page' in frame:
             raise ValueError('本地书页需对应 PDF 菜谱')
         marker = {'observation': True} if frame.get('observation') else {}
+        if 'selected_frame' in frame:
+            if sibling:
+                raise ValueError('原片选帧需要本菜同目录字幕')
+            line = selected_evidence.checked_line(folder, inputs, frame, previous)
+            key = 'selected_frame', line['sha256'], bool(marker)
+            if key in originals:
+                raise ValueError('原片选帧引用重复')
+            originals.add(key)
+            lines.append(line)
+            continue
         if 'original_cover' in frame:
             checked = original_cover_caption(folder, sha256=frame.get('sha256'), text=frame.get('text'))
             if (frame.get('original_cover') is not True or type(frame.get('time')) not in (int, float)
@@ -632,6 +648,9 @@ def _reading_document(recipe, reading, tags):
             return f"PDF 第 {line['page']} 页：{line['text']}"
         if 'archive_step' in line:
             return ('同源存档画面观察：' if line.get('observation') else '同源存档画面字幕：') + line['text']
+        if 'selected_frame' in line:
+            kind = '观察' if line.get('observation') else '字幕'
+            return f"原片选帧{kind}（{line['start']:g}秒）：{line['text']}"
         if 'original_cover' in line:
             return '原视频封面字幕：' + line['text']
         if line.get('observation'):
@@ -660,8 +679,8 @@ def _reading_document(recipe, reading, tags):
         # Additional evidence should not shift existing step times or change their illustrations.
         primary = set(step_media_refs(reading, step_index))
         eligible = [i for i in refs if i in primary and lines[i].get('timing_step', step_index) == step_index]
-        local = [index for index in eligible if 'archive_step' not in lines[index]
-                 and 'original_cover' not in lines[index]] or eligible
+        secondary = {'archive_step', 'original_cover', 'selected_frame'}
+        local = [index for index in eligible if secondary.isdisjoint(lines[index])] or eligible
         timed = [index for index in local if 'original_step' not in lines[index] and (
             not lines[index].get('observation') or lines[index].get('timing_step') == step_index)]
         if not timed:

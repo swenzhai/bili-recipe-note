@@ -19,7 +19,7 @@ from pydantic import BaseModel, Field
 
 from .admin_common import AdminContext, inside, read_object, revision
 from .ai_cooking_review import load_cooking_review
-from . import book_evidence, catalog
+from . import book_evidence, catalog, selected_evidence
 from .cover_policy import MANUALLY_APPROVED_COVER_STATUSES
 from .dish_info import load_dish_info
 from .frame_notes import display_frame_notes
@@ -106,6 +106,9 @@ def _reading_sources(folder: Path, recipe: dict, state: dict, recipe_id: str):
         elif 'original_cover' in line:
             digest = line['sha256']
             path = _image_path(folder, 'images/cover.jpg')
+        elif 'selected_frame' in line:
+            digest = line['sha256']
+            path = selected_evidence.image_path(folder, line)
         elif 'frame' in line:
             path = _image_path(folder, recipe['steps'][line['frame']].get('screenshot_path'))
         elif not saved.get('sibling') or index not in references:

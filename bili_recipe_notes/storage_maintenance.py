@@ -93,6 +93,31 @@ def _referenced_directories(referenced: set[Path], root: Path, depth: int) -> se
     return result
 
 
+def _evidence_digests(root: Path, key: str, manifest: Path) -> set[str]:
+    """Check only recipes with otherwise removable old cover versions."""
+    from .review_policy import AI_REVIEW_FILE_NAME, list_review_history
+
+    relative = read_json(manifest, expected_type=dict)['folder']
+    if (not isinstance(relative, str) or hashlib.sha256(relative.encode()).hexdigest()[:32] != key
+            or not _safe(root / relative) or not (root / relative).resolve().is_relative_to(root.resolve())):
+        raise ValueError('历史封面的菜谱目录无效')
+    folder = root / relative
+    records = [row['review'] for row in list_review_history(folder)]
+    for path in (folder / AI_REVIEW_FILE_NAME, folder / (AI_REVIEW_FILE_NAME + '.bak')):
+        if path.is_symlink():
+            raise ValueError('审核记录不能是链接')
+        if path.is_file():
+            records.append(read_json(path, expected_type=dict))
+    digests = set()
+    for record in records:
+        reading = record.get('reading_suggestion')
+        if isinstance(reading, dict):
+            for frame in reading.get('source_captions', []):
+                if isinstance(frame, dict) and 'selected_frame' in frame:
+                    digests.add(frame['sha256'])
+    return digests
+
+
 def _frame_targets(store, policy: dict, now: datetime, referenced: set[Path]):
     from .frame_selection_service import _manifest_view
 
@@ -163,13 +188,17 @@ def _frame_targets(store, policy: dict, now: datetime, referenced: set[Path]):
             try:
                 if not all(manifest.is_file() for manifest in manifests):
                     continue
-                keep = referenced
                 pictures = sorted((image for image in folder.glob('*.webp') if re.fullmatch('[a-f0-9]{64}', image.stem)),
                                   key=lambda path: path.stat().st_mtime_ns, reverse=True)
-                for image in pictures[policy['versions']:]:
-                    if image not in keep and _old_file(image, now, 1):
+                expired = [image for image in pictures[policy['versions']:]
+                           if image not in referenced and _old_file(image, now, 1)]
+                if not expired:
+                    continue
+                cited = _evidence_digests(store.out_dir, key, manifests[1])
+                for image in expired:
+                    if image.stem not in cited:
                         yield '历史封面', image
-            except (StorageError, OSError, ValueError, TypeError):
+            except (StorageError, OSError, ValueError, TypeError, KeyError):
                 continue
 
 
