@@ -61,6 +61,45 @@ def test_spoon_and_decimal_checks_require_the_original_measure_and_ingredient(te
         checked_units([record], inputs, item, cues, saved=False)
 
 
+@pytest.mark.parametrize('text,name,heard,amount,quote,url', [
+    ('加入老抽两颗转小火翻炒几下', '老抽', '两颗', '两克', '加入老抽2克转小火翻炒几下',
+     'https://m.xiachufang.com/recipe/12345678/'),
+    ('加入味精一颗', '味精', '一颗', '一克', '味精（1克）', 'https://m.xiachufang.com/recipe/87654321/'),
+    ('再加入生猪酱油3颗从锅边淋入', '生抽酱油', '3颗', '3克', '加入生抽酱油（3克）从锅边淋入',
+     'https://k.sina.cn/article_1234567890_abc123.html?from=food'),
+])
+def test_check_condiment_grams_needs_both_sources_and_the_correct_target(text, name, heard, amount, quote, url):
+    from bili_recipe_notes.reading_units import checked_units
+
+    cues = [{'text': text, 'start': 101.56}]
+    source = {'bvid': 'BV13p411d7oQ', 'uploader': '示范厨房'}
+    inputs = {'recipe': {}, 'source': source, 'transcript': cues}
+    item = {'seasonings': [[name, amount, [0]]], 'steps': [['调味', '放入' + name + amount, [0]]]}
+    record = {**source, 'url': url, 'row': 0, 'section': 'seasonings', 'line': 0, 'heard': heard,
+              'amount': amount, 'quote': quote}
+
+    def verify(**changes):
+        return checked_units([{**record, **changes}], inputs, item, cues, saved=False)
+
+    assert checked_units(verify(), inputs, item, cues)[0]['amount'] == amount
+    verify(section='steps')
+    for bad in (quote.replace(name, '白糖'), quote.replace('克', '颗'), quote.replace('克', '0克'),
+                quote.replace('克', '毫升'), amount):
+        with pytest.raises(ValueError):
+            verify(quote=bad)
+    with pytest.raises(ValueError):
+        verify(url=url + '&redirect=123')
+    item['seasonings'][0][0] = '花椒'
+    item['steps'][0][1] = '放入' + name + '，白糖' + amount
+    for section in ('steps', 'seasonings'):
+        with pytest.raises(ValueError):
+            verify(section=section)
+    cues[0]['text'] = '大蒜' + heard
+    item['seasonings'][0][0] = '大蒜'
+    with pytest.raises(ValueError):
+        verify(quote='大蒜' + amount)
+
+
 def _uncertain_reading(monkeypatch, tmp_path):
     folder = write_recipe(tmp_path)
     mock_answer(monkeypatch, answer('uncertain'))

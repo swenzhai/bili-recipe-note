@@ -9,13 +9,16 @@ from .review_policy import fingerprint_review_content
 
 # Only unambiguous transcription patterns reviewed in context are eligible.
 # A bare number, a different valid unit or a missing digit needs more evidence.
-_READINGS = {'色': '克', '套': '克', '小一上': '小时', '小以上': '小时',
+_READINGS = {'色': '克', '套': '克', '颗': '克', '小一上': '小时', '小以上': '小时',
              '盆油': '成', '个葱': '分钟', '熟': '勺'}
 _SINGLE = dict(zip('一二三四五六七八九两', '1234567892'))
 _NUMERIC = r'\d一二三四五六七八九十百千万萬零半两兩点'
 _PREFIX = rf'(?<![{_NUMERIC}])(?<![{_NUMERIC}][.．/])(?<!分之)'
 _SUFFIX = r'(?![0-9]|[.．/][0-9])'
 _SOURCE = re.compile(r'https://www\.youtube\.com/watch\?v=[A-Za-z0-9_-]{11}')
+_RECIPE_SOURCE = re.compile(
+    r'https://(?:m\.xiachufang\.com/recipe/[0-9]{8,10}/|k\.sina\.cn/article_[0-9]+_[a-z0-9]+\.html\?from=food)'
+)
 _FIELDS = {'section', 'row', 'line', 'heard', 'amount', 'bvid', 'uploader', 'quote', 'url'}
 _CHINESE = str.maketrans('時鐘兩醬薑顆', '时钟两酱姜颗')
 
@@ -58,11 +61,37 @@ def _quantity(heard, text, quote):
     return literal, unit
 
 
+def _verify_seasoning(record, item, cue, number, quote):
+    # 颗 is a real counter for garlic, peppercorns, etc. Only allow named,
+    # non-countable condiments with the amount immediately after the same name.
+    text = re.sub(r'\s+', '', cue['text'])
+    quote = re.sub(r'\s+', '', quote)
+    heard = record['heard']
+    names = [name for name in ('老抽', '生抽酱油', '味精') if name + heard in text]
+    if '生猪酱油' + heard + '从锅边淋入' in text and '从锅边淋入' in quote:
+        names.append('生抽酱油')
+    if len(names) != 1:
+        raise ValueError('原句未明确校读的调料名')
+    name = names[0]
+    digits = {number, _SINGLE.get(number, number)}
+    amounts = {n + '克' for n in digits}
+    if not any(name + value in quote or name + '（' + value + '）' in quote for value in amounts):
+        raise ValueError('同版说明须明确调料名和对应克数')
+    if record['section'] == 'seasonings' and item[0] == name:
+        return
+    if (record['section'] == 'steps' and isinstance(item[1], str)
+            and name + record['amount'] in item[1]):
+        return
+    raise ValueError('校读克数须与指定调料或步骤中的调料名相符')
+
+
 def _verify_unit(record, inputs, content, lines):
     section, row, index = record['section'], record['row'], record['line']
     source = inputs['source']
+    verified_link = _SOURCE.fullmatch(record['url']) or (
+        record['heard'].endswith('颗') and _RECIPE_SOURCE.fullmatch(record['url']))
     if (not re.fullmatch(r'BV[A-Za-z0-9]{10}', record['bvid']) or record['bvid'] != source.get('bvid')
-            or record['uploader'] != source.get('uploader') or not _SOURCE.fullmatch(record['url'])
+            or record['uploader'] != source.get('uploader') or not verified_link
             or str(inputs['recipe'].get('source_url', '')).startswith('pdf:')):
         raise ValueError('校读单位需要同一作者、视频和已核对的同版出处')
     if (section not in ('ingredients', 'seasonings', 'steps') or type(row) is not int
@@ -77,6 +106,8 @@ def _verify_unit(record, inputs, content, lines):
         raise ValueError('校读单位须直接引用带时间的原始字幕')
     quote = record['quote'].translate(_CHINESE)
     number, unit = _quantity(record['heard'], cue['text'], quote)
+    if record['heard'].endswith('颗'):
+        _verify_seasoning(record, item, cue, number, quote)
     if record['heard'].endswith('熟'):
         # 熟 may actually describe doneness. Require a matching named sauce in both
         # sources and bind the spoon count to its seasoning row alone.
