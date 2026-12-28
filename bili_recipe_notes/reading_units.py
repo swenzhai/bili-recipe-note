@@ -20,16 +20,20 @@ _RECIPE_SOURCE = re.compile(
     r'https://(?:m\.xiachufang\.com/recipe/[0-9]{8,10}/|k\.sina\.cn/article_[0-9]+_[a-z0-9]+\.html\?from=food)'
 )
 _FIELDS = {'section', 'row', 'line', 'heard', 'amount', 'bvid', 'uploader', 'quote', 'url'}
-_CHINESE = str.maketrans('時鐘兩醬薑顆', '时钟两酱姜颗')
+_CHINESE = str.maketrans('時鐘兩醬薑顆壓鍋', '时钟两酱姜颗压锅')
 
 
 def _matches(number, unit, text):
     return re.findall(_PREFIX + re.escape(number + unit) + _SUFFIX, re.sub(r'\s+', '', text))
 
 
-def _quantity(heard, text, quote):
+def _check_phrase(heard, text, quote):
     if not heard or heard not in text or len(_matches(heard, '', text)) != 1 or len(quote) > 60:
         raise ValueError('校读用量需要唯一的原句和简短的同版出处')
+
+
+def _quantity(heard, text, quote):
+    _check_phrase(heard, text, quote)
     # A garbled decimal separator may only be restored between existing digits.
     # Retain the spoken unit. An unqualified decimal needs the named ingredient
     # immediately attached to the number in the second source.
@@ -64,11 +68,12 @@ def _quantity(heard, text, quote):
 def _verify_seasoning(record, item, cue, number, quote):
     # 颗 is a real counter for garlic, peppercorns, etc. Only allow named,
     # non-countable condiments with the amount immediately after the same name.
-    text = re.sub(r'\s+', '', cue['text'])
+    text = re.sub(r'\s+', '', cue['text']).translate(_CHINESE)
     quote = re.sub(r'\s+', '', quote)
-    heard = record['heard']
-    names = [name for name in ('老抽', '生抽酱油', '味精') if name + heard in text]
-    if '生猪酱油' + heard + '从锅边淋入' in text and '从锅边淋入' in quote:
+    heard = record['heard'].translate(_CHINESE)
+    names = [name for name in ('老抽', '生抽酱油', '味精', '胡椒粉') if name + heard in text]
+    if (any(alias + heard + '从锅边淋入' in text for alias in ('生猪酱油', '生猪酱有'))
+            and '从锅边淋入' in quote):
         names.append('生抽酱油')
     if len(names) != 1:
         raise ValueError('原句未明确校读的调料名')
@@ -85,11 +90,55 @@ def _verify_seasoning(record, item, cue, number, quote):
     raise ValueError('校读克数须与指定调料或步骤中的调料名相符')
 
 
+def _context_reading(record, item, text, quote):
+    """An isolated numeral is insufficient for these errors. Match the action as well."""
+    heard = record['heard']
+    section = record['section']
+    if heard == '50成热':
+        # A stray zero in an impossible oil-heat grade. Do not change degrees,
+        # percentages, valid grades or any other number containing '50'.
+        _check_phrase(heard, text, quote)
+        match = re.search(r'(油温[升烧]至)50成热(之后将(?:处理好的)?([^，。]{2,14})下锅)', text)
+        if (match and section == 'steps' and isinstance(item[1], str)
+                and re.search('油温(?:烧至|升至)?5成热', item[1]) and match[3] in item[1]
+                and any(match[1] + grade + match[2] in quote for grade in ('5成热', '5成'))):
+            return '5', '成热'
+        raise ValueError('校读油温须核实相同的下锅动作')
+    press = re.fullmatch(r'([1-9][0-9]?)度', heard)
+    if press:
+        _check_phrase(heard, text, quote)
+        if (section == 'steps' and re.search('[高刀]压锅压了' + heard, text)
+                and '压' + press[1] + '分钟' in quote and isinstance(item[1], str)
+                and '高压锅' in item[1] and re.search('压(?:约)?' + press[1] + '分钟', item[1])):
+            return press[1], '分钟'
+        raise ValueError('压制时间须有同版的压锅动作及相同分钟数')
+    tens = re.fullmatch('时([1-9])克', heard)
+    if tens:
+        _check_phrase(heard, text, quote)
+        # 时 and 十 sound alike. Require the same pair of ingredients, the
+        # distributive 各 and the same cut on both sides, not just a similar weight.
+        digits = '1' + tens[1]
+        match = re.search('(大蒜和生姜|生姜和大蒜)各' + heard + '(切成.{1,4}备用)', text)
+        if match and match[1] + '各' + digits + '克' + match[2] in quote:
+            if section == 'ingredients' and item[0] in ('大蒜', '生姜', '生姜（炒料用）'):
+                return digits, '克'
+            if (section == 'steps' and isinstance(item[1], str)
+                    and match[1] + '各' + digits + '克' in item[1]):
+                return digits, '克'
+        raise ValueError('校读合用的姜蒜重量须核对两种食材和切法')
+    # Keep the actual characters exactly as heard in the evidence and binding.
+    if heard not in text:
+        raise ValueError('校读用量须保留原始字幕')
+    return _quantity(heard.translate(_CHINESE), text.translate(_CHINESE), quote)
+
+
 def _verify_unit(record, inputs, content, lines):
     section, row, index = record['section'], record['row'], record['line']
     source = inputs['source']
+    heard = record['heard'].translate(_CHINESE)
     verified_link = _SOURCE.fullmatch(record['url']) or (
-        record['heard'].endswith('颗') and _RECIPE_SOURCE.fullmatch(record['url']))
+        (heard.endswith('颗') or heard == '50成热' or re.fullmatch('时[1-9]克', heard))
+        and _RECIPE_SOURCE.fullmatch(record['url']))
     if (not re.fullmatch(r'BV[A-Za-z0-9]{10}', record['bvid']) or record['bvid'] != source.get('bvid')
             or record['uploader'] != source.get('uploader') or not verified_link
             or str(inputs['recipe'].get('source_url', '')).startswith('pdf:')):
@@ -105,8 +154,8 @@ def _verify_unit(record, inputs, content, lines):
             or lines[index] != cue or type(when) not in (float, int) or not math.isfinite(when) or when < 0):
         raise ValueError('校读单位须直接引用带时间的原始字幕')
     quote = record['quote'].translate(_CHINESE)
-    number, unit = _quantity(record['heard'], cue['text'], quote)
-    if record['heard'].endswith('颗'):
+    number, unit = _context_reading(record, item, cue['text'], quote)
+    if heard.endswith('颗'):
         _verify_seasoning(record, item, cue, number, quote)
     if record['heard'].endswith('熟'):
         # 熟 may actually describe doneness. Require a matching named sauce in both

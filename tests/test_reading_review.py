@@ -65,6 +65,9 @@ def test_spoon_and_decimal_checks_require_the_original_measure_and_ingredient(te
     ('加入老抽两颗转小火翻炒几下', '老抽', '两颗', '两克', '加入老抽2克转小火翻炒几下',
      'https://m.xiachufang.com/recipe/12345678/'),
     ('加入味精一颗', '味精', '一颗', '一克', '味精（1克）', 'https://m.xiachufang.com/recipe/87654321/'),
+    ('加入胡椒粉兩顆拌勻', '胡椒粉', '兩顆', '两克', '胡椒粉（2克）', 'https://www.youtube.com/watch?v=abcdefghijk'),
+    ('加入生猪酱有两颗从锅边淋入', '生抽酱油', '两颗', '两克', '加入生抽酱油2克从锅边淋入',
+     'https://m.xiachufang.com/recipe/87654321/'),
     ('再加入生猪酱油3颗从锅边淋入', '生抽酱油', '3颗', '3克', '加入生抽酱油（3克）从锅边淋入',
      'https://k.sina.cn/article_1234567890_abc123.html?from=food'),
 ])
@@ -98,6 +101,48 @@ def test_check_condiment_grams_needs_both_sources_and_the_correct_target(text, n
     item['seasonings'][0][0] = '大蒜'
     with pytest.raises(ValueError):
         verify(quote='大蒜' + amount)
+
+
+@pytest.mark.parametrize('line,heard,amount,quote,action,bad,other', [
+    ('油温烧至50成热之后将处理好的鸡肉下锅', '50成热', '5成热', '油温烧至5成热之后将处理好的鸡肉下锅',
+     '油温烧至5成热，下鸡肉。', '油温烧至5成热之后将处理好的鸭肉下锅', '油温烧至5成热，下鱼块。'),
+    ('油温升至50成热之后将青花椒和辣椒下锅', '50成热', '5成热', '油温升至5成之后将青花椒和辣椒下锅',
+     '油温升至5成热，放入青花椒和辣椒。', '油温5成热', '青花椒和辣椒下锅，煎至5成热。'),
+    ('刀压锅压了35度', '35度', '35分钟', '壓35分鐘左右', '用高压锅压约35分钟。', '蒸35分钟', '煎约35分钟。'),
+    ('准备大蒜和生姜各时5克切成小粒备用', '时5克', '15克', '大蒜和生姜各15克切成小粒备用',
+     '大蒜和生姜各15克，切小粒。', '大蒜和生姜各15克切成片备用', '大蒜和葱各15克。'),
+])
+def test_contextual_readings_require_action_in_both_sources_and_the_same_food(line, heard, amount, quote,
+                                                                             action, bad, other):
+    from bili_recipe_notes.reading_units import checked_units
+
+    source = {'bvid': 'BV13p411d7oQ', 'uploader': '示范厨房'}
+    cues = [{'text': line, 'start': 12.5}]
+    inputs = {'recipe': {}, 'source': source, 'transcript': cues}
+    record = {**source, 'url': 'https://www.youtube.com/watch?v=abcdefghijk', 'row': 0, 'section': 'steps',
+              'line': 0, 'heard': heard, 'amount': amount, 'quote': quote}
+    item = {'steps': [['示范', action, [0]]], 'ingredients': [['葱', amount, [0]]]}
+
+    def verify(**changes):
+        return checked_units([{**record, **changes}], inputs, item, cues, saved=False)
+
+    saved = verify()
+    assert checked_units(saved, inputs, item, cues) == saved
+    with pytest.raises(ValueError):
+        verify(quote=bad)
+    with pytest.raises(ValueError):
+        verify(section='ingredients')
+    if heard == '时5克':
+        for name in ('大蒜', '生姜'):
+            item['ingredients'][0][0] = name
+            verify(section='ingredients')
+    item['steps'][0][1] = other
+    with pytest.raises(ValueError):
+        verify()
+    item['steps'][0][1] = action
+    cues[0]['text'] = '烘烤时' + heard
+    with pytest.raises(ValueError):
+        verify()
 
 
 def _uncertain_reading(monkeypatch, tmp_path):
