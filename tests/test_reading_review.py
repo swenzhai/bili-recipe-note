@@ -145,6 +145,46 @@ def test_contextual_readings_require_action_in_both_sources_and_the_same_food(li
         verify()
 
 
+@pytest.mark.parametrize('line,heard,amount,quote,action,wrong', [
+    ('有六颗味精', '六颗', '六克', '加6克味精', '虾皮先拌味精六克', '大蒜六颗味精适量'),
+    ('切记必须保持中和', '保持中和', '中火', '保持中火防止炒糊', '中火干炒辣椒', '用糖中和咸味'),
+    ('黄骨鱼下锅转中途煎两分钟', '转中途', '中火', '黄骨鱼下锅转中火煎2分钟',
+     '黄骨鱼下锅，转中火煎两分钟。', '黄骨鱼下锅转中途煎三分钟'),
+])
+def test_heat_and_inverted_condiment_corrections_bind_context(line, heard, amount, quote, action, wrong):
+    from bili_recipe_notes.reading_units import checked_units
+
+    source = {'bvid': 'BV13p411d7oQ', 'uploader': '示范厨房'}
+    cues = [{'text': '干炒辣椒'}, {'text': line, 'start': 7.2}, {'text': '防止炒糊'}]
+    inputs = {'recipe': {}, 'source': source, 'transcript': cues}
+    record = {**source, 'url': 'https://www.youtube.com/watch?v=abcdefghijk', 'row': 0, 'section': 'steps',
+              'line': 1, 'heard': heard, 'amount': amount, 'quote': quote}
+    item = {'steps': [['示范', action, [0, 1, 2]]], 'seasonings': [['味精', amount, [1]]]}
+
+    def verify(**changes):
+        return checked_units([{**record, **changes}], inputs, item, cues, saved=False)
+
+    assert checked_units(verify(), inputs, item, cues)[0]['amount'] == amount
+    if heard == '六颗':
+        verify(section='seasonings')
+        with pytest.raises(ValueError):
+            verify(quote='加16克味精')
+    else:
+        with pytest.raises(ValueError):
+            verify(section='seasonings')
+    with pytest.raises(ValueError):
+        verify(quote=amount)
+    cues[1]['text'] = wrong
+    with pytest.raises(ValueError):
+        verify()
+    if heard == '保持中和':
+        cues[1]['text'] = line
+        for indexes in ([0, 1], [1, 2]):
+            item['steps'][0][2] = indexes
+            with pytest.raises(ValueError):
+                verify()
+
+
 def _uncertain_reading(monkeypatch, tmp_path):
     folder = write_recipe(tmp_path)
     mock_answer(monkeypatch, answer('uncertain'))

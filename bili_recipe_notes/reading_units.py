@@ -67,11 +67,16 @@ def _quantity(heard, text, quote):
 
 def _verify_seasoning(record, item, cue, number, quote):
     # 颗 is a real counter for garlic, peppercorns, etc. Only allow named,
-    # non-countable condiments with the amount immediately after the same name.
+    # non-countable condiments with the amount attached to the same name.
     text = re.sub(r'\s+', '', cue['text']).translate(_CHINESE)
     quote = re.sub(r'\s+', '', quote)
     heard = record['heard'].translate(_CHINESE)
     names = [name for name in ('老抽', '生抽酱油', '味精', '胡椒粉') if name + heard in text]
+    # Limit number-first speech to an isolated clause. A list such as
+    # 大蒜六颗味精适量 must not move the garlic count to the next seasoning.
+    amount_first = re.fullmatch(r'(?:有|放入|加|加入|再加)' + re.escape(heard) + '(味精|胡椒粉)[。，]?', text)
+    if amount_first:
+        names.append(amount_first[1])
     if (any(alias + heard + '从锅边淋入' in text for alias in ('生猪酱油', '生猪酱有'))
             and '从锅边淋入' in quote):
         names.append('生抽酱油')
@@ -80,7 +85,10 @@ def _verify_seasoning(record, item, cue, number, quote):
     name = names[0]
     digits = {number, _SINGLE.get(number, number)}
     amounts = {n + '克' for n in digits}
-    if not any(name + value in quote or name + '（' + value + '）' in quote for value in amounts):
+    if amount_first:
+        if not any(_matches(n, '克' + name, quote) for n in digits):
+            raise ValueError('同版说明须紧接重量写明调料名称')
+    elif not any(name + value in quote or name + '（' + value + '）' in quote for value in amounts):
         raise ValueError('同版说明须明确调料名和对应克数')
     if record['section'] == 'seasonings' and item[0] == name:
         return
@@ -88,6 +96,29 @@ def _verify_seasoning(record, item, cue, number, quote):
             and name + record['amount'] in item[1]):
         return
     raise ValueError('校读克数须与指定调料或步骤中的调料名相符')
+
+
+def _heat_reading(record, item, cues, quote):
+    """Match the warning or the timing of the same operation before restoring heat."""
+    index = record['line']
+    text = cues[index]['text']
+    heard = record['heard']
+    _check_phrase(heard, text, quote)
+    if record['section'] != 'steps' or not isinstance(item[1], str):
+        raise ValueError('火候校读仅适用于相符的操作步骤')
+    if heard == '保持中和':
+        # 中和 can actually refer to balancing flavours. Require the explicit
+        # warning in the next cited line and dry-frying in the same step.
+        if (index + 1 < len(cues) and index + 1 in item[2] and '防止炒糊' in cues[index + 1]['text']
+                and any('干炒' in cues[j]['text'] for j in item[2] if type(j) is int and 0 <= j < index)
+                and '保持中火防止炒糊' in quote and '中火干炒' in item[1]):
+            return '中', '火'
+    if heard == '转中途':
+        match = re.search(r'([\u4e00-\u9fff]{2}鱼)下锅转中途煎([一二三四五六七八九两])分钟', text)
+        if (match and match[1] + '下锅转中火煎' + _SINGLE[match[2]] + '分钟' in quote
+                and match[1] + '下锅，转中火煎' + match[2] + '分钟' in item[1]):
+            return '中', '火'
+    raise ValueError('校读火候须核对同版原句中的动作、时间或防糊提示')
 
 
 def _context_reading(record, item, text, quote):
@@ -137,7 +168,7 @@ def _verify_unit(record, inputs, content, lines):
     source = inputs['source']
     heard = record['heard'].translate(_CHINESE)
     verified_link = _SOURCE.fullmatch(record['url']) or (
-        (heard.endswith('颗') or heard == '50成热' or re.fullmatch('时[1-9]克', heard))
+        (heard.endswith('颗') or heard in ('50成热', '保持中和', '转中途') or re.fullmatch('时[1-9]克', heard))
         and _RECIPE_SOURCE.fullmatch(record['url']))
     if (not re.fullmatch(r'BV[A-Za-z0-9]{10}', record['bvid']) or record['bvid'] != source.get('bvid')
             or record['uploader'] != source.get('uploader') or not verified_link
@@ -154,7 +185,10 @@ def _verify_unit(record, inputs, content, lines):
             or lines[index] != cue or type(when) not in (float, int) or not math.isfinite(when) or when < 0):
         raise ValueError('校读单位须直接引用带时间的原始字幕')
     quote = record['quote'].translate(_CHINESE)
-    number, unit = _context_reading(record, item, cue['text'], quote)
+    if heard in ('保持中和', '转中途'):
+        number, unit = _heat_reading(record, item, inputs['transcript'], quote)
+    else:
+        number, unit = _context_reading(record, item, cue['text'], quote)
     if heard.endswith('颗'):
         _verify_seasoning(record, item, cue, number, quote)
     if record['heard'].endswith('熟'):
