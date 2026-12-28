@@ -13,6 +13,31 @@ def suggestion():
             'steps': [['炒制', '加少许盐，中火炒熟。', [0]]], 'questions': []}
 
 
+def test_mixed_measure_preserves_every_spoken_digit_and_the_unit():
+    from bili_recipe_notes.reading_units import checked_units
+
+    cues = [{'text': '面粉两用三分之一杯', 'start': 4.12}]
+    source = {'bvid': 'BV13p411d7oQ', 'uploader': '示范厨房'}
+    inputs = {'recipe': {}, 'source': source, 'transcript': cues}
+    item = {'ingredients': [['面粉', '两又三分之一杯', [0]]]}
+    record = {**source, 'url': 'https://www.youtube.com/watch?v=abcdefghijk', 'row': 0, 'section': 'ingredients',
+              'line': 0, 'heard': '两用三分之一杯', 'amount': '两又三分之一杯', 'quote': '面粉 2+1/3杯'}
+
+    def verify(**values):
+        return checked_units([{**record, **values}], inputs, item, cues, saved=False)
+
+    saved = verify()
+    assert checked_units(saved, inputs, item, cues) == saved
+    for quote in ['1/3杯', '12+1/3杯', '2+1/4杯', '2+2/3杯', '2+1/3勺', '2.33杯']:
+        with pytest.raises(ValueError):
+            verify(quote=quote)
+    with pytest.raises(ValueError):
+        verify(amount='两又三分之二杯')
+    cues[0]['text'] = '面粉十二用三分之一杯'
+    with pytest.raises(ValueError):
+        verify(heard='二用三分之一杯', amount='二又三分之一杯')
+
+
 def _uncertain_reading(monkeypatch, tmp_path):
     folder = write_recipe(tmp_path)
     mock_answer(monkeypatch, answer('uncertain'))

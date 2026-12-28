@@ -23,6 +23,31 @@ def _matches(number, unit, text):
     return re.findall(_PREFIX + re.escape(number + unit) + _SUFFIX, re.sub(r'\s+', '', text))
 
 
+def _quantity(heard, text, quote):
+    # In a mixed fraction the linking sound 又 can be transcribed as 用.
+    # Require the *same* whole number, numerator, denominator and spoken unit.
+    mixed = re.fullmatch(r'([一二三四五六七八九两])用([二三四五六七八九])分之([一二三四五六七八])(杯|勺)', heard)
+    if mixed:
+        whole, denominator, numerator, unit = mixed.groups()
+        if _SINGLE[numerator] >= _SINGLE[denominator]:
+            raise ValueError('校读带分数的分子或分母无效')
+        literal = heard[:-len(unit)].replace('用', '又')
+        digits = f'{_SINGLE[whole]}+{_SINGLE[numerator]}/{_SINGLE[denominator]}'
+        spellings = [literal, digits]
+    else:
+        match = re.fullmatch(r'([0-9]+(?:\.[0-9]+)?|[一二三四五六七八九两])(.+)', heard)
+        if not match or match[2] not in _READINGS:
+            raise ValueError('无法确认原句的单位误写')
+        literal = match[1]
+        unit = _READINGS[match[2]]
+        spellings = [literal, _SINGLE.get(literal, literal)]
+    if heard not in text or len(_matches(heard, '', text)) != 1:
+        raise ValueError('原句没有唯一可核对的单位误写')
+    if len(quote) > 60 or not any(_matches(n, unit, quote) for n in spellings):
+        raise ValueError('同版原句不支持校读后的用量或单位')
+    return literal, unit
+
+
 def _verify_unit(record, inputs, content, lines):
     section, row, index = record['section'], record['row'], record['line']
     source = inputs['source']
@@ -40,15 +65,10 @@ def _verify_unit(record, inputs, content, lines):
     if (not isinstance(item, list) or len(item) != 3 or not isinstance(item[2], list) or index not in item[2]
             or lines[index] != cue or type(when) not in (float, int) or not math.isfinite(when) or when < 0):
         raise ValueError('校读单位须直接引用带时间的原始字幕')
-    match = re.fullmatch(r'([0-9]+(?:\.[0-9]+)?|[一二三四五六七八九两])(.+)', record['heard'])
-    if not match or match[2] not in _READINGS or len(_matches(match[1], match[2], cue['text'])) != 1:
-        raise ValueError('原句没有唯一可核对的单位误写')
-    unit = _READINGS[match[2]]
-    number = _SINGLE.get(match[1], match[1])
     quote = record['quote'].translate(str.maketrans('時鐘兩', '时钟两'))
-    if (not isinstance(item[1], str) or len(quote) > 60 or record['amount'] != match[1] + unit
-            or not any(_matches(n, unit, quote) for n in {number, match[1]})
-            or (section == 'steps' and not _matches(match[1], unit, item[1]))
+    number, unit = _quantity(record['heard'], cue['text'], quote)
+    if (not isinstance(item[1], str) or record['amount'] != number + unit
+            or (section == 'steps' and not _matches(number, unit, item[1]))
             or (section != 'steps' and item[1] != record['amount'])):
         raise ValueError('校读单位须保留原数值，并与同版原句和指定条目相符')
     return fingerprint_review_content({'item': item, 'cue': cue, 'check': record})
