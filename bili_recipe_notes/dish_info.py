@@ -1,4 +1,4 @@
-"""Optional dish introductions, kept separate from recipe and review records."""
+"""Optional dish introductions and read-only presentation of reviewed alternatives."""
 from __future__ import annotations
 
 import hashlib
@@ -18,7 +18,7 @@ from urllib.request import Request, urlopen
 
 from .file_cache import read_json_cached
 from .llm import complete_markdown_prompt, get_last_llm_error
-from .review_policy import fingerprint_review_content, get_review_state, read_review_inputs
+from .review_policy import fingerprint_review_content, get_review_state, load_review_record, read_review_inputs
 from .storage import atomic_write_bytes, atomic_write_json, file_lock
 
 DISH_INFO_FILE_NAME = "recipe.dish-info.json"
@@ -163,7 +163,7 @@ def checked_info_digest(folder: Path, reading: dict, *, expected: dict | str) ->
     inputs = _reading_inputs(read_review_inputs(folder), reading)
     for original in (False, True):
         info = load_dish_info(folder, original=original)
-        if info:
+        if info and not info.get('from_ai_review'):
             digest = _binding(info, inputs, reading)
             if expected == info or expected == digest:
                 return digest
@@ -209,7 +209,11 @@ def load_dish_info(folder: str | Path, *, original: bool = False, for_display: b
     target = Path(folder)
     try:
         if not any((target / name).is_file() for name in (READING_INFO_FILE_NAME, DISH_INFO_FILE_NAME)):
-            return None
+            if original:
+                return None
+            suggestion = (load_review_record(target) or {}).get('reading_suggestion')
+            if not isinstance(suggestion, dict) or 'review_intro' not in suggestion:
+                return None
         inputs = _inputs(target, prefer_reading=not original)
         if not inputs.get("based_on_reading"):
             return _load_record(target / DISH_INFO_FILE_NAME, inputs)
@@ -222,18 +226,32 @@ def load_dish_info(folder: str | Path, *, original: bool = False, for_display: b
         # one exact prior record without changing its file or provenance.
         state = get_review_state(target)
         review = state['ai_review'] or {}
-        digest = (review.get('reading_suggestion') or {}).get('checked_info_sha256')
-        if digest:
-            from .reading_review import load_reading
+        suggestion = review.get('reading_suggestion')
+        if not isinstance(suggestion, dict):
+            return None
+        digest = suggestion.get('checked_info_sha256')
+        if digest or 'review_intro' in suggestion:
+            from .reading_review import checked_intro, load_reading
 
             reading = load_reading(target, state)
-            if reading:
-                for path in paths:
-                    record = _load_record(path, inputs, checked=(reading, digest))
-                    if record:
-                        if for_display:
-                            return {**record, 'checked_for_reading': True}
-                        return record
+            if not reading or (digest and 'review_intro' in suggestion):
+                return None
+            if 'review_intro' in suggestion:
+                intro = checked_intro(reading, suggestion['review_intro'])
+                return {
+                    'summary': intro['summary'], 'method': intro['method'], 'based_on_reading': True,
+                    'from_ai_review': True, 'generated_at': _text(suggestion['generated_at'], 'generated_at'),
+                    'provider': suggestion.get('provider'), 'input_fingerprint': _fingerprint(inputs),
+                    'search_status': 'not_requested', 'match_status': 'unverified',
+                    'origin': None, 'background': None, 'sources': [], 'citations': {}, 'warnings': [],
+                    **({'checked_for_reading': True} if for_display else {}),
+                }
+            for path in paths:
+                record = _load_record(path, inputs, checked=(reading, digest))
+                if record:
+                    if for_display:
+                        return {**record, 'checked_for_reading': True}
+                    return record
         return None
     except (OSError, ValueError, TypeError, KeyError):
         return None
@@ -248,8 +266,8 @@ def _load_record(path: Path, inputs: dict, *, checked: tuple[dict, str] | None =
                 "search_status", "match_status", "generated_at", "input_fingerprint", "prompt_version"} <= set(record):
             return None
         # This flag is a derived presentation decision, never trusted from disk.
-        if 'checked_for_reading' in record:
-            record = {key: value for key, value in record.items() if key != 'checked_for_reading'}
+        if 'checked_for_reading' in record or 'from_ai_review' in record:
+            record = {key: value for key, value in record.items() if key not in {'checked_for_reading', 'from_ai_review'}}
         based_on_reading = record.get('based_on_reading', False)
         if type(based_on_reading) is not bool or record.get("prompt_version") != DISH_INFO_PROMPT_VERSION:
             return None

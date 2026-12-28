@@ -11,8 +11,8 @@ from pathlib import Path
 from .file_cache import file_sha256, read_json_cached
 from .llm import complete_markdown_prompt, get_last_llm_error
 from .review_policy import (
-    AI_REVIEW_FILE_NAME, _now, archive_review, fingerprint_review_inputs, get_review_state,
-    read_review_inputs,
+    AI_REVIEW_FILE_NAME, _now, archive_review, fingerprint_review_content, fingerprint_review_inputs,
+    get_review_state, read_review_inputs,
 )
 from .storage import atomic_write_json, file_lock
 
@@ -725,8 +725,32 @@ def _place_screenshots(folder, reading, document, placements):
         steps[index].update(image)
 
 
+def checked_intro(reading: dict, intro: dict, *, saved: bool = True) -> dict:
+    """Bind a review-only introduction to the cited steps and their source lines."""
+    fields = {'summary', 'method', 'steps'}
+    if saved:
+        fields.add('sha256')
+    if not isinstance(intro, dict) or set(intro) != fields:
+        raise ValueError('整理稿简介字段无效')
+    steps = intro['steps']
+    if (not isinstance(steps, list) or not steps
+            or any(type(i) is not int or not 0 <= i < len(reading['steps']) for i in steps)
+            or steps != sorted(set(steps))):
+        raise ValueError('整理稿简介需要引用有效的操作步骤')
+    cited = ' '.join(reading['steps'][i][1] for i in steps)
+    result = {k: _text(intro[k], 250) for k in ('summary', 'method')}
+    if not all(parameters_supported(text, cited) for text in result.values()):
+        raise ValueError('整理稿简介的参数与所引步骤不符')
+    result['steps'] = list(steps)
+    result['sha256'] = fingerprint_review_content({'intro': result, 'reading': reading})
+    if saved and result != intro:
+        raise ValueError('整理稿简介或对应的操作依据已变化')
+    return result
+
+
 def prepare_revision(folder: Path, content: dict, *, review_sha256: str, evidence: dict | None = None,
                      checked_info: dict | None = None, checked_images: dict[int, str] | None = None,
+                     review_intro: dict | None = None,
                      keep_step_times: list[int] | None = None,
                      checked_placements: dict[int, tuple[int, str]] | None = None,
                      checked_supplements: dict[int, int] | None = None,
@@ -759,6 +783,10 @@ def prepare_revision(folder: Path, content: dict, *, review_sha256: str, evidenc
         document = _reading_document(read_json_cached(folder / 'recipe.json'), candidate, review['tags'])
         _place_screenshots(folder, candidate, document, placements)
         revision['checked_placements'] = placements
+    if review_intro is not None:
+        if checked_info is not None:
+            raise ValueError('不能同时指定已有介绍和整理稿简介')
+        revision['review_intro'] = checked_intro(candidate, review_intro, saved=False)
     if checked_info is not None:
         from .dish_info import checked_info_digest
 
@@ -785,9 +813,11 @@ def save_revision(folder: Path, revision: dict, *, provider: str) -> dict:
     fields = {'review_sha256', 'version', 'sibling', 'input_fingerprint', 'source_fingerprint',
               'classification', 'source_captions', 'content'}
     optional = {'checked_info_sha256': '菜品介绍', 'checked_images_sha256': '步骤图'}
-    allowed = fields | set(optional) | {'checked_placements', 'checked_supplements', 'checked_timing'}
+    allowed = fields | set(optional) | {'checked_placements', 'checked_supplements', 'checked_timing', 'review_intro'}
     if not isinstance(revision, dict) or not fields <= set(revision) <= allowed:
         raise ValueError('整理修订字段无效')
+    if 'review_intro' in revision and 'checked_info_sha256' in revision:
+        raise ValueError('不能同时指定已有介绍和整理稿简介')
     for key, label in optional.items():
         if key in revision and not (isinstance(revision[key], str) and re.fullmatch('[a-f0-9]{64}', revision[key])):
             raise ValueError(f'已核对的{label}摘要无效')
@@ -819,6 +849,8 @@ def save_revision(folder: Path, revision: dict, *, provider: str) -> dict:
                                                            layout.get('together'))):
                 raise ValueError('补充步骤图的对应关系已改变')
         if same:
+            if 'review_intro' in suggestion:
+                checked_intro(same, suggestion['review_intro'])
             if 'checked_info_sha256' not in suggestion:
                 return current
             from .dish_info import load_dish_info
@@ -840,6 +872,8 @@ def save_revision(folder: Path, revision: dict, *, provider: str) -> dict:
             rows = candidate['checked_timing']
             if rows != _keep_timing(folder, state, candidate, [row['step'] for row in rows]):
                 raise ValueError('步骤时间与原整理稿不符')
+        if 'review_intro' in revision:
+            checked_intro(candidate, revision['review_intro'])
         if 'checked_info_sha256' in revision:
             from .dish_info import checked_info_digest
 

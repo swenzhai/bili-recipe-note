@@ -485,6 +485,8 @@ python -m bili_recipe_notes --export-curation-review --out data/recipes
 
 修订整理稿时，若已逐条核对现有菜品介绍对新稿仍然适用，可将 `dish_info.load_dish_info` 返回的完整介绍作为 `checked_info` 传给 `reading_review.prepare_revision`。需要采用原稿介绍时，使用 `load_dish_info(folder, original=True)` 单独核实原稿版本。队列保存前再次校验选定的介绍、新稿、来源和引用。审核记录只保存关联摘要，原介绍文件和生成时间不变。任一内容改变后该关联失效，新生成的有效介绍优先。未显式核对的旧介绍仍按原规则失效。
 
+旧介绍和已核实的做法冲突时，可在同一整理修订中传入 `review_intro={'summary': '…', 'method': '…', 'steps': [0, 2]}`。两段文字只概括已核对的操作，`steps` 按升序列出从 0 开始的整理步骤编号。队列核验参数及引用，把简介随整理稿保存在审核记录里。此方式与 `checked_info` 互斥，不改动介绍文件，也不补写背景或起源。简介仅在对应整理稿有效时展示，优先展示匹配当前整理稿的独立介绍。下次修订时需按新步骤重新核对这份简介。
+
 核实原稿步骤图中的文字后，可调用 `reading_review.original_caption(folder, index, sha256=已核实的图片摘要, text=画面文字)`，将返回的记录追加到整理修订的 `evidence['frames']`，按追加后的行号引用。它保留原字幕和已有配图，只有原图摘要、步骤编号和截图时间仍一致时才有效。单菜旧图缺少截图时间时显示为无时间的画面证据。分段菜谱只接受时间落在本菜范围内的截图。
 
 若原视频自动截取的封面帧保留了关键字幕，可用 `reading_review.original_cover_caption(folder, sha256=已核实的图片摘要, text=画面文字)` 按同样方式引用。只读取原稿标为 `auto_finished_dish` 的 `images/cover.jpg`，要求有本菜范围内的原片时间。管理页可查看该帧和引用位置。换图或时间变化会使引用它的整理稿失效，恢复原图和时间后可重新生效。菜单另选封面、原稿逐项审核和人工决定相互独立。

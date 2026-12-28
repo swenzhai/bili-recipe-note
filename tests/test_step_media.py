@@ -1167,6 +1167,87 @@ def test_sidecar_guards_missing_out_of_range_untrusted_and_changed_images(kitche
     assert ctx.store.recipe_details([identity])[0]['steps'][0]['image_sha256'] == selected['sha256']
 
 
+@pytest.mark.parametrize('with_original', [False, True])
+def test_review_intro_tracks_steps_in_queue_admin_and_offline_menu(
+        kitchen, monkeypatch, authorize_client, launch_without_worker, with_original):
+    ctx, folder, identity = kitchen
+    original = None
+    if with_original:
+        original = dish_info.generate_dish_info(folder, prepared=dish_info.prepare_dish_info(
+            folder, summary='原版介绍', method='煎鸡蛋'))
+    mock_answer(monkeypatch, answer('uncertain'))
+    ai_review.review_recipe(folder)
+    set_ai_review_visibility(folder, 'visible')
+    review = folder / 'recipe.ai-review.json'
+    content = {'title': '炒蛋', 'steps': [['炒制', '把鸡蛋下锅炒。', [0]]],
+               'ingredients': [['鸡蛋', '', [0]]], 'seasonings': [], 'questions': []}
+    before = reading_review.prepare_revision(folder, content, review_sha256=file_sha256(review))
+    previous = reading_review.save_revision(folder, before, provider='codex')
+    ctx.store.index_recipes()
+    assert not ctx.store.recipe_details([identity])[0].get('dish_info')
+    source = {p: p.read_bytes() for p in folder.glob('*.json') if p != review}
+    sha = file_sha256(review)
+    intro = {'summary': '炒制鸡蛋。', 'method': '鸡蛋下锅炒。', 'steps': [0]}
+
+    def prepare(**values):
+        return reading_review.prepare_revision(folder, content, review_sha256=sha, review_intro=values)
+
+    for bad in [{'steps': []}, {'steps': [False]}, {'steps': [1]}, {'steps': [0, 0]},
+                {'method': '大火炒。'}, {'summary': '鸡蛋煮10分钟。'}, {'origin': '虚构典故'}]:
+        with pytest.raises(ValueError):
+            prepare(**{**intro, **bad})
+    with pytest.raises(ValueError, match='同时'):
+        reading_review.prepare_revision(folder, content, review_sha256=sha, review_intro=intro, checked_info={})
+    revision = prepare(**intro)
+    for change in [{'review_intro': {**revision['review_intro'], 'summary': '偷换简介'}},
+                   {'content': {**content, 'title': '更改菜名'}}, {'checked_info_sha256': 'a' * 64}]:
+        with pytest.raises(ValueError, match='简介'):
+            reading_review.save_revision(folder, {**revision, **change}, provider='codex')
+    assert file_sha256(review) == sha
+    task = ai_review_runner.start_ai_review_batch(ctx.root, only_pending=False, reading=True,
+                                                 reading_revisions={folder: revision})
+    result = ai_review_runner.run_ai_review_batch(ctx.root, task['batch_id'], task['run_token'])
+    assert result['completed'] == 1, result
+    saved = load_ai_review(folder)
+    assert saved['visibility_override'] == 'visible'
+    assert reading_review.save_revision(folder, revision, provider='codex') == saved
+    assert list_review_history(folder)[0]['review'] == previous
+    assert source == {p: p.read_bytes() for p in folder.glob('*.json') if p != review}
+    assert dish_info.load_dish_info(folder, original=True) == original
+    bound = dish_info.load_dish_info(folder)
+    assert bound['from_ai_review'] and bound['based_on_reading']
+    assert not bound['sources'] and not bound['origin']
+    assert ctx.store.index_recipes(pending_only=True)['indexed'] == 1
+    mobile = ctx.store.recipe_details([identity])[0]['dish_info']
+    app = create_app(ctx.store.project_root, out_dir=ctx.root, start_background_indexer=False)
+    with TestClient(app) as client:
+        authorize_client(client)
+        detail = client.get(f'/api/admin/v1/recipes/{identity}').json()
+        assert detail['original_dish_info'] == original
+        for info in (mobile, detail['dish_info']):
+            assert info['summary'] == intro['summary'] and info['method'] == intro['method']
+            assert info['checked_for_reading'] and info['based_on_reading']
+    # A damaged optional intro should disappear without suppressing a valid reading.
+    for field in ['content', 'review_intro']:
+        changed = deepcopy(saved)
+        changed['reading_suggestion'][field]['title' if field == 'content' else 'summary'] = '其他文本'
+        atomic_write_json(review, changed)
+        assert reading_review.load_reading(folder) and not dish_info.load_dish_info(folder)
+        ctx.store.index_recipes(pending_only=True)
+        assert not ctx.store.recipe_details([identity])[0].get('dish_info')
+        atomic_write_json(review, saved)
+        ctx.store.index_recipes(pending_only=True)
+        assert ctx.store.recipe_details([identity])[0]['dish_info'] == mobile
+    transcript = folder / 'transcript.json'
+    atomic_write_json(transcript, [{'text': '其他做法', 'start': 1, 'end': 3}])
+    assert not reading_review.load_reading(folder) and not dish_info.load_dish_info(folder)
+    transcript.write_bytes(source[transcript])
+    assert dish_info.load_dish_info(folder) == bound
+    fresh = dish_info.generate_dish_info(folder, only_pending=False, prepared=dish_info.prepare_dish_info(
+        folder, summary='新独立介绍', method='下锅炒。'))
+    assert dish_info.load_dish_info(folder) == fresh
+
+
 def test_introductions_follow_the_active_version_without_overwriting_the_original(kitchen, monkeypatch):
     ctx, folder, identity = kitchen
     prepared = dish_info.prepare_dish_info(folder, summary='原始介绍', method='下锅炒')
