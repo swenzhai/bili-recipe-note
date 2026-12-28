@@ -261,8 +261,8 @@ class RecipeIndex:
             changes = None
             with self._connect() as connection:
                 query = 'SELECT folder,token FROM index_queue ORDER BY (folder IS ?) DESC,rowid'
-                limit = ' LIMIT 100' if pending_only and check_external is None else ''
-                pending = dict(connection.execute(query + limit, (priority_folder,)))
+                limit = 100 if pending_only and check_external is None else -1
+                pending = dict(connection.execute(query + ' LIMIT ?', (priority_folder, limit)))
                 if check_external is not None:
                     if '*' not in pending and index_checkpoint.current(connection, self.out_dir, check_external):
                         changes = index_checkpoint.changes(connection, self.out_dir)
@@ -281,6 +281,12 @@ class RecipeIndex:
                 folders = index_queue.scoped_folders(connection, self.out_dir, names) if pending_only else None
                 if folders and not changes and not connection.execute('SELECT 1 FROM index_folders LIMIT 1').fetchone():
                     folders = None
+                if folders is None and len(pending) == limit:
+                    # A collection or a root refresh already requires full discovery.
+                    # Snapshot every token before that scan, so the same work isn't
+                    # scheduled again in groups of 100. Writes during the scan get
+                    # fresh tokens and survive the conditional deletion below.
+                    pending = dict(connection.execute('SELECT folder,token FROM index_queue'))
             result = self._index_recipes(folders=folders, rebuild='*' in pending,
                                          discovery=changes.discovery if changes else None)
             if changes and result['mode'] == 'pending':

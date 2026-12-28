@@ -330,6 +330,56 @@ def test_manual_hide_stale_review_and_unpublished_menu_are_independent(tmp_path)
     assert not cold.list_management_cards()[0]['hidden'] and not cold.recipe_details([key])
 
 
+def test_simple_pending_poll_stays_bounded_and_respects_priority(tmp_path):
+    folder = _recipe(tmp_path, 'first')
+    store = MobileSyncStore(tmp_path)
+    store.index_recipes()
+    with store._write_connection() as connection:
+        for i in range(101):
+            index_queue.enqueue(connection, f'removed-{i}')
+    update_title(folder, '优先', queue=True)
+    result = store.index_recipes(pending_only=True, priority_folder=folder.name)
+    assert result['mode'] == 'pending' and not result['errors']
+    assert store.recipe_details([identity(folder)])[0]['title'] == '优先'
+    with store._connect() as connection:
+        assert {row[0] for row in connection.execute('SELECT folder FROM index_queue')} == {'removed-99', 'removed-100'}
+
+
+def test_collection_fallback_consumes_full_snapshot_but_keeps_late_edits_and_failures(tmp_path, monkeypatch):
+    parent, _ = collection(tmp_path)
+    late, broken, other = [_recipe(tmp_path, name, cid=str(i)) for i, name in enumerate(('a', 'b', 'c'), 201)]
+    store = MobileSyncStore(tmp_path)
+    assert not store.index_recipes()['errors']
+    with store._write_connection() as connection:
+        index_queue.enqueue(connection, parent.name)
+        for i in range(100):
+            index_queue.enqueue(connection, f'removed-{i}')
+    update_title(late, '第一次', queue=True)
+    update_title(other, '批次末尾', queue=True)
+    original = (broken / 'recipe.json').read_bytes()
+    (broken / 'recipe.json').write_bytes(b'{')
+    index_queue.notify(broken / 'recipe.json', {})
+    scan = store._index_recipes
+
+    def scan_then_edit(**kwargs):
+        assert kwargs['folders'] is None
+        result = scan(**kwargs)
+        update_title(late, '第二次', queue=True)
+        return result
+
+    with monkeypatch.context() as patch:
+        patch.setattr(store, '_index_recipes', scan_then_edit)
+        result = store.index_recipes(pending_only=True)
+    assert result['mode'] == 'full' and len(result['errors']) == 1
+    assert store.recipe_details([identity(other)])[0]['title'] == '批次末尾'
+    with store._connect() as connection:
+        assert {row[0] for row in connection.execute('SELECT folder FROM index_queue')} == {'a', 'b'}
+    (broken / 'recipe.json').write_bytes(original)
+    assert not store.index_recipes(pending_only=True)['errors']
+    assert store.recipe_details([identity(late)])[0]['title'] == '第二次'
+    assert store.index_recipes(pending_only=True)['idle']
+
+
 def test_failure_keeps_last_good_menu_and_pending_retry_while_other_changes_commit(tmp_path):
     a, b = [_recipe(tmp_path, name, cid=str(i)) for i, name in enumerate('ab', 1)]
     store = MobileSyncStore(tmp_path)
