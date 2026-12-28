@@ -61,6 +61,53 @@ def test_spoon_and_decimal_checks_require_the_original_measure_and_ingredient(te
         checked_units([record], inputs, item, cues, saved=False)
 
 
+@pytest.mark.parametrize('section,texts,heard,amount,quote,row,wrong', [
+    ('seasonings', ['二点四则', '白质', '增香的'], '二点四则', '2.4克', '2.4克白芷', ['白芷', '2.4克'],
+     ['胡椒粉', '2.4克']),
+    ('steps', ['二点四则', '白芷', '增香'], '二点四则', '2.4克', '水、2.4克白芷、12克糖',
+     ['调味', '用白芷2.4克增香。'], ['调味', '用白芷增香，放盐2.4克。']),
+    ('steps', ['多大两十二克左右', '一个镜子就行了'], '两十二克', '22克', '分成22克一個的小劑子',
+     ['分剂', '每剂约22克。'], ['分剂', '整团约22克。']),
+    ('steps', ['两十三克左右', '一个剂子'], '两十三克', '23克', '分成23克一个的小剂子',
+     ['分剂', '每个剂子约23克。'], ['分剂', '每个剂子23克。']),
+])
+def test_spoken_weights_require_adjacent_subject_and_same_digits(section, texts, heard, amount, quote, row, wrong):
+    from bili_recipe_notes.reading_units import checked_units
+
+    source = {'bvid': 'BV13p411d7oQ', 'uploader': '示范厨房'}
+    record = {**source, 'url': 'https://www.youtube.com/watch?v=abcdefghijk', 'row': 0, 'section': section,
+              'line': 0, 'heard': heard, 'amount': amount, 'quote': quote}
+
+    def verify(words=texts, entry=row, refs=None, saved=None, **changes):
+        cues = [{'text': text, 'start': 23.0 + i} for i, text in enumerate(words)]
+        inputs = {'recipe': {}, 'source': source, 'transcript': cues}
+        data = {section: [[*entry, list(range(len(words))) if refs is None else refs]]}
+        return checked_units(saved or [{**record, **changes}], inputs, data, cues, saved=saved is not None)
+
+    saved = verify()
+    assert verify(saved=saved) == saved
+    with pytest.raises(ValueError):
+        verify(entry=wrong)
+    with pytest.raises(ValueError):
+        verify(refs=[0])
+    with pytest.raises(ValueError):
+        verify(words=texts[:1])
+    with pytest.raises(ValueError):
+        verify(words=[texts[0], '黄酒', *texts[1:]], saved=saved)
+    with pytest.raises(ValueError):
+        verify(words=['一' + texts[0], *texts[1:]])
+    for bad in (amount, quote.replace(amount, '1' + amount), quote.replace('克', '两')):
+        with pytest.raises(ValueError):
+            verify(quote=bad)
+    if heard.endswith('则'):
+        with pytest.raises(ValueError):
+            verify(words=[*texts[:2], '下一味'])
+        with pytest.raises(ValueError):
+            verify(quote='12.4克白芷')
+        with pytest.raises(ValueError):
+            verify(words=['二点四', *texts[1:]], heard='二点四')
+
+
 @pytest.mark.parametrize('text,name,heard,amount,quote,url', [
     ('加入老抽两颗转小火翻炒几下', '老抽', '两颗', '两克', '加入老抽2克转小火翻炒几下',
      'https://m.xiachufang.com/recipe/12345678/'),

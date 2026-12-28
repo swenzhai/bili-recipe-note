@@ -153,6 +153,37 @@ def _heat_reading(record, item, cues, quote):
     raise ValueError('校读火候须核对同版原句中的动作、时间或防糊提示')
 
 
+def _spoken_weight(record, item, cues, quote):
+    """Keep the digits of a spoken weight and verify what was being weighed."""
+    i, heard = record['line'], record['heard']
+    text = cues[i]['text']
+    _check_phrase(heard, text, quote)
+    if i + 1 >= len(cues) or i + 1 not in item[2] or not isinstance(item[1], str):
+        raise ValueError('校读口述重量须同时引用相邻的对象')
+    next_text = cues[i + 1]['text']
+    # A scale reading followed by the spice name and the purpose of adding it.
+    # Do not treat 则 in a longer sentence as a unit, or use the next weight.
+    decimal = re.fullmatch('([一二三四五六七八九两])点([一二三四五六七八九])则', heard)
+    if decimal and text == heard and next_text in ('白芷', '白质'):
+        number = _SINGLE[decimal[1]] + '.' + _SINGLE[decimal[2]]
+        if (i + 2 < len(cues) and i + 2 in item[2] and cues[i + 2]['text'] in ('增香', '增香的')
+                and _matches(number, '克白芷', quote)
+                and ((record['section'] == 'seasonings' and item[0] == '白芷')
+                     or (record['section'] == 'steps' and '白芷' + number + '克' in item[1]))):
+            return number, '克'
+    # 两十二克 is a spoken tens construction. Never interpret an isolated
+    # 十二克, or a batch weight, as the weight of each piece.
+    portion = re.fullmatch('两十([一二三四五六七八九])克', heard)
+    if (portion and record['section'] == 'steps'
+            and re.fullmatch('(?:多大|每个|每剂)?' + heard + '左右', text)
+            and re.fullmatch('一个小?[剂镜]子(?:就行了)?', next_text)):
+        number = '2' + _SINGLE[portion[1]]
+        if (re.search('分成' + number + '克一[个個]的小[剂劑]子', quote)
+                and re.search('每(?:个小?剂子|剂)约' + number + '克', item[1])):
+            return number, '克'
+    raise ValueError('口述重量须与上下文、同版用量和整理条目相符')
+
+
 def _context_reading(record, item, text, quote):
     """An isolated numeral is insufficient for these errors. Match the action as well."""
     heard = record['heard']
@@ -222,6 +253,8 @@ def _verify_unit(record, inputs, content, lines):
         number, unit = _ingredient_list(record, item, inputs['transcript'], quote)
     elif heard in ('保持中和', '转中途'):
         number, unit = _heat_reading(record, item, inputs['transcript'], quote)
+    elif heard.endswith('则') or heard.startswith('两十'):
+        number, unit = _spoken_weight(record, item, inputs['transcript'], quote)
     elif re.fullmatch(r'[1-9]\d*个', heard):
         _check_phrase(heard, cue['text'], quote)
         number, unit = heard[:-1], '克'
