@@ -168,8 +168,12 @@ def _text(value, limit: int) -> str:
 
 
 def _compact_evidence(text: str) -> str:
-    # Keep adjacent values distinct, e.g. a temperature followed by a duration.
-    return re.sub(r'\s+', '', re.sub(r'(?<=\d)\s+(?=\d)', '，', text))
+    # Keep adjacent readings distinct, including a ratio followed by its weight.
+    # Other spaces can be inside one quantity, e.g. "二十 三 克".
+    text = re.sub(r'(?<=\d)\s+(?=\d)', '，', text)
+    text = re.sub(rf'([百千]分之[{_HAN_DIGITS}兩]+)\s+(?=[{_HAN_DIGITS}兩]+\s*(?:公斤|千克|克|斤|毫升))',
+                  r'\1，', text)
+    return re.sub(r'\s+', '', text)
 
 
 def parameters_supported(text: str, evidence: str) -> bool:

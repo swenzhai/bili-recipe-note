@@ -511,6 +511,20 @@ def test_separate_temperature_and_duration_in_evidence():
     assert reading_review._validate(data, [{'text': '24 25克左右'}])['steps'] == data['steps']
 
 
+def test_ratio_and_weight_in_adjacent_cues_do_not_create_a_larger_quantity():
+    lines = [{'text': '十勺，百分之一'}, {'text': '三十克吗'}, {'text': '对'}]
+    data = {**suggestion(), 'ingredients': [], 'seasonings': [['盐', '三十克', [0, 1, 2]]],
+            'steps': [['称盐', '十勺约三十克。', [0, 1, 2]]]}
+    assert reading_review._validate(data, lines) == data
+    for wrong in ('一三十克', '十克'):
+        data['seasonings'][0][1] = wrong
+        assert reading_review._validate(data, lines)['seasonings'][0][1] == ''
+        with pytest.raises(ValueError, match='参数'):
+            reading_review._validate({**data, 'steps': [['称盐', wrong, [0, 1, 2]]]}, lines)
+    assert reading_review.parameters_supported('二十三克', '二十 三 克')
+    assert not reading_review.parameters_supported('三克', '二十 三 克')
+
+
 @pytest.mark.parametrize('amount,text,expected', [
     ('5克', '加15克', ''), ('5克', '加0.5克', ''), ('2勺', '加1/2勺', ''),
     ('一克', '十一克', ''), ('5克', '盐5 克，糖15克', '5克'),
