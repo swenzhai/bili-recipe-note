@@ -792,6 +792,80 @@ def test_read_only_continuation_requires_verified_end_and_tracks_next_entry(
     assert read_json(target) == following and not (folder / '.step-media').exists()
 
 
+def test_book_reference_requires_numbered_instruction_and_matching_previous_recipe(
+        book_source, monkeypatch, launch_without_worker):
+    ctx, folder, source = book_source
+    book = ctx.store.project_root / 'data/sources/book.pdf'
+    pages = [Image.new('RGB', (120, 80), color) for color in ('white', 'red', 'green', 'blue', 'yellow')]
+    pages[0].save(book, 'PDF', save_all=True, append_images=pages[1:])
+    digest = file_sha256(book)
+    target = folder.parent / 'variant'
+    prior = dict(source, pdf_pages={'start': 2, 'end': 4})
+    variant = dict(source, title='多人份', source_url=f'pdf://{book}#page=4', pdf_pages={'start': 5, 'end': 5})
+    atomic_write_json(folder / 'recipe.json', prior)
+    atomic_write_json(target / 'recipe.json', variant)
+    mock_answer(monkeypatch, answer('uncertain'))
+    monkeypatch.setattr(index_checkpoint, 'fingerprint_is_stable', lambda _: True)
+    ai_review.review_recipe(target)
+    before = load_ai_review(target)
+    review = file_sha256(target / 'recipe.ai-review.json')
+
+    def crop(page, text, **kwargs):
+        return book_evidence.excerpt(target, page, pdf_sha256=digest, crop=[0, 0, .5, .5], text=text, **kwargs)
+
+    anchor = crop(5, '从第 2 页的步骤 3 继续操作。')
+    ref = dict(folder=folder.name, anchor=anchor['local_page'], page=2, step=3)
+    first = crop(3, '面团分成6份。', reference=ref)
+    second = crop(4, '每份加馅。', reference=ref)
+    assert book_evidence.render(target, second).startswith(b'\xff\xd8')
+    for change in [dict(folder='../book'), dict(folder=target.name), dict(page=True), dict(step=0),
+                   dict(anchor=None), dict(page=4), dict(page=1)]:
+        with pytest.raises(ValueError):
+            crop(4, '加馅。', reference={**ref, **change})
+    for page in [1, 2, 5]:
+        with pytest.raises(ValueError):
+            crop(page, '加馅。', reference=ref)
+    with pytest.raises(ValueError):
+        crop(3, '加馅。', reference=ref, following=folder.name)
+
+    def prepare(frames):
+        evidence = dict(fingerprint=get_review_state(target)['content_fingerprint'], frames=frames)
+        content = dict(title='多人份面包', ingredients=[], seasonings=[], questions=[],
+                       steps=[['整形', '面团分成6份，每份加馅。', [0, 1, 2]]])
+        return reading_review.prepare_revision(target, content, review_sha256=review, evidence=evidence)
+
+    changed = crop(5, '从第2页的步骤4继续操作。')
+    wrong_number = crop(3, '面团分成6份。', reference=dict(ref, anchor=changed['local_page']))
+    for frames in [[first, anchor, second], [anchor, second, first], [changed, first, second],
+                   [changed, wrong_number, second], [anchor, first, dict(second, reference_page=4)]]:
+        with pytest.raises(ValueError):
+            prepare(frames)
+    revision = prepare([anchor, first, second])
+    other = book.with_name('other.pdf')
+    other.write_bytes(book.read_bytes())
+    prior_file = folder / 'recipe.json'
+    for change in [dict(source_url=f'pdf://{other}#page=1'), dict(source_url=f'pdf://{book}#page=2'),
+                   dict(source_url=f'pdf://{book}'), dict(pdf_pages={'start': 2, 'end': 3})]:
+        atomic_write_json(prior_file, dict(prior, **change))
+        with pytest.raises(ValueError):
+            reading_review.save_revision(target, revision, provider='codex')
+    assert load_ai_review(target) == before
+    atomic_write_json(prior_file, prior)
+    batch = ai_review_runner.start_ai_review_batch(ctx.root, reading=True, only_pending=False,
+                                                  reading_revisions={target: revision})
+    assert ai_review_runner.run_ai_review_batch(ctx.root, batch['batch_id'], batch['run_token'])['completed'] == 1
+    assert list_review_history(target)[0]['review'] == before
+    assert prior_file in reading_review.reading_dependencies(target, get_review_state(target))
+    assert not ctx.store.index_recipes()['errors']
+    identity = next(row['id'] for row in ctx.store.list_recipes() if row['title'] == '多人份面包')
+    for record, title in [(dict(prior, pdf_pages={'start': 2, 'end': 3}), '多人份'), (prior, '多人份面包')]:
+        atomic_write_json(prior_file, record)
+        assert not ctx.store.scheduled_index(datetime.now().astimezone())['errors']
+        assert ctx.store.recipe_details([identity])[0]['title'] == title
+    assert file_sha256(book) == digest and read_json(target / 'recipe.json') == variant
+    assert read_json(prior_file) == prior and not (target / '.step-media').exists()
+
+
 def test_local_page_rejects_bad_crops_scopes_sources_and_corrupt_books(book_source):
     ctx, folder, source = book_source
     book = ctx.store.project_root / 'data/sources/book.pdf'

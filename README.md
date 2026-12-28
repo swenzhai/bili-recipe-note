@@ -517,6 +517,8 @@ python -m bili_recipe_notes --export-curation-review --out data/recipes
 
 如果本条最后一个步骤在下一条的首页才结束，先核对原文是否连续。只有同批、同一 PDF、紧邻的下一页可作为续页。调用上述接口时传入下一条的 `continuation_id`，先摘录本条末页，再用本条候选页数作为续页编号，截取前一条的结尾。续页证据绑定末页摘要，不扩大原条目的配图和封面范围。
 
+若变体配方明确写有“从第 N 页的步骤 M 继续操作”，先核对本条中的这句话，用 `book_evidence.excerpt` 记录其原书区域。再给同一接口传入 `reference`，其中 `folder` 为紧邻的前一条目录名，`anchor` 为指引的 `local_page`，`page` 和 `step` 为印刷页码和步骤号。两条必须来自同一本书，页码偏移一致，且引用限于指定页和紧接的下一页。按顺序核对指引、目标页和接续内容，分量选用书中对应版本的一栏。原书或条目页码变化后重新核对。
+
 有字幕但没有生成菜谱的独立来源也可以审核。用 `ai_review.prepare_review` 绑定当前内容和旧审核，再调用 `ai_review_runner.start_ai_review_batch(prepared_reviews=...)`。任务中心的审核详情提供证据和恢复入口。自动隐藏沿用相同的证据、置信度和人工决定规则。恢复后可继续处理来源，不会直接发布菜谱。
 
 复审更改分类时，默认让旧整理建议失效。如果已逐条核过整理稿和所引用的字幕、画面或书页，确认适用于新分类，可将核对过的 `reading_review.load_reading` 完整结果作为 `checked_reading` 传给 `ai_review.prepare_review`。保存前会再次检查内容、证据和人工分类，任一冲突都保留旧记录。该选项只保留有步骤的整理稿，不能用整理稿替代原稿的逐项字幕证据，也不能代替人工确认。
