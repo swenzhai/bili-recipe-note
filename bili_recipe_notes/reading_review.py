@@ -684,19 +684,31 @@ def _place_screenshots(folder, reading, document, placements):
         reserved = {item['step'] for item in _manifest(folder)['images']}
     fields = ('original_step_index', 'screenshot_path', 'screenshot_time')
     existing = {step['original_step_index']: i for i, step in enumerate(steps) if 'original_step_index' in step}
-    sources, targets = set(), {}
+    sources, targets, claimed = set(), {}, set()
     for row in placements:
         if not isinstance(row, dict):
             raise ValueError('步骤图对应关系无效')
         index, original = row.get('step'), row.get('original_step')
         if (_placement(folder, reading['steps'], index, original, row.get('sha256')) != row
-                or type(row.get('time')) not in (float, int) or original not in existing):
+                or isinstance(row.get('time'), bool)):
             raise ValueError('原步骤截图、时间或对应步骤已改变')
-        source = existing[original]
-        if (source in sources or index in targets or index in reserved or source == index
-                or steps[index].get('caption_frames') or steps[source]['screenshot_time'] != row['time']):
+        source = existing.get(original)
+        if (original in claimed or index in targets or index in reserved or source == index
+                or steps[index].get('caption_frames')):
             raise ValueError('步骤图对应关系重复或冲突')
-        refs = (reading['lines'][ref] for ref in step_media_refs(reading, index))
+        claimed.add(original)
+        refs = [reading['lines'][ref] for ref in step_media_refs(reading, index)]
+        if source is None:
+            # Some imported originals have no timestamp or fall in a gap between
+            # cues. Only an explicit citation of that exact still can place it.
+            if not any(line.get('original_step') == original and line.get('sha256') == row['sha256']
+                       for line in refs):
+                raise ValueError('目标步骤未直接引用这张原步骤截图')
+            path = read_json_cached(folder / 'recipe.json')['steps'][original]['screenshot_path']
+            targets[index] = dict(original_step_index=original, screenshot_path=path, screenshot_time=row['time'])
+            continue
+        if row['time'] is None or steps[source]['screenshot_time'] != row['time']:
+            raise ValueError('原步骤截图、时间或对应步骤已改变')
         if not any(line.get('original_step', line.get('frame')) == original or (
                 _time(line, 'start') is not None and _time(line, 'end') is not None
                 and _time(line, 'start') <= row['time'] < _time(line, 'end')) for line in refs):

@@ -203,6 +203,80 @@ def test_inspected_screenshot_follows_its_cue_in_menu_without_replacing_other_im
     assert menu() == [None, digest, None]
 
 
+@pytest.mark.parametrize('timestamp', [None, 2.9])
+def test_checked_original_outside_timed_cues_requires_its_own_citation(
+        kitchen, monkeypatch, launch_without_worker, authorize_client, timestamp):
+    ctx, folder, identity = kitchen
+    path = folder / 'recipe.json'
+    recipe = read_json(path)
+    if timestamp is None:
+        recipe.pop('source_time_ranges')
+    image = folder / 'egg.jpg'
+    Image.new('RGB', (44, 32), 'yellow').save(image)
+    recipe['steps'][0].update(screenshot_path=image.name, screenshot_time=timestamp)
+    atomic_write_json(path, recipe)
+    transcript = folder / 'transcript.json'
+    atomic_write_json(transcript, [{'text': '准备鸡蛋', 'start': 1, 'end': 1.5},
+                                   {'text': '把鸡蛋下锅炒', 'start': 1.5, 'end': 2}])
+    original = {p: p.read_bytes() for p in (path, image, transcript)}
+    mock_answer(monkeypatch, answer('uncertain'))
+    ai_review.review_recipe(folder)
+    set_ai_review_visibility(folder, 'visible')
+    before = load_ai_review(folder)
+    digest = file_sha256(image)
+    frame = reading_review.original_observation(folder, 0, sha256=digest, text='锅中可见炒蛋')
+    content = {'title': '炒鸡蛋', 'ingredients': [['鸡蛋', '', [0]]], 'seasonings': [], 'questions': [],
+               'steps': [['备料', '准备鸡蛋', [0]], ['炒制', '把鸡蛋下锅炒', [1, 2]]]}
+    evidence = {'fingerprint': get_review_state(folder)['content_fingerprint'], 'frames': [frame]}
+
+    def prepare(choices, rows=content):
+        return reading_review.prepare_revision(
+            folder, rows, review_sha256=file_sha256(folder / 'recipe.ai-review.json'),
+            checked_placements=choices, evidence=evidence)
+
+    with pytest.raises(ValueError, match='直接引用'):
+        prepare({0: (0, digest)})
+    repeated = deepcopy(content)
+    repeated['steps'][0][2].append(2)
+    with pytest.raises(ValueError, match='重复'):
+        prepare({0: (0, digest), 1: (0, digest)}, repeated)
+    placement = prepare({1: (0, digest)})
+    manifest = folder / '.step-media/steps.json'
+    atomic_write_json(manifest, {'images': [{'step': 1}]})
+    with pytest.raises(ValueError, match='冲突'):
+        reading_review.save_revision(folder, placement, provider='codex')
+    manifest.unlink()
+    assert load_ai_review(folder) == before
+    task = ai_review_runner.start_ai_review_batch(ctx.root, only_pending=False, reading=True,
+                                                 reading_revisions={folder: placement})
+    result = ai_review_runner.run_ai_review_batch(ctx.root, task['batch_id'], task['run_token'])
+    assert result['completed'] == 1
+    assert all(p.read_bytes() == value for p, value in original.items())
+    assert list_review_history(folder)[0]['review'] == before
+    assert load_ai_review(folder)['visibility_override'] == 'visible'
+    assert ctx.store.index_recipes(pending_only=True)['indexed'] == 1
+
+    def menu():
+        return [s.get('image_sha256') for s in ctx.store.recipe_details([identity])[0]['steps']]
+
+    assert menu() == [None, digest]
+    app = create_app(ctx.store.project_root, out_dir=ctx.root, start_background_indexer=False)
+    with TestClient(app) as client:
+        authorize_client(client)
+        data = client.get(f'/api/admin/v1/recipes/{identity}').json()
+        first, second = data['reading_recipe']['steps']
+        assert 'screenshot_path' not in first
+        assert second['original_step_index'] == 0 and second['screenshot_time'] == timestamp
+        assert (second['start_time'], second['end_time']) == (1.5, 2)
+        assert client.get(data['reading_sources'][0]['url']).content == original[image]
+    for valid in (False, True):
+        image.write_bytes(original[image] if valid else b'changed')
+        assert not ctx.store.scheduled_index(datetime.now().astimezone())['errors']
+        assert bool(reading_review.load_reading(folder)) is valid
+        assert menu() == ([None, digest] if valid else [file_sha256(image)])
+        assert get_review_state(folder)['needs_confirmation']
+
+
 def test_reviewed_supplements_pin_one_frame_to_its_cited_step_in_menu_and_admin(
         kitchen, monkeypatch, launch_without_worker, authorize_client):
     ctx, folder, identity = kitchen
