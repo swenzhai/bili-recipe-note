@@ -361,6 +361,102 @@ def test_original_step_captions_bind_time_and_pixels_without_rewriting_the_trans
     assert get_review_state(folder)['ai_valid']
 
 
+def test_original_cover_caption_is_rechecked_on_save_and_never_moves_step(
+        monkeypatch, tmp_path, launch_without_worker):
+    from PIL import Image
+    from bili_recipe_notes.file_cache import file_sha256
+
+    folder = _uncertain_reading(monkeypatch, tmp_path)
+    set_ai_review_visibility(folder, 'visible')
+    path = folder / 'recipe.json'
+    recipe = json.loads(path.read_text())
+    (folder / 'images').mkdir()
+    image = folder / 'images/cover.jpg'
+    Image.new('RGB', (40, 40), 'green').save(image)
+    recipe.update(cover_image_status='auto_finished_dish', cover_image_path='images/cover.jpg', cover_image_time=15)
+    path.write_text(json.dumps(recipe))
+    original = image.read_bytes()
+    before = load_ai_review(folder)
+    raw = {p: p.read_bytes() for p in folder.rglob('*') if p.is_file() and p.name != 'recipe.ai-review.json'}
+    digest = file_sha256(folder / 'recipe.ai-review.json')
+    frame = reading_review.original_cover_caption(folder, sha256=file_sha256(image), text='中火炒30秒')
+    assert frame == {'original_cover': True, 'sha256': file_sha256(image), 'time': 15, 'text': '中火炒30秒'}
+    content = {**suggestion(), 'steps': [['下锅', '中火炒30秒。', [0, 3]]]}
+
+    def prepare(*frames):
+        evidence = {'frames': list(frames), 'fingerprint': get_review_state(folder)['content_fingerprint']}
+        return reading_review.prepare_revision(folder, content, review_sha256=digest, evidence=evidence)
+
+    for bad in (dict(original_cover=1), dict(time=True), dict(time=16), dict(sha256='b' * 64),
+                dict(observation=True), dict(pts=1), dict(original_step=0)):
+        with pytest.raises(ValueError, match='封面截图'):
+            prepare({**frame, **bad})
+    with pytest.raises(ValueError, match='封面截图'):
+        prepare(frame, frame)
+    revision = prepare(frame)
+    image.write_bytes(b'changed')
+    with pytest.raises(ValueError, match='封面截图'):
+        reading_review.save_revision(folder, revision, provider='codex')
+    image.write_bytes(original)
+    assert load_ai_review(folder) == before
+    batch = ai_review_runner.start_ai_review_batch(tmp_path, only_pending=False, reading=True,
+                                                   reading_revisions={folder: revision})
+    done = ai_review_runner.run_ai_review_batch(tmp_path, batch['batch_id'], batch['run_token'])
+    assert done['completed'] == 1
+    assert list_review_history(folder)[0]['review'] == before
+    assert all(p.read_bytes() == b for p, b in raw.items())
+    state = get_review_state(folder)
+    assert state['needs_confirmation'] and not state['manual_completed']
+    assert state['ai_review']['visibility_override'] == 'visible'
+    step = reading_review.reading_document(folder, recipe, state)['steps'][0]
+    assert step['evidence'].endswith('原视频封面字幕：中火炒30秒')
+    assert step['start_time'] == 0 and step['end_time'] is None
+    path.write_text(json.dumps({**recipe, 'cover_image_time': 12}))
+    assert not reading_review.load_reading(folder)
+    assert get_review_state(folder)['ai_valid']
+    path.write_bytes(raw[path])
+    assert reading_review.load_reading(folder)['steps'] == content['steps']
+
+
+def test_cover_caption_requires_original_in_scope_video_still(tmp_path):
+    from bili_recipe_notes.file_cache import file_sha256
+
+    folder = write_recipe(tmp_path)
+    path = folder / 'recipe.json'
+    recipe = json.loads(path.read_text())
+    recipe.update(cover_image_status='auto_finished_dish', cover_image_path='images/cover.jpg', cover_image_time=4)
+    (folder / 'source.json').write_text('{"duration":15}')
+    image = folder / 'images/cover.jpg'
+    image.parent.mkdir()
+    image.write_bytes(b'frame')
+    digest = file_sha256(image)
+
+    def caption(**fields):
+        path.write_text(json.dumps({**recipe, **fields}))
+        return reading_review.original_cover_caption(folder, sha256=digest, text='加盐')
+
+    for bad in (None, -1, 15, float('nan'), True, '1'):
+        with pytest.raises(ValueError):
+            caption(cover_image_time=bad)
+    for bad in (dict(cover_image_status='uploaded'), dict(cover_source_kind='ai_generated'),
+                dict(source_url='pdf:book'), dict(cover_image_path='images/step.jpg'),
+                dict(dish_id='dish'), dict(source_time_ranges=[{'start': 2, 'end': 4}])):
+        with pytest.raises(ValueError):
+            caption(**bad)
+    assert caption(source_time_ranges=[{'start': 4, 'end': 6}])['time'] == 4
+    other = folder / 'other.jpg'
+    image.rename(other)
+    image.symlink_to(other)
+    with pytest.raises(ValueError):
+        caption()
+    image.unlink()
+    image.parent.rmdir()
+    image.parent.symlink_to(tmp_path)
+    (tmp_path / 'cover.jpg').write_bytes(other.read_bytes())
+    with pytest.raises(ValueError):
+        caption()
+
+
 def test_original_caption_never_guesses_times_for_dish_segments(tmp_path):
     from bili_recipe_notes.file_cache import file_sha256
 

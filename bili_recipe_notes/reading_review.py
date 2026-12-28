@@ -119,6 +119,16 @@ def reading_dependencies(folder: Path, state: dict) -> list[Path]:
         if isinstance(frame, dict) and ('original_step' in frame or 'local_page' in frame):
             # The index tracks original screenshots and the book separately.
             continue
+        if isinstance(frame, dict) and 'original_cover' in frame:
+            # The displayed cover can be different from the original video still.
+            # Watch the parent, too, so replacing a rejected link restores the citation.
+            paths.append(folder)
+            image = folder / 'images/cover.jpg'
+            if not image.parent.is_symlink():
+                paths.append(image.parent)
+                if not image.is_symlink():
+                    paths.append(image)
+            continue
         if isinstance(frame, dict) and 'archive_step' in frame:
             with suppress(ValueError, OSError, KeyError, TypeError, IndexError):
                 other = _sibling(folder, reading['sibling'])
@@ -262,6 +272,30 @@ def original_observation(folder: Path, index: int, *, sha256: str, text: str) ->
     return {**_original_frame(folder, index, sha256), 'text': _text(text, 250), 'observation': True}
 
 
+def original_cover_caption(folder: Path, *, sha256: str, text: str) -> dict:
+    """Cite a burned-in subtitle on the original timestamped video still."""
+    from .frame_selection_service import _in_ranges, _recipe_time_ranges
+
+    recipe = read_json_cached(folder / 'recipe.json')
+    image = folder / 'images/cover.jpg'
+    if (recipe.get('cover_image_status') != 'auto_finished_dish'
+            or recipe.get('cover_image_path') != 'images/cover.jpg'
+            or recipe.get('cover_source_kind') not in (None, '', 'video_frame')
+            or str(recipe.get('source_url', '')).startswith('pdf:')
+            or image.parent.is_symlink() or image.is_symlink()
+            or not image.is_file() or file_sha256(image) != sha256):
+        raise ValueError('原视频封面截图已失效')
+    when = recipe.get('cover_image_time')
+    source = folder / 'source.json'
+    metadata = read_json_cached(source) if source.is_file() else {}
+    duration = metadata.get('duration') if isinstance(metadata, dict) else None
+    if (type(when) not in (int, float) or not math.isfinite(when) or when < 0
+            or not _in_ranges(when, _recipe_time_ranges(recipe))
+            or (type(duration) in (int, float) and math.isfinite(duration) and duration > 0 and when >= duration)):
+        raise ValueError('原视频封面截图缺少有效的本菜时间')
+    return {'original_cover': True, 'time': when, 'sha256': sha256, 'text': _text(text, 250)}
+
+
 def archive_image_path(folder: Path, sibling: str, index: int) -> Path:
     """Locate a screenshot in the reading's archive, never an arbitrary media path."""
     other = _sibling(folder, sibling)
@@ -306,7 +340,7 @@ def _with_captions(folder: Path, lines: list[dict], captions: list[dict]) -> lis
     for caption in captions:
         row = caption['line']
         if (type(row) is not int or not 0 <= row < len(lines)
-                or row in corrected or 'image' in lines[row] or 'original_step' in lines[row] or 'archive_step' in lines[row]
+                or row in corrected or {'image', 'original_step', 'archive_step', 'original_cover'}.intersection(lines[row])
                 or caption['sha256'] != _frame_digest(folder, caption['step'])):
             raise ValueError('画面证据已失效')
         lines[row] = {**lines[row], 'text': _text(caption['text'], 120), 'frame': caption['step']}
@@ -407,6 +441,8 @@ def _source_lines(folder, inputs, frames, *, sibling='', previous=None):
         last_page = None
         anchors = set()
         for frame in frames:
+            if 'original_cover' in frame:
+                raise ValueError('书页不能引用视频封面截图')
             if 'local_page' in frame:
                 line = checked_line(folder, frame)
                 if 'continuation_of' in frame and frame['continuation_of'] not in anchors:
@@ -437,6 +473,15 @@ def _source_lines(folder, inputs, frames, *, sibling='', previous=None):
         if 'local_page' in frame:
             raise ValueError('本地书页需对应 PDF 菜谱')
         marker = {'observation': True} if frame.get('observation') else {}
+        if 'original_cover' in frame:
+            checked = original_cover_caption(folder, sha256=frame.get('sha256'), text=frame.get('text'))
+            if (frame.get('original_cover') is not True or type(frame.get('time')) not in (int, float)
+                    or frame != checked or 'original_cover' in originals):
+                raise ValueError('原视频封面截图的时间、内容或引用无效')
+            originals.add('original_cover')
+            lines.append({'original_cover': True, 'sha256': checked['sha256'], 'text': checked['text'],
+                          'start': checked['time'], 'end': checked['time']})
+            continue
         if 'original_step' in frame or 'archive_step' in frame:
             field = 'archive_step' if 'archive_step' in frame else 'original_step'
             index = frame[field]
@@ -567,6 +612,8 @@ def _reading_document(recipe, reading, tags):
             return f"PDF 第 {line['page']} 页：{line['text']}"
         if 'archive_step' in line:
             return ('同源存档画面观察：' if line.get('observation') else '同源存档画面字幕：') + line['text']
+        if 'original_cover' in line:
+            return '原视频封面字幕：' + line['text']
         if line.get('observation'):
             return '画面观察：' + line['text']
         return ('画面字幕：' if 'frame' in line or 'image' in line or 'original_step' in line else '') + line['text']
@@ -586,7 +633,8 @@ def _reading_document(recipe, reading, tags):
         # Additional evidence should not shift existing step times or change their illustrations.
         primary = set(step_media_refs(reading, step_index))
         eligible = [i for i in refs if i in primary and lines[i].get('timing_step', step_index) == step_index]
-        local = [index for index in eligible if 'archive_step' not in lines[index]] or eligible
+        local = [index for index in eligible if 'archive_step' not in lines[index]
+                 and 'original_cover' not in lines[index]] or eligible
         timed = [index for index in local if 'original_step' not in lines[index] and (
             not lines[index].get('observation') or lines[index].get('timing_step') == step_index)]
         if not timed:
