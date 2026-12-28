@@ -10,6 +10,7 @@ from pathlib import Path
 
 from .file_cache import file_sha256, read_json_cached
 from .llm import complete_markdown_prompt, get_last_llm_error
+from .reading_units import checked_units as validate_units
 from .review_policy import (
     AI_REVIEW_FILE_NAME, _now, archive_review, fingerprint_review_content, fingerprint_review_inputs,
     get_review_state, read_review_inputs,
@@ -191,7 +192,7 @@ def _amount_supported(amount: str, evidence: str) -> bool:
     return re.search(prefix + re.escape(value) + suffix, evidence.translate(_UNITS)) is not None
 
 
-def _validate(data: dict, lines: list[dict]) -> dict:
+def _validate(data: dict, lines: list[dict], *, units=()) -> dict:
     if not isinstance(data, dict) or not isinstance(data.get('questions'), list):
         raise ValueError('整理建议格式错误')
     result = {'title': _text(data.get('title'), 32),
@@ -200,7 +201,7 @@ def _validate(data: dict, lines: list[dict]) -> dict:
         if not isinstance(data.get(section), list):
             raise ValueError(f'缺少 {section}')
         result[section] = []
-        for row in data[section]:
+        for pos, row in enumerate(data[section]):
             if not isinstance(row, list) or len(row) != 3:
                 raise ValueError(f'{section} 条目格式错误')
             name, value, refs = row
@@ -216,6 +217,9 @@ def _validate(data: dict, lines: list[dict]) -> dict:
             if not textual or (section != 'steps' and textual != refs):
                 raise ValueError(f'{name} 的画面观察只能补充已有文字依据的步骤')
             evidence = ' '.join(lines[index]['text'] for index in textual)
+            for check in units:
+                if (section, pos) == (check['section'], check['row']):
+                    evidence += '，' + check['amount']
             if section == 'steps':
                 value = _text(value, 360)
                 if re.fullmatch(r'步骤\s*\d+', name) or not parameters_supported(name + ' ' + value, evidence):
@@ -539,6 +543,8 @@ def _timing_row(reading, index, refs):
 
 def _with_timing(content, lines, saved):
     reading = {**content, 'lines': lines}
+    if 'checked_units' in saved:
+        reading['checked_units'] = saved['checked_units']
     if 'checked_timing' in saved:
         rows = saved['checked_timing']
         if (not isinstance(rows, list) or not 0 < len(rows) <= len(content['steps'])
@@ -548,6 +554,14 @@ def _with_timing(content, lines, saved):
             raise ValueError('步骤时间与引用不一致')
         reading['checked_timing'] = rows
     return reading
+
+
+def _checked_content(inputs, data, lines, saved):
+    units = validate_units(saved['checked_units'], inputs, data, lines) if 'checked_units' in saved else ()
+    content = _validate(data, lines, units=units)
+    if units and content != data:
+        raise ValueError('校读后整理条目不一致')
+    return content
 
 
 def _keep_timing(folder, state, candidate, indices):
@@ -581,7 +595,7 @@ def load_reading(folder: Path, state: dict | None = None) -> dict | None:
             return None
         lines = _source_lines(folder, inputs, reading.get('source_captions', []), sibling=reading['sibling'])
         lines = _with_captions(folder, lines, reading.get('captions', []))
-        return _with_timing(_validate(reading['content'], lines), lines, reading)
+        return _with_timing(_checked_content(inputs, reading['content'], lines, reading), lines, reading)
     except (OSError, ValueError, TypeError, KeyError, IndexError):
         return None
 
@@ -618,15 +632,22 @@ def _reading_document(recipe, reading, tags):
             return '画面观察：' + line['text']
         return ('画面字幕：' if 'frame' in line or 'image' in line or 'original_step' in line else '') + line['text']
 
-    def evidence(refs):
-        return ' / '.join(excerpt(lines[index]) for index in refs)
+    def evidence(section, row, refs):
+        parts = [excerpt(lines[index]) for index in refs]
+        for check in reading.get('checked_units', []):
+            if (section, row) == (check['section'], check['row']):
+                when = _time(lines[check['line']], 'start')
+                parts.append(f"AI 校读（{when:g}秒）“{check['heard']}”为“{check['amount']}”，"
+                             f"同版说明“{check['quote']}” {check['url']}")
+        return ' / '.join(parts)
 
     result = {**recipe, 'title': reading['title'], 'reading_suggestion': True, 'steps': [],
               'uncertain_points': reading['questions'], 'summary_tips': [], 'shopping_list': [],
               'prep_items': [], 'tools': [], 'tags': tags}
     for section in ('ingredients', 'seasonings'):
         result[section] = [{'name': name, 'amount': amount or None, 'source_time': _time(lines[refs[0]], 'start'),
-                            'evidence': evidence(refs)} for name, amount, refs in reading[section]]
+                            'evidence': evidence(section, j, refs)}
+                           for j, (name, amount, refs) in enumerate(reading[section])]
     used = set()
     for step_index, (title, action, refs) in enumerate(reading['steps']):
         refs = sorted(refs, key=lambda index: _time(lines[index], 'start') or 0)
@@ -641,7 +662,8 @@ def _reading_document(recipe, reading, tags):
             timed = [index for index in local if _time(lines[index], 'start') is not None] or local
         start = _time(lines[timed[0]], 'start')
         end = _time(lines[timed[-1]], 'end')
-        step = {'title': title, 'action': action, 'start_time': start, 'end_time': end, 'evidence': evidence(refs)}
+        step = {'title': title, 'action': action, 'start_time': start, 'end_time': end,
+                'evidence': evidence('steps', step_index, refs)}
         if any('page' in lines[index] for index in refs):
             result['steps'].append(step)
             continue
@@ -751,6 +773,7 @@ def checked_intro(reading: dict, intro: dict, *, saved: bool = True) -> dict:
 def prepare_revision(folder: Path, content: dict, *, review_sha256: str, evidence: dict | None = None,
                      checked_info: dict | None = None, checked_images: dict[int, str] | None = None,
                      review_intro: dict | None = None,
+                     checked_units: list[dict] | None = None,
                      keep_step_times: list[int] | None = None,
                      checked_placements: dict[int, tuple[int, str]] | None = None,
                      checked_supplements: dict[int, int] | None = None,
@@ -767,11 +790,16 @@ def prepare_revision(folder: Path, content: dict, *, review_sha256: str, evidenc
     sibling = reading.get('sibling', '')
     inputs = _inputs(folder, sibling, bound_reading=reading)
     lines = _source_lines(folder, inputs, frames, sibling=sibling, previous=state)
-    checked = _validate(content, lines)
+    units = validate_units(checked_units, inputs, content, lines, saved=False) if checked_units is not None else ()
+    checked = _validate(content, lines, units=units)
     revision = {'review_sha256': review_sha256, 'version': VERSION, 'sibling': sibling,
                 'input_fingerprint': review['input_fingerprint'], 'source_fingerprint': fingerprint_review_inputs(inputs),
                 'classification': state['classification'], 'source_captions': frames, 'content': checked}
     candidate = {**checked, 'lines': lines}
+    if units:
+        if checked != content:
+            raise ValueError('校读后整理条目不一致')
+        revision['checked_units'] = candidate['checked_units'] = units
     if keep_step_times is not None:
         revision['checked_timing'] = _keep_timing(folder, state, candidate, keep_step_times)
         candidate['checked_timing'] = revision['checked_timing']
@@ -813,7 +841,8 @@ def save_revision(folder: Path, revision: dict, *, provider: str) -> dict:
     fields = {'review_sha256', 'version', 'sibling', 'input_fingerprint', 'source_fingerprint',
               'classification', 'source_captions', 'content'}
     optional = {'checked_info_sha256': '菜品介绍', 'checked_images_sha256': '步骤图'}
-    allowed = fields | set(optional) | {'checked_placements', 'checked_supplements', 'checked_timing', 'review_intro'}
+    allowed = fields | set(optional) | {'checked_placements', 'checked_supplements', 'checked_timing', 'review_intro',
+                                        'checked_units'}
     if not isinstance(revision, dict) or not fields <= set(revision) <= allowed:
         raise ValueError('整理修订字段无效')
     if 'review_intro' in revision and 'checked_info_sha256' in revision:
@@ -866,7 +895,7 @@ def save_revision(folder: Path, revision: dict, *, provider: str) -> dict:
                 or revision['classification'] != state['classification']):
             raise ValueError('整理期间来源或分类已改变')
         lines = _source_lines(folder, inputs, revision['source_captions'], sibling=revision['sibling'], previous=state)
-        content = _validate(revision['content'], lines)
+        content = _checked_content(inputs, revision['content'], lines, revision)
         candidate = _with_timing(content, lines, revision)
         if 'checked_timing' in candidate:
             rows = candidate['checked_timing']
@@ -900,7 +929,8 @@ def revise_reading(folder: Path, content: dict, *, generated_at: str, captions: 
         frames = [{**caption, 'sha256': _frame_digest(folder, caption['step'])} for caption in captions]
         lines = _source_lines(folder, inputs, reading.get('source_captions', []), sibling=reading['sibling'])
         lines = _with_captions(folder, lines, frames)
-        suggestion = {**reading, 'content': _validate(content, lines), 'captions': frames, 'generated_at': _now()}
+        suggestion = {**reading, 'content': _checked_content(inputs, content, lines, reading),
+                      'captions': frames, 'generated_at': _now()}
         _with_timing(suggestion['content'], lines, suggestion)
         payload = {**current, 'reading_suggestion': suggestion}
         archive_review(folder, current, event='reading_revision')

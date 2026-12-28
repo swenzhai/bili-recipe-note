@@ -56,6 +56,92 @@ def stage_frames(ctx, identities, interval=None, **kwargs):
     return admin_settings.get_settings_operation(ctx, operation['id'])
 
 
+def test_unit_checks_bind_exact_transcript_row_and_version(kitchen, monkeypatch, launch_without_worker, authorize_client):
+    ctx, folder, identity = kitchen
+    original = folder / 'transcript.json'
+    source = {'bvid': 'BV13p411d7oQ', 'uploader': '示范厨房'}
+    atomic_write_json(folder / 'source.json', source)
+    lines = [{'text': '桂皮大约五色', 'start': 1, 'end': 1.5},
+             {'text': '至少腌三小一上', 'start': 1.5, 'end': 2},
+             {'text': '拌匀', 'start': 2, 'end': 3}]
+    atomic_write_json(original, lines)
+    mock_answer(monkeypatch, answer('uncertain'))
+    ai_review.review_recipe(folder)
+    set_ai_review_visibility(folder, 'visible')
+    review = folder / 'recipe.ai-review.json'
+    before = load_ai_review(folder)
+    originals = {p: p.read_bytes() for p in folder.glob('*.json') if p != review}
+    content = {'title': '腌料', 'ingredients': [], 'seasonings': [['桂皮', '五克', [0]]],
+               'steps': [['腌制', '至少腌三小时', [1]], ['搅拌', '拌匀', [2]]], 'questions': []}
+    basis = {**source, 'url': 'https://www.youtube.com/watch?v=abcdefghijk', 'row': 0}
+    spice = {**basis, 'section': 'seasonings', 'line': 0, 'heard': '五色', 'amount': '五克', 'quote': '5克桂皮'}
+    duration = {**basis, 'section': 'steps', 'line': 1, 'heard': '三小一上', 'amount': '三小时', 'quote': '醃制3小時'}
+
+    def prepare(units, dish=content):
+        return reading_review.prepare_revision(folder, dish, review_sha256=file_sha256(review), checked_units=units)
+
+    with pytest.raises(ValueError, match='参数'):
+        prepare(None)
+    with pytest.raises(ValueError, match='参数'):
+        reading_review._validate({**content, 'checked_units': [duration]}, lines)
+    for bad in [{'uploader': '另一位'}, {'bvid': 'BV13p411d7oR'}, {'url': 'https://example.org/'},
+                {'line': 1}, {'row': True}, {'line': False}, {'section': 'other'}, {'row': -1},
+                {'amount': '5克'}, {'heard': '五'}, {'quote': '15克桂皮'}, {'quote': '0.5克桂皮'},
+                {'quote': '1/5克'}, {'quote': '十五克'}, {'quote': '5斤桂皮'}, {'quote': ''}, {'extra': 1}]:
+        with pytest.raises(ValueError, match='校读|单位'):
+            prepare([{**spice, **bad}, duration])
+    with pytest.raises(ValueError, match='重复'):
+        prepare([spice, spice, duration])
+    unrelated = deepcopy(content)
+    unrelated['steps'][1] = ['另一步', '拌匀三小时', [1, 2]]
+    with pytest.raises(ValueError, match='参数'):
+        prepare([spice, duration], unrelated)
+    # The corroborating quote cannot supply another quantity or an unrelated temperature.
+    other = deepcopy(content)
+    other['steps'][0][1] += '，再加热到80度'
+    with pytest.raises(ValueError, match='参数'):
+        prepare([spice, {**duration, 'quote': '腌3小时，80度'}], other)
+    revision = prepare([spice, duration])
+    for field in ('quote', 'sha256'):
+        changed = deepcopy(revision)
+        changed['checked_units'][0][field] += 'x'
+        with pytest.raises(ValueError, match='引用'):
+            reading_review.save_revision(folder, changed, provider='codex')
+    assert load_ai_review(folder) == before
+    task = ai_review_runner.start_ai_review_batch(ctx.root, only_pending=False, reading=True,
+                                                 reading_revisions={folder: revision})
+    result = ai_review_runner.run_ai_review_batch(ctx.root, task['batch_id'], task['run_token'])
+    assert result['completed'] == 1, result
+    saved = load_ai_review(folder)
+    assert all(saved[key] == value for key, value in before.items())
+    assert list_review_history(folder)[0]['review'] == before
+    assert all(p.read_bytes() == data for p, data in originals.items())
+    assert ctx.store.index_recipes(pending_only=True)['indexed'] == 1
+    mobile = ctx.store.recipe_details([identity])[0]
+    app = create_app(ctx.store.project_root, out_dir=ctx.root, start_background_indexer=False)
+    with TestClient(app) as client:
+        authorize_client(client)
+        detail = client.get(f'/api/admin/v1/recipes/{identity}').json()
+        for doc in (mobile, detail['reading_recipe']):
+            assert doc['seasonings'][0]['amount'] == '五克'
+            assert '桂皮大约五色' in doc['seasonings'][0]['evidence']
+            step = doc['steps'][0]
+            assert step['start_time'] == 1.5 and '三小时' in step['action']
+            assert all(s in step['evidence'] for s in ['至少腌三小一上', 'AI 校读', '1.5秒', duration['url']])
+            assert 'AI 校读' not in doc['steps'][1]['evidence']
+    damaged = deepcopy(saved)
+    damaged['reading_suggestion']['content']['seasonings'][0][0] = '另一种香料'
+    atomic_write_json(review, damaged)
+    assert not reading_review.load_reading(folder)
+    ctx.store.index_recipes(pending_only=True)
+    assert ctx.store.recipe_details([identity])[0]['steps'][0]['action'] == '下锅炒'
+    atomic_write_json(review, saved)
+    ctx.store.index_recipes(pending_only=True)
+    assert ctx.store.recipe_details([identity])[0]['steps'] == mobile['steps']
+    atomic_write_json(original, [{**lines[0], 'text': '桂皮十五色'}, *lines[1:]])
+    assert not reading_review.load_reading(folder)
+
+
 def test_context_from_recap_keeps_step_times_original_and_supplement(
         kitchen, monkeypatch, launch_without_worker):
     ctx, folder, identity = kitchen
