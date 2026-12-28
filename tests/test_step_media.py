@@ -56,6 +56,82 @@ def stage_frames(ctx, identities, interval=None, **kwargs):
     return admin_settings.get_settings_operation(ctx, operation['id'])
 
 
+def test_context_from_recap_keeps_step_times_original_and_supplement(
+        kitchen, monkeypatch, launch_without_worker):
+    ctx, folder, identity = kitchen
+    recipe = read_json(folder / 'recipe.json')
+    photo = folder / 'pan.jpg'
+    Image.new('RGB', (32, 32), 'red').save(photo)
+    recipe['steps'][0].update(screenshot_path=photo.name, screenshot_time=2.1)
+    atomic_write_json(folder / 'recipe.json', recipe)
+    cues = [{'text': '把鸡蛋搅匀', 'start': 1, 'end': 1.8},
+            {'text': '鸡蛋下锅炒', 'start': 1.8, 'end': 2.5},
+            {'text': '打蛋时加少许盐', 'start': 2.5, 'end': 3}]
+    atomic_write_json(folder / 'transcript.json', cues)
+    mock_answer(monkeypatch, answer('uncertain'))
+    ai_review.review_recipe(folder)
+    set_ai_review_visibility(folder, 'visible')
+    review = folder / 'recipe.ai-review.json'
+    content = {'title': '炒鸡蛋', 'ingredients': [['鸡蛋', '', [0]]], 'seasonings': [], 'questions': [],
+               'steps': [['打蛋', '把鸡蛋搅匀', [0]], ['炒蛋', '鸡蛋下锅炒', [1]]]}
+    before = reading_review.prepare_revision(folder, content, review_sha256=file_sha256(review))
+    previous = reading_review.save_revision(folder, before, provider='codex')
+    info = dish_info.generate_dish_info(folder, prepared=dish_info.prepare_dish_info(
+        folder, summary='鸡蛋炒制。', method='把鸡蛋下锅炒。'))
+    ctx.store.index_recipes()
+    operation = stage_frames(ctx, [identity], interval=0.5)
+    frame, = step_media.publish_steps(ctx, operation['id'], identity, {0: 1})
+    images = {0: frame['sha256']}
+    originals = {p: p.read_bytes() for p in [folder / 'recipe.json', folder / 'transcript.json', photo,
+                 folder / '.step-media/steps.json', step_media.image_path(folder, frame['sha256'])]}
+    revised = deepcopy(content)
+    revised['steps'][0] = ['打蛋', '加少许盐把鸡蛋搅匀', [0, 2]]
+
+    def prepare(keep, dish=revised, **options):
+        return reading_review.prepare_revision(folder, dish, review_sha256=file_sha256(review),
+                                               keep_step_times=keep, **options)
+
+    with pytest.raises(ValueError, match='原有配图'):
+        prepare(None, checked_images=images)
+    for bad in [[], [False], [-1], [2], [1], [0, 0], '0']:
+        with pytest.raises(ValueError, match='步骤'):
+            prepare(bad)
+    with pytest.raises(ValueError, match='步骤'):
+        prepare([0], {**revised, 'steps': [['打蛋', '加盐', [2]]]})
+    with pytest.raises(ValueError, match='参数'):
+        prepare([0], {**revised, 'steps': [['打蛋', '打蛋10分钟', [0, 2]]]})
+    for invalid in [None, [], [{'step': False, 'refs': [0]}], [{'step': 0, 'refs': [True]}], [None]]:
+        with pytest.raises(ValueError):
+            reading_review.save_revision(folder, {**prepare([0]), 'checked_timing': invalid}, provider='codex')
+    forged = prepare([0])
+    forged['checked_timing'] = [reading_review._timing_row({**revised, 'lines': cues}, 0, [2])]
+    with pytest.raises(ValueError, match='原整理稿'):
+        reading_review.save_revision(folder, forged, provider='codex')
+    assert load_ai_review(folder) == previous
+    revision = prepare([0], checked_images=images, checked_info=info)
+    task = ai_review_runner.start_ai_review_batch(ctx.root, reading=True, reading_revisions={folder: revision},
+                                                 only_pending=False)
+    done = ai_review_runner.run_ai_review_batch(ctx.root, task['batch_id'], task['run_token'])
+    assert done['completed'] == 1, done
+    saved = load_ai_review(folder)
+    assert saved['visibility_override'] == 'visible'
+    assert dish_info.load_dish_info(folder) == info
+    assert reading_review.save_revision(folder, revision, provider='codex') == saved
+    assert list_review_history(folder)[0]['review'] == previous
+    assert all(p.read_bytes() == old for p, old in originals.items())
+    assert ctx.store.index_recipes(pending_only=True)['indexed'] == 1
+    first, second = ctx.store.recipe_details([identity])[0]['steps']
+    assert first['image_sha256'] == images[0] and second['image_sha256'] == file_sha256(photo)
+    assert (first['start_time'], first['end_time']) == (1, 1.8)
+    assert cues[2]['text'] in first['evidence']
+    assert prepare([0])['checked_timing'] == revision['checked_timing']
+    cues[2]['text'] = '片尾内容变了'
+    atomic_write_json(folder / 'transcript.json', cues)
+    assert reading_review.load_reading(folder) is None
+    ctx.store.index_recipes(pending_only=True)
+    assert len(ctx.store.recipe_details([identity])[0]['steps']) == 1
+
+
 def test_inspected_screenshot_follows_its_cue_in_menu_without_replacing_other_images(
         kitchen, monkeypatch, launch_without_worker):
     ctx, folder, identity = kitchen

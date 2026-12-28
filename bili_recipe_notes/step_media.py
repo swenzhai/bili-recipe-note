@@ -534,7 +534,7 @@ def verified_images(folder, document, fingerprint):
 
 def _arrange_supplements(images, document, reading, moves, together=None):
     """Project verified video frames onto individually checked reading steps."""
-    from .reading_review import _time
+    from .reading_review import _time, step_media_refs
 
     if not isinstance(moves, list) or not 0 < len(moves) <= len(images):
         raise ValueError('补充步骤图对应关系无效')
@@ -555,7 +555,7 @@ def _arrange_supplements(images, document, reading, moves, together=None):
             raise ValueError('不能调整书页摘图的步骤')
         _check_step(document, dest, {**frame, 'step': dest}, alongside_original=dest in together)
         when = frame['time']
-        lines = (reading['lines'][index] for index in reading['steps'][dest][2])
+        lines = (reading['lines'][index] for index in step_media_refs(reading, dest))
         if not any((line.get('image') == frame['sha256'] and _time(line, 'start') == when) or (
                 'image' not in line and _time(line, 'start') is not None and _time(line, 'end') is not None
                 and _time(line, 'start') <= when < _time(line, 'end')) for line in lines):

@@ -334,8 +334,8 @@ def _retained_keys(reading, active):
                 yield frame['retained_fingerprint']
             continue
         yield _retained_fingerprint(frame, source)
-        for step, (_, _, refs) in enumerate(active['steps']):
-            if offset + index in refs:
+        for step in range(len(active['steps'])):
+            if offset + index in step_media_refs(active, step):
                 yield _retained_fingerprint({**frame, 'timing_step': step}, source)
 
 
@@ -467,6 +467,60 @@ def _source_lines(folder, inputs, frames, *, sibling='', previous=None):
     return lines
 
 
+def step_media_refs(reading: dict, step: int) -> list[int]:
+    """Secondary citations are evidence, not additional footage of this step."""
+    for row in reading.get('checked_timing', []):
+        if row['step'] == step:
+            return row['refs']
+    return reading['steps'][step][2]
+
+
+def _timing_row(reading, index, refs):
+    if (type(index) is not int or not 0 <= index < len(reading['steps'])
+            or not isinstance(refs, list) or not refs or not all(type(i) is int for i in refs)
+            or refs != sorted(set(refs))):
+        raise ValueError('保留时间的步骤或引用无效')
+    step = reading['steps'][index]
+    if not set(refs) < set(step[2]):
+        raise ValueError('保留时间时须保留原步骤依据并补充引用')
+    lines = reading['lines']
+    if (any('page' in lines[i] for i in step[2])
+            or not any(_time(lines[i], 'start') is not None and not lines[i].get('observation') for i in refs)
+            or any(lines[i].get('timing_step') == index for i in set(step[2]) - set(refs))):
+        raise ValueError('不能保留该步骤的画面时间')
+    binding = hashlib.sha256(json.dumps([index, step, refs], ensure_ascii=False).encode()).hexdigest()
+    return {'step': index, 'refs': refs, 'step_sha256': binding}
+
+
+def _with_timing(content, lines, saved):
+    reading = {**content, 'lines': lines}
+    if 'checked_timing' in saved:
+        rows = saved['checked_timing']
+        if (not isinstance(rows, list) or not 0 < len(rows) <= len(content['steps'])
+                or any(not isinstance(row, dict) or row != _timing_row(reading, row.get('step'), row.get('refs'))
+                       for row in rows)
+                or len({row['step'] for row in rows}) != len(rows)):
+            raise ValueError('步骤时间与引用不一致')
+        reading['checked_timing'] = rows
+    return reading
+
+
+def _keep_timing(folder, state, candidate, indices):
+    active = load_reading(folder, state)
+    if (not active or not isinstance(indices, list) or not indices
+            or not all(type(i) is int and 0 <= i < len(active['steps']) for i in indices)
+            or len(set(indices)) != len(indices)):
+        raise ValueError('需要已核对时间的原整理稿步骤')
+    rows = []
+    for index in indices:
+        refs = step_media_refs(active, index)
+        row = _timing_row(candidate, index, refs)
+        if any(active['lines'][i] != candidate['lines'][i] for i in refs):
+            raise ValueError('原步骤的时间或证据已改变')
+        rows.append(row)
+    return rows
+
+
 def load_reading(folder: Path, state: dict | None = None) -> dict | None:
     state = state or get_review_state(folder)
     review = state['ai_review'] or {}
@@ -482,7 +536,7 @@ def load_reading(folder: Path, state: dict | None = None) -> dict | None:
             return None
         lines = _source_lines(folder, inputs, reading.get('source_captions', []), sibling=reading['sibling'])
         lines = _with_captions(folder, lines, reading.get('captions', []))
-        return {**_validate(reading['content'], lines), 'lines': lines}
+        return _with_timing(_validate(reading['content'], lines), lines, reading)
     except (OSError, ValueError, TypeError, KeyError, IndexError):
         return None
 
@@ -530,7 +584,8 @@ def _reading_document(recipe, reading, tags):
     for step_index, (title, action, refs) in enumerate(reading['steps']):
         refs = sorted(refs, key=lambda index: _time(lines[index], 'start') or 0)
         # Additional evidence should not shift existing step times or change their illustrations.
-        eligible = [index for index in refs if lines[index].get('timing_step', step_index) == step_index]
+        primary = set(step_media_refs(reading, step_index))
+        eligible = [i for i in refs if i in primary and lines[i].get('timing_step', step_index) == step_index]
         local = [index for index in eligible if 'archive_step' not in lines[index]] or eligible
         timed = [index for index in local if 'original_step' not in lines[index] and (
             not lines[index].get('observation') or lines[index].get('timing_step') == step_index)]
@@ -593,7 +648,7 @@ def _place_screenshots(folder, reading, document, placements):
         if (source in sources or index in targets or index in reserved or source == index
                 or steps[index].get('caption_frames') or steps[source]['screenshot_time'] != row['time']):
             raise ValueError('步骤图对应关系重复或冲突')
-        refs = (reading['lines'][ref] for ref in reading['steps'][index][2])
+        refs = (reading['lines'][ref] for ref in step_media_refs(reading, index))
         if not any(line.get('original_step', line.get('frame')) == original or (
                 _time(line, 'start') is not None and _time(line, 'end') is not None
                 and _time(line, 'start') <= row['time'] < _time(line, 'end')) for line in refs):
@@ -612,6 +667,7 @@ def _place_screenshots(folder, reading, document, placements):
 
 def prepare_revision(folder: Path, content: dict, *, review_sha256: str, evidence: dict | None = None,
                      checked_info: dict | None = None, checked_images: dict[int, str] | None = None,
+                     keep_step_times: list[int] | None = None,
                      checked_placements: dict[int, tuple[int, str]] | None = None,
                      checked_supplements: dict[int, int] | None = None,
                      grouped_steps: list[int] | None = None) -> dict:
@@ -631,21 +687,24 @@ def prepare_revision(folder: Path, content: dict, *, review_sha256: str, evidenc
     revision = {'review_sha256': review_sha256, 'version': VERSION, 'sibling': sibling,
                 'input_fingerprint': review['input_fingerprint'], 'source_fingerprint': fingerprint_review_inputs(inputs),
                 'classification': state['classification'], 'source_captions': frames, 'content': checked}
+    candidate = {**checked, 'lines': lines}
+    if keep_step_times is not None:
+        revision['checked_timing'] = _keep_timing(folder, state, candidate, keep_step_times)
+        candidate['checked_timing'] = revision['checked_timing']
     if checked_placements is not None:
         if not isinstance(checked_placements, dict) or not all(
                 isinstance(pair, tuple) and len(pair) == 2 for pair in checked_placements.values()):
             raise ValueError('请按整理稿步骤提供原步骤编号和截图摘要')
         placements = [_placement(folder, checked['steps'], i, *pair) for i, pair in checked_placements.items()]
-        reading = {**checked, 'lines': lines}
-        document = _reading_document(read_json_cached(folder / 'recipe.json'), reading, review['tags'])
-        _place_screenshots(folder, reading, document, placements)
+        document = _reading_document(read_json_cached(folder / 'recipe.json'), candidate, review['tags'])
+        _place_screenshots(folder, candidate, document, placements)
         revision['checked_placements'] = placements
     if checked_info is not None:
         from .dish_info import checked_info_digest
 
         if not isinstance(checked_info, dict):
             raise ValueError('请提供已核对的完整菜品介绍')
-        revision['checked_info_sha256'] = checked_info_digest(folder, {**checked, 'lines': lines}, expected=checked_info)
+        revision['checked_info_sha256'] = checked_info_digest(folder, candidate, expected=checked_info)
     if checked_images is not None:
         from .step_media import checked_images_digest
 
@@ -666,7 +725,7 @@ def save_revision(folder: Path, revision: dict, *, provider: str) -> dict:
     fields = {'review_sha256', 'version', 'sibling', 'input_fingerprint', 'source_fingerprint',
               'classification', 'source_captions', 'content'}
     optional = {'checked_info_sha256': '菜品介绍', 'checked_images_sha256': '步骤图'}
-    allowed = fields | set(optional) | {'checked_placements', 'checked_supplements'}
+    allowed = fields | set(optional) | {'checked_placements', 'checked_supplements', 'checked_timing'}
     if not isinstance(revision, dict) or not fields <= set(revision) <= allowed:
         raise ValueError('整理修订字段无效')
     for key, label in optional.items():
@@ -716,10 +775,15 @@ def save_revision(folder: Path, revision: dict, *, provider: str) -> dict:
             raise ValueError('整理期间来源或分类已改变')
         lines = _source_lines(folder, inputs, revision['source_captions'], sibling=revision['sibling'], previous=state)
         content = _validate(revision['content'], lines)
+        candidate = _with_timing(content, lines, revision)
+        if 'checked_timing' in candidate:
+            rows = candidate['checked_timing']
+            if rows != _keep_timing(folder, state, candidate, [row['step'] for row in rows]):
+                raise ValueError('步骤时间与原整理稿不符')
         if 'checked_info_sha256' in revision:
             from .dish_info import checked_info_digest
 
-            checked_info_digest(folder, {**content, 'lines': lines}, expected=revision['checked_info_sha256'])
+            checked_info_digest(folder, candidate, expected=revision['checked_info_sha256'])
         reading = {**suggestion, 'content': content, 'provider': provider, 'generated_at': _now()}
         archive_review(folder, current, event='reading_revision')
         payload = {**current, 'reading_suggestion': reading}
@@ -743,6 +807,7 @@ def revise_reading(folder: Path, content: dict, *, generated_at: str, captions: 
         lines = _source_lines(folder, inputs, reading.get('source_captions', []), sibling=reading['sibling'])
         lines = _with_captions(folder, lines, frames)
         suggestion = {**reading, 'content': _validate(content, lines), 'captions': frames, 'generated_at': _now()}
+        _with_timing(suggestion['content'], lines, suggestion)
         payload = {**current, 'reading_suggestion': suggestion}
         archive_review(folder, current, event='reading_revision')
         atomic_write_json(target, payload, backup=False)
