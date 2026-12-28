@@ -16,6 +16,7 @@ _NUMERIC = r'\d一二三四五六七八九十百千万萬零半两兩点'
 _PREFIX = rf'(?<![{_NUMERIC}])(?<![{_NUMERIC}][.．/])(?<!分之)'
 _SUFFIX = r'(?![0-9]|[.．/][0-9])'
 _SOURCE = re.compile(r'https://www\.youtube\.com/watch\?v=[A-Za-z0-9_-]{11}')
+_VIDEO_REPLY = re.compile(r'https://www\.bilibili\.com/video/(BV[A-Za-z0-9]{10})/#reply[1-9]\d*')
 _RECIPE_SOURCE = re.compile(
     r'https://(?:m\.xiachufang\.com/recipe/[0-9]{8,10}/|k\.sina\.cn/article_[0-9]+_[a-z0-9]+\.html\?from=food)'
 )
@@ -92,6 +93,59 @@ def _ingredient_list(record, item, cues, quote):
     if len(matches) != 1 or matches[0][0] != record['heard'] or matches[0][2] != item[0]:
         raise ValueError('连续配菜的名称、顺序或克数不匹配')
     return matches[0][1], '克'
+
+
+def _weighed_seasoning(record, item, cues, quote):
+    """Check a short weighing utterance and the corresponding entry in a written formula."""
+    if record['section'] != 'seasonings':
+        return None
+    index, heard = record['line'], record['heard']
+    weight = re.fullmatch(r'([一二三四五六七八九两]|[1-9]\d*)[颗顆](半?)', heard)
+    if not weight:
+        return None
+    name = item[0]
+    if name not in ('盐', '糖', '味精', '香醋', '香油', '酱油', '黄酒（料酒）'):
+        return None
+    raw = cues[index]['text']
+    _check_phrase(heard, raw, quote)
+    digits = _SINGLE.get(weight[1], weight[1]) + ('.5' if weight[2] else '')
+    literal = re.escape(heard)
+    text = re.sub(r'\s+', '', raw).strip('。，')
+    written = '黄酒' if name == '黄酒（料酒）' else name
+    # Do not accept a different product (e.g. 盐水), a range, or the tail of a decimal.
+    entry = re.escape(digits + '克' + written)
+    if not re.search(r'(?:^|[，、,放加和入])' + entry + r'(?=[，、,。和；]|$)', quote):
+        if quote != f'{written}（{digits}克）':
+            return None
+
+    def cited(offset):
+        j = index + offset
+        return cues[j]['text'] if 0 <= j < len(cues) and j in item[2] else ''
+
+    if name == '盐' and text in (heard, '大概就是' + heard):
+        if cited(-1) not in ('盐', '就是盐的话'):
+            raise ValueError('单独报数时必须引用紧接在前面的调料名')
+    elif name == '味精' and text == heard + '围巾':
+        # The name is also mistranscribed. Only accept it within the same
+        # ordered seasoning sequence, with the next weight independently matched.
+        salt = re.fullmatch(r'([一二三四五六七八九两])颗', cited(2))
+        if (not salt or cited(1) != '盐' or not cited(3).startswith('胡椒粉')
+                or not re.search(entry + '、' + _SINGLE[salt[1]] + r'克盐、\d+(?:\.\d+)?克胡椒粉', quote)):
+            raise ValueError('调料名称误转时须逐一核对相邻的盐量和胡椒粉顺序')
+    elif name == '酱油' and text == heard + '酵油':
+        if (cited(-1) != '糖和醋是一比一' or '香油' not in cited(1)
+                or not re.search(r'^(\d+)克糖、\d+克盐、\1克白醋、' + entry + r'和\d+克香油', quote)):
+            raise ValueError('酱油需与糖醋比例及香油的顺序同时核对')
+    elif name == '黄酒（料酒）' and text == '大约有' + heard + '料酒':
+        if ('料酒' not in cited(-2) or '胡椒粉' not in cited(-4)
+                or '克胡椒粉、' + entry not in quote):
+            raise ValueError('酒的品种和克数须与相邻的调味顺序吻合')
+    elif not (re.fullmatch(r'(?:来|夹上|哥他有)?' + literal + re.escape(name) + '吧?', text)
+              or re.fullmatch(r'(?:最后加入)?' + re.escape(name) + r'(?:我也割|还割)?' + literal + '(?:左右)?', text)):
+        return None
+    # Do not silently make an estimated amount exact.
+    approx = '约' if text.startswith(('大约', '大概')) or text.endswith('左右') else ''
+    return approx + (digits if weight[2] else weight[1]), '克'
 
 
 def _verify_seasoning(record, item, cue, number, quote):
@@ -237,7 +291,9 @@ def _verify_unit(record, inputs, content, lines):
     section, row, index = record['section'], record['row'], record['line']
     source = inputs['source']
     heard = record['heard'].translate(_CHINESE)
+    reply = _VIDEO_REPLY.fullmatch(record['url'])
     verified_link = _SOURCE.fullmatch(record['url']) or (
+        reply and reply[1] == record['bvid'] and section == 'seasonings' and heard.endswith(('颗', '颗半'))) or (
         (heard.endswith('颗') or heard in ('50成热', '保持中和', '转中途') or re.fullmatch('时[1-9]克', heard))
         and _RECIPE_SOURCE.fullmatch(record['url']))
     if (not re.fullmatch(r'BV[A-Za-z0-9]{10}', record['bvid']) or record['bvid'] != source.get('bvid')
@@ -256,7 +312,10 @@ def _verify_unit(record, inputs, content, lines):
         raise ValueError('校读单位须直接引用带时间的原始字幕')
     quote = record['quote'].translate(_CHINESE)
     quote = re.sub(r'(?<=\d)g(?=盐|蜂蜜|泡打粉)', '克', quote)
-    if section == 'ingredients' and heard.endswith('颗'):
+    weighed = _weighed_seasoning(record, item, inputs['transcript'], quote)
+    if weighed:
+        number, unit = weighed
+    elif section == 'ingredients' and heard.endswith('颗'):
         number, unit = _ingredient_list(record, item, inputs['transcript'], quote)
     elif heard in ('保持中和', '转中途'):
         number, unit = _heat_reading(record, item, inputs['transcript'], quote)
@@ -267,7 +326,7 @@ def _verify_unit(record, inputs, content, lines):
         number, unit = heard[:-1], '克'
     else:
         number, unit = _context_reading(record, item, cue['text'], quote)
-    if (heard.endswith('颗') and section != 'ingredients') or heard.endswith('个'):
+    if not weighed and ((heard.endswith('颗') and section != 'ingredients') or heard.endswith('个')):
         _verify_seasoning(record, item, cue, number, quote)
     if record['heard'].endswith('熟'):
         # 熟 may actually describe doneness. Require a matching named sauce in both

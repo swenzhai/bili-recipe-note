@@ -194,6 +194,62 @@ def test_contextual_readings_require_action_in_both_sources_and_the_same_food(li
         verify()
 
 
+@pytest.mark.parametrize('sentences,index,heard,name,amount,quote', [
+    (['来两颗盐吧'], 0, '两颗', '盐', '两克', '胡椒粉、2克鹽、少量醬油'),
+    (['夹上八颗味精'], 0, '八颗', '味精', '八克', '3克糖、8克味精'),
+    (['味精三颗左右'], 0, '三颗', '味精', '约三克', '3克味精'),
+    (['盐', '两颗'], 1, '两颗', '盐', '两克', '2克鹽'),
+    (['就是盐的话', '大概就是两颗'], 1, '两颗', '盐', '约两克', '2克鹽'),
+    (['两颗半盐'], 0, '两颗半', '盐', '2.5克', '2.5克鹽、2.5克糖'),
+    (['糖我也割两颗半'], 0, '两颗半', '糖', '2.5克', '2.5克鹽、2.5克糖'),
+    (['三颗围巾', '盐', '两颗', '胡椒粉就一点'], 0, '三颗', '味精', '三克', '3克味精、2克鹽、0.5克胡椒粉'),
+    (['胡椒粉', '加点料酒', '加点料酒', '抓匀', '大约有五颗料酒'], 4, '五颗', '黄酒（料酒）', '约五克',
+     '0.5克胡椒粉、5克黃酒'),
+    (['糖和醋是一比一', '两颗酵油', '放一点香油'], 1, '两颗', '酱油', '两克',
+     '70克糖、5克鹽、70克白醋、2克醬油和1克香油'),
+    (['最后加入香醋两颗'], 0, '两颗', '香醋', '两克', '香醋（2克）'),
+])
+def test_weighed_condiment_requires_the_right_utterance_and_written_entry(sentences, index, heard, name,
+                                                                         amount, quote):
+    from bili_recipe_notes.reading_units import checked_units
+
+    source = {'bvid': 'BV13p411d7oQ', 'uploader': '示范厨房'}
+    cues = [{'text': s, 'start': j * 2.5} for j, s in enumerate(sentences)]
+    data = {'recipe': {}, 'source': source, 'transcript': cues}
+    url = 'https://www.youtube.com/watch?v=abcdefghijk'
+    if name == '香醋':
+        url = 'https://www.bilibili.com/video/BV13p411d7oQ/#reply12345678'
+    record = {**source, 'url': url, 'row': 0, 'section': 'seasonings', 'line': index, 'heard': heard,
+              'amount': amount, 'quote': quote}
+    row = [name, amount, list(range(len(cues)))]
+    recipe = {'seasonings': [row]}
+
+    def verify(**changes):
+        return checked_units([{**record, **changes}], data, recipe, cues, saved=False)
+
+    saved = verify()
+    assert checked_units(saved, data, recipe, cues) == saved
+    for wrong in ('大蒜（2克）', '12克盐', '2克盐水', '1-2克盐', '0.2克盐', '8克味精水', '12.5克糖'):
+        with pytest.raises(ValueError):
+            verify(quote=wrong)
+    for tail in ('BV13p411d7oP/#reply1234', 'BV13p411d7oQ/#reply1?url=x', 'BV13p411d7oQ/'):
+        with pytest.raises(ValueError):
+            verify(url='https://www.bilibili.com/video/' + tail)
+    if len(sentences) > 1:
+        row[2] = [index]
+        with pytest.raises(ValueError):
+            verify()
+        row[2] = list(range(len(cues)))
+    if amount.startswith('约'):
+        row[1] = amount[1:]
+        with pytest.raises(ValueError):
+            verify(amount=row[1])
+        row[1] = amount
+    cues[index]['text'] = '大蒜' + heard + '盐适量'
+    with pytest.raises(ValueError):
+        verify()
+
+
 def test_powder_measure_keeps_the_number_bound_to_the_named_powder():
     from bili_recipe_notes.reading_units import checked_units
 
