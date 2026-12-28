@@ -147,6 +147,9 @@ def test_contextual_readings_require_action_in_both_sources_and_the_same_food(li
 
 @pytest.mark.parametrize('line,heard,amount,quote,action,wrong', [
     ('有六颗味精', '六颗', '六克', '加6克味精', '虾皮先拌味精六克', '大蒜六颗味精适量'),
+    ('加入一颗白糖提鲜', '一颗', '一克', '白糖（1克）', '放白糖一克', '加一颗冰糖'),
+    ('加一颗盐', '一颗', '一克', '加1g鹽', '放盐一克', '加一颗盐焗蛋'),
+    ('差不多有割了25个蜂蜜', '25个', '25克', '25g蜂蜜', '拌入蜂蜜25克', '加了25个蜂蜜蛋糕'),
     ('切记必须保持中和', '保持中和', '中火', '保持中火防止炒糊', '中火干炒辣椒', '用糖中和咸味'),
     ('黄骨鱼下锅转中途煎两分钟', '转中途', '中火', '黄骨鱼下锅转中火煎2分钟',
      '黄骨鱼下锅，转中火煎两分钟。', '黄骨鱼下锅转中途煎三分钟'),
@@ -183,6 +186,36 @@ def test_heat_and_inverted_condiment_corrections_bind_context(line, heard, amoun
             item['steps'][0][2] = indexes
             with pytest.raises(ValueError):
                 verify()
+
+
+def test_weighed_ingredients_require_ordered_run_and_separate_reference_for_each_row():
+    from bili_recipe_notes.reading_units import checked_units
+
+    source = {'bvid': 'BV13p411d7oQ', 'uploader': '示范厨房'}
+    names = ['豆芽', '葱', '韭黄', '洋葱']
+    read_as = ['刀牙', '葱', '煮黄', '洋葱']
+    digits = ['100', '50', '50', '50']
+    cues = [{'text': d + ' 颗的' + name, 'start': i} for i, (d, name) in enumerate(zip(digits, read_as))]
+    inputs = {'recipe': {}, 'source': source, 'transcript': cues}
+    item = {'ingredients': [[name, d + '克', [i]] for i, (d, name) in enumerate(zip(digits, names))]}
+    quote = '100克豆芽，50克蔥，50克韭黃，50克洋蔥'
+    records = [{**source, 'url': 'https://www.youtube.com/watch?v=abcdefghijk', 'row': i, 'section': 'ingredients',
+                'line': i, 'heard': d + ' 颗', 'amount': d + '克', 'quote': quote} for i, d in enumerate(digits)]
+    saved = checked_units(records, inputs, item, cues, saved=False)
+    assert checked_units(saved, inputs, item, cues) == saved
+    for bad in ('50克蔥', quote.replace('100克', '1100克'), quote.replace('50克', '50颗'),
+                quote.replace('蔥，50克韭黃', '韭黃，50克蔥'), quote.replace('洋蔥', '大蒜')):
+        with pytest.raises(ValueError):
+            checked_units([{**records[1], 'quote': bad}], inputs, item, cues, saved=False)
+    with pytest.raises(ValueError):
+        checked_units([{**records[1], 'line': 3}], inputs, item, cues, saved=False)
+    item['ingredients'][1][0] = '洋葱'
+    with pytest.raises(ValueError):
+        checked_units(records, inputs, item, cues, saved=False)
+    item['ingredients'][1][0] = '葱'
+    cues[0]['text'] = '100 颗的大蒜'
+    with pytest.raises(ValueError):
+        checked_units([saved[1]], inputs, item, cues)
 
 
 def _uncertain_reading(monkeypatch, tmp_path):
