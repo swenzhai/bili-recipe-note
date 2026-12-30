@@ -20,6 +20,7 @@ _VIDEO_REPLY = re.compile(r'https://www\.bilibili\.com/video/(BV[A-Za-z0-9]{10})
 _RECIPE_SOURCE = re.compile(
     r'https://(?:m\.xiachufang\.com/recipe/[0-9]{8,10}/|k\.sina\.cn/article_[0-9]+_[a-z0-9]+\.html\?from=food)'
 )
+_PREP_WEIGHT = re.compile(r'(?:几|[1-9][0-9]?)克')
 _FIELDS = {'section', 'row', 'line', 'heard', 'amount', 'bvid', 'uploader', 'quote', 'url'}
 _CHINESE = str.maketrans('時鐘兩醬薑顆壓鍋蔥黃鹽', '时钟两酱姜颗压锅葱黄盐')
 
@@ -245,6 +246,29 @@ def _spoken_weight(record, item, cues, quote):
     raise ValueError('口述重量须与上下文、同版用量和整理条目相符')
 
 
+def _prep_count(record, item, text, quote):
+    """克 and 颗 are both plausible. Bind the count to one complete preparation line."""
+    heard = record['heard']
+    _check_phrase(heard, text, quote)
+    if item[2] != [record['line']]:
+        raise ValueError('校读颗数须单独引用备料原句')
+    if (record['section'] == 'seasonings' and item[0] == '青花椒' and heard == '几克'
+            and text == '准备几克青花椒放入碗中备用' and quote == '准备几颗青花椒放入碗中备用'):
+        return '几', '颗'
+    cut = re.fullmatch(r'准备大蒜' + re.escape(heard) + r'(切成小粒|剁碎)备用', text)
+    if not cut or record['section'] != 'ingredients' or item[0] != '大蒜':
+        raise ValueError('校读颗数须核对相同食材和备料动作')
+    count = heard[:-1]
+    # A named but unquantified list entry can only restore an unquantified count.
+    # Numeric changes also require the same cut in the author's instructions.
+    quote = quote.replace('幾', '几')
+    if count == '几' and quote == '大蒜（几颗）':
+        return count, '颗'
+    if quote not in (f'准备大蒜（{count}颗）{cut[1]}备用', f'准备大蒜{count}颗{cut[1]}备用'):
+        raise ValueError('大蒜的数量、单位和切法须与同版原句吻合')
+    return count, '颗'
+
+
 def _context_reading(record, item, text, quote):
     """An isolated numeral is insufficient for these errors. Match the action as well."""
     heard = record['heard']
@@ -291,10 +315,12 @@ def _verify_unit(record, inputs, content, lines):
     section, row, index = record['section'], record['row'], record['line']
     source = inputs['source']
     heard = record['heard'].translate(_CHINESE)
+    prep_weight = _PREP_WEIGHT.fullmatch(heard)
     reply = _VIDEO_REPLY.fullmatch(record['url'])
     verified_link = _SOURCE.fullmatch(record['url']) or (
         reply and reply[1] == record['bvid'] and section == 'seasonings' and heard.endswith(('颗', '颗半'))) or (
-        (heard.endswith('颗') or heard in ('50成热', '保持中和', '转中途') or re.fullmatch('时[1-9]克', heard))
+        (heard.endswith('颗') or heard in ('50成热', '保持中和', '转中途') or re.fullmatch('时[1-9]克', heard)
+         or prep_weight)
         and _RECIPE_SOURCE.fullmatch(record['url']))
     if (not re.fullmatch(r'BV[A-Za-z0-9]{10}', record['bvid']) or record['bvid'] != source.get('bvid')
             or record['uploader'] != source.get('uploader') or not verified_link
@@ -315,6 +341,8 @@ def _verify_unit(record, inputs, content, lines):
     weighed = _weighed_seasoning(record, item, inputs['transcript'], quote)
     if weighed:
         number, unit = weighed
+    elif prep_weight:
+        number, unit = _prep_count(record, item, cue['text'], quote)
     elif section == 'ingredients' and heard.endswith('颗'):
         number, unit = _ingredient_list(record, item, inputs['transcript'], quote)
     elif heard in ('保持中和', '转中途'):

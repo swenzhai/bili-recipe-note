@@ -318,6 +318,79 @@ def test_heat_and_inverted_condiment_corrections_bind_context(line, heard, amoun
                 verify()
 
 
+@pytest.mark.parametrize('heard,amount,action,quote', [
+    ('2克', '2颗', '切成小粒', '准备大蒜（2颗）切成小粒备用'),
+    ('几克', '几颗', '剁碎', '准备大蒜几颗剁碎备用'),
+    ('几克', '几颗', '切成小粒', '大蒜（幾顆）'),
+])
+def test_garlic_count_binds_the_single_prep_line_and_preserves_indefinite_counts(heard, amount, action, quote):
+    from bili_recipe_notes.reading_units import checked_units
+
+    source = {'bvid': 'BV13p411d7oQ', 'uploader': '示范厨房'}
+    text = f'准备大蒜{heard}{action}备用'
+    cues = [{'text': text, 'start': 5.2}, {'text': '准备生姜10克切成小粒备用', 'start': 8.4}]
+    inputs = {'recipe': {}, 'source': source, 'transcript': cues}
+    content = suggestion()
+    content['ingredients'] = [['大蒜', amount, [0]]]
+    content['steps'] = [['切配', '大蒜切好备用。', [0]]]
+    content['seasonings'] = [['大蒜', amount, [0]]]
+    record = {**source, 'url': 'https://m.xiachufang.com/recipe/123456789/', 'section': 'ingredients',
+              'row': 0, 'line': 0, 'heard': heard, 'amount': amount, 'quote': quote}
+
+    def verify(**changes):
+        return checked_units([{**record, **changes}], inputs, content, cues, saved=False)
+
+    saved = verify()
+    assert checked_units(saved, inputs, content, cues) == saved
+    assert verify(url='https://www.youtube.com/watch?v=abcdefghijk')
+    assert reading_review._validate(content, cues, units=saved)['ingredients'][0][1] == amount
+    assert reading_review._validate(content, cues)['ingredients'][0][1] == ''
+    for bad in ('大蒜2颗', '大蒜（2颗）', '准备大蒜（12颗）切成小粒备用', '准备大蒜2颗剁碎备用',
+                '准备大蒜（2克）切成小粒备用', '准备蒜苗2颗切成小粒备用', '准备大蒜（2颗半）切成小粒备用',
+                '大蒜（几克）', '准备大蒜（几颗）切片备用', '准备大蒜2颗切成小粒备用，或用蒜末'):
+        with pytest.raises(ValueError):
+            verify(quote=bad)
+    for change in ({'url': 'https://example.com/'}, {'section': 'seasonings'}, {'section': 'steps'},
+                   {'line': 1}, {'amount': '3颗'}, {'uploader': '别的厨房'}, {'bvid': 'BV13p411d7oP'}):
+        with pytest.raises(ValueError):
+            verify(**change)
+    for bad in (text.replace('大蒜', '大蒜粉'), text.replace('大蒜', '大蒜和生姜各'),
+                text.replace(heard, '1' + heard), text.replace(heard, '0.' + heard), text + '另加蒜'):
+        cues[0]['text'] = bad
+        with pytest.raises(ValueError):
+            verify()
+    cues[0]['text'] = text
+    cues[0]['start'] += 1
+    with pytest.raises(ValueError):
+        checked_units(saved, inputs, content, cues)
+    for row in (['蒜苗', amount, [0]], ['大蒜', '3颗', [0]], ['大蒜', amount, [0, 1]]):
+        content['ingredients'][0] = row
+        with pytest.raises(ValueError):
+            verify()
+
+
+def test_peppercorn_count_requires_the_same_spice_and_full_action():
+    from bili_recipe_notes.reading_units import checked_units
+
+    source = {'bvid': 'BV13p411d7oQ', 'uploader': '示范厨房'}
+    cue = {'text': '准备几克青花椒放入碗中备用', 'start': 4.6}
+    inputs = {'recipe': {}, 'source': source, 'transcript': [cue]}
+    item = {'seasonings': [['青花椒', '几颗', [0]]]}
+    record = {**source, 'url': 'https://m.xiachufang.com/recipe/123456789/', 'section': 'seasonings',
+              'row': 0, 'line': 0, 'heard': '几克', 'amount': '几颗', 'quote': '准备几颗青花椒放入碗中备用'}
+
+    def verify(**changes):
+        return checked_units([{**record, **changes}], inputs, item, [cue], saved=False)
+
+    assert checked_units(verify(), inputs, item, [cue])[0]['amount'] == '几颗'
+    for bad in ('青花椒几颗', '准备几颗红花椒放入碗中备用', '准备几颗青花椒放入锅中备用', '准备2颗青花椒放入碗中备用'):
+        with pytest.raises(ValueError):
+            verify(quote=bad)
+    item['seasonings'][0][0] = '花椒油'
+    with pytest.raises(ValueError):
+        verify()
+
+
 def test_weighed_ingredients_require_ordered_run_and_separate_reference_for_each_row():
     from bili_recipe_notes.reading_units import checked_units
 
