@@ -9,7 +9,7 @@ export type CookingReview = {
 };
 
 export type CorrectionEvidence = {
-  kind: "transcript" | "caption" | "observation" | "page";
+  kind: "transcript" | "caption" | "playback" | "observation" | "page";
   text: string;
   start?: number | null;
   line: number;

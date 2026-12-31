@@ -630,6 +630,11 @@ test('correction evidence shows original zero-based lines and fractional seconds
   assert.doesNotMatch(show(verification), /\/other-page|秒/);
   assert.doesNotMatch(show(correction, { ...correctionData, reading_sources: [] }), /<img/);
   assert.match(show({...correction, evidence: [{kind: 'transcript', archive: true, text: '档案', line: 6}]}), /同源存档.*第6行.*档案/);
+  const playback = show({...correction, evidence: [
+    {kind: 'playback', line: 12, text: '油温5成热之后加入拍散的大蒜爆香', start: 34, sha256: 'current'}
+  ]});
+  assert.match(playback, /原片回看字幕 · 第12行.*p=2&amp;t=34.*油温5成热/);
+  assert.doesNotMatch(playback, /<img/);
 });
 
 test('author excerpts use a separate label and only link to matching safe sources', () => {

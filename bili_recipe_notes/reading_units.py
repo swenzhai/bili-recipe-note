@@ -17,6 +17,7 @@ _PREFIX = rf'(?<![{_NUMERIC}])(?<![{_NUMERIC}][.．/])(?<!分之)'
 _SUFFIX = r'(?![0-9]|[.．/][0-9])'
 _SOURCE = re.compile(r'https://www\.youtube\.com/watch\?v=[A-Za-z0-9_-]{11}')
 _VIDEO_REPLY = re.compile(r'https://www\.bilibili\.com/video/(BV[A-Za-z0-9]{10})/#reply[1-9]\d*')
+_PLAYBACK = re.compile(r'https://www\.bilibili\.com/video/(BV[A-Za-z0-9]{10})\?t=(0|[1-9]\d{0,6})')
 _RECIPE_SOURCE = re.compile(
     r'https://(?:m\.xiachufang\.com/recipe/[0-9]{8,10}/|k\.sina\.cn/article_[0-9]+_[a-z0-9]+\.html\?from=food)'
 )
@@ -339,13 +340,52 @@ def _context_reading(record, item, text, quote):
     return _quantity(heard.translate(_CHINESE), text.translate(_CHINESE), quote)
 
 
+def playback_time(url: str) -> int | None:
+    match = _PLAYBACK.fullmatch(url)
+    return int(match[2]) if match else None
+
+
+def _check_playback(record, inputs, item, cue, start, second):
+    """A short caption read in the original player, not a locally stored frame.
+
+    The reviewer checks the picture. Offline validation restricts a reading to
+    the same source, cue and action. It never fills a grade from a homophone.
+    """
+    source = inputs['source']
+    expected = 'https://www.bilibili.com/video/' + record['bvid']
+    end = cue.get('end', cue.get('end_time'))
+    duration = source.get('duration')
+    if (record['url'] != f'{expected}?t={second}'
+            or source.get('source_url') not in (expected, expected + '/')
+            or inputs['recipe'].get('source_url') not in (expected, expected + '/')
+            or any(type(v) not in (float, int) or not math.isfinite(v) for v in (end, duration))
+            or not start <= second < end or not second < duration or end - start > 12):
+        raise ValueError('原片回看必须定位到当前视频的同一条带时间字幕')
+    heard, amount, quote = record['heard'], record['amount'], record['quote']
+    if (not 4 <= len(quote) <= 60 or '://' in quote or '\n' in quote
+            or not isinstance(item[1], str) or cue['text'].count(heard) != 1):
+        raise ValueError('需要原片画面短引文和唯一对应的原始转写')
+    # A valid spoken grade conflicting with the caption needs separate review.
+    # In particular a caption with the same number elsewhere in the video
+    # is not evidence of this temperature or the step it belongs to.
+    before, after = cue['text'].split(heard)
+    if (record['section'] != 'steps' or not re.fullmatch(r'[1-9]成热', amount)
+            or not re.fullmatch(r'[\u4e00-\u9fff]{1,2}热', heard)
+            or re.search(r'[一二三四五六七八九十〇零两半]', heard)
+            or not before.endswith('油温') or not after.startswith('之后加入')
+            or len(after) < 6 or quote != before + amount + after
+            or quote not in item[1] or heard in item[1]):
+        raise ValueError('原片油温校读必须逐字匹配下料动作、同一食材与整理步骤')
+
+
 def _verify_unit(record, inputs, content, lines):
     section, row, index = record['section'], record['row'], record['line']
     source = inputs['source']
     heard = record['heard'].translate(_CHINESE)
     prep_weight = _PREP_WEIGHT.fullmatch(heard)
     reply = _VIDEO_REPLY.fullmatch(record['url'])
-    verified_link = _SOURCE.fullmatch(record['url']) or (
+    second = playback_time(record['url'])
+    verified_link = second is not None or _SOURCE.fullmatch(record['url']) or (
         reply and reply[1] == record['bvid'] and section == 'seasonings' and heard.endswith(('颗', '颗半'))) or (
         (heard.endswith('颗') or heard in ('50成热', '保持中和', '转中途') or re.fullmatch('时[1-9]克', heard)
          or prep_weight)
@@ -364,6 +404,9 @@ def _verify_unit(record, inputs, content, lines):
     if (not isinstance(item, list) or len(item) != 3 or not isinstance(item[2], list) or index not in item[2]
             or lines[index] != cue or type(when) not in (float, int) or not math.isfinite(when) or when < 0):
         raise ValueError('校读单位须直接引用带时间的原始字幕')
+    if second is not None:
+        _check_playback(record, inputs, item, cue, when, second)
+        return fingerprint_review_content({'item': item, 'cue': cue, 'check': record})
     quote = record['quote'].translate(_CHINESE)
     quote = re.sub(r'(?<=\d)g(?=盐|蜂蜜|泡打粉)', '克', quote)
     weighed = _weighed_seasoning(record, item, inputs['transcript'], quote)

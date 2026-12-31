@@ -8,6 +8,7 @@ from pathlib import Path
 
 from .file_cache import file_sha256
 from .reading_review import load_reading, parameters_supported
+from .reading_units import playback_time
 from .review_policy import (AI_REVIEW_FILE_NAME, _now, archive_review, fingerprint_review_content,
                             get_review_state, read_review_inputs)
 from .storage import atomic_write_json, file_lock
@@ -152,6 +153,10 @@ def _item(folder, review, reading, check, plan):
         raise ValueError('原稿原样核实须有原书、画面字幕、同源存档或已核对的作者说明，不能同时删项')
     units = [u for u in reading.get('checked_units', [])
              if f"{u['section']}:{u['row']}" in targets]
+    for unit in units:
+        second = playback_time(unit['url'])
+        if second is not None:
+            evidence.append({'line': unit['line'], 'kind': 'playback', 'start': second, 'text': unit['quote']})
     links = [u['url'] for u in units]
     for entry in [*explanations, check['reason'], review['reason']]:
         links.extend(url.rstrip('.,:') for url in _LINK.findall(entry))

@@ -3,7 +3,7 @@ import { safeUrl } from './api';
 import type { AiCorrection, CorrectionEvidence, RecipeDetail, ReviewState } from './types';
 
 export const sections = { ingredients: '食材', seasonings: '调料', steps: '步骤' } as const;
-const evidenceLabels = { transcript: '原始字幕', caption: '画面字幕', observation: '画面观察', page: '原书摘录' };
+const evidenceLabels = { transcript: '原始字幕', caption: '画面字幕', playback: '原片回看字幕', observation: '画面观察', page: '原书摘录' };
 
 // Only the current projection has been checked against today's recipe and sources.
 // The raw record and old snapshots can contain expired or superseded corrections.
@@ -14,7 +14,7 @@ export function currentEvidence(review: ReviewState | null | undefined, key: 'ai
 }
 
 function imageFor(data: RecipeDetail | undefined, cue: CorrectionEvidence) {
-  if (!data || !cue.sha256 || cue.kind === 'transcript') return;
+  if (!data || !cue.sha256 || cue.kind === 'transcript' || cue.kind === 'playback') return;
   const images = [
     ...(data.reading_sources || []), ...(data.supplemental_images || []),
     ...(data.step_images || []).map(image => ({ ...image, page: null })),

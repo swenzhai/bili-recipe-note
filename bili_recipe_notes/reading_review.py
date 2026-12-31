@@ -11,6 +11,7 @@ from pathlib import Path
 from .file_cache import file_sha256, read_json_cached
 from .llm import complete_markdown_prompt, get_last_llm_error
 from .reading_units import checked_units as validate_units
+from .reading_units import playback_time
 from . import selected_evidence
 from .review_policy import (
     AI_REVIEW_FILE_NAME, _now, archive_review, fingerprint_review_content, fingerprint_review_inputs,
@@ -662,8 +663,10 @@ def _reading_document(recipe, reading, tags):
         for check in reading.get('checked_units', []):
             if (section, row) == (check['section'], check['row']):
                 when = _time(lines[check['line']], 'start')
+                second = playback_time(check['url'])
+                source = '同版说明' if second is None else f'原片回看字幕（{second}秒）'
                 parts.append(f"AI 校读（{when:g}秒）“{check['heard']}”为“{check['amount']}”，"
-                             f"同版说明“{check['quote']}” {check['url']}")
+                             f"{source}“{check['quote']}” {check['url']}")
         return ' / '.join(parts)
 
     result = {**recipe, 'title': reading['title'], 'reading_suggestion': True, 'steps': [],

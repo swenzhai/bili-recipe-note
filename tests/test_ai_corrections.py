@@ -59,6 +59,58 @@ def _save(folder, items=None):
     return corrections.save_corrections(folder, _prepare(folder, items), provider='codex')
 
 
+def test_player_caption_keeps_transcript_time_and_separate_seek_link(tmp_path):
+    folder = write_recipe(tmp_path)
+    source = {'bvid': 'BV1abcdefghJ', 'uploader': '示范厨房', 'duration': 70}
+    url = 'https://www.bilibili.com/video/' + source['bvid']
+    source['source_url'] = url
+    atomic_write_json(folder / 'source.json', source, backup=False)
+    original = json.loads((folder / 'recipe.json').read_text())
+    original['source_url'] = url
+    raw = '油温煮沉热之后加入拍散的大蒜爆香'
+    original['steps'][0]['action'] = raw
+    atomic_write_json(folder / 'recipe.json', original, backup=False)
+    cues = json.loads((folder / 'transcript.json').read_text())
+    cues.append({'start': 32.24, 'end': 35.08, 'text': raw})
+    atomic_write_json(folder / 'transcript.json', cues, backup=False)
+    report = answer()
+    report['item_checks'][2].update(verdict='needs_review', reason='“煮沉热”无法定量')
+    ai_review.review_recipe(folder, prepared=ai_review.prepare_review(folder, report))
+    text = '油温5成热之后加入拍散的大蒜爆香'
+    dish = {**suggestion(), 'steps': [['爆香', text + '。', [3]]]}
+    entry = {'section': 'steps', 'row': 0, 'line': 3, 'bvid': source['bvid'], 'uploader': source['uploader'],
+             'url': url + '?t=34', 'heard': '煮沉热', 'amount': '5成热', 'quote': text}
+    before = {f: f.read_bytes() for f in folder.iterdir() if f.name != policy.AI_REVIEW_FILE_NAME and f.is_file()}
+
+    def prepare(content=dish, **changes):
+        return reading_review.prepare_revision(folder, content, review_sha256=_sha(folder),
+                                               checked_units=[{**entry, **changes}])
+
+    for change in ({'url': url + '?t=32'}, {'url': url + '?t=36'}, {'url': url + '?t=34&p=2'},
+                   {'url': url[:-1] + 'B?t=34'}, {'uploader': '别的厨房'}, {'amount': '6成热'},
+                   {'quote': text.replace('大蒜', '生姜')}, {'heard': '煮沉'}, {'line': 1},
+                   {'content': {**dish, 'steps': [['爆香', text.replace('大蒜', '生姜'), [3]]]}},
+                   {'content': {**dish, 'steps': [['爆香', text + '，炒3分钟。', [3]]]}}):
+        with pytest.raises(ValueError):
+            prepare(**change)
+    reading_review.save_revision(folder, prepare(), provider='codex')
+    _save(folder, {'steps:0': {'targets': ['steps:0'], 'reason': '按原片回看字幕纠正油温。'}})
+    state = policy.get_review_state(folder)
+    assert not state['needs_confirmation'] and not state['manual_completed']
+    assert state['ai_review']['item_checks'][2]['verdict'] == 'needs_review'
+    correction = state['ai_corrections']['steps:0']
+    assert correction['evidence'] == [
+        {'kind': 'transcript', 'text': raw, 'start': 32.24, 'line': 3},
+        {'kind': 'playback', 'text': text, 'start': 34, 'line': 3}]
+    assert correction['sources'] == [entry['url']]
+    shown = reading_review.reading_document(folder, original, state)['steps'][0]['evidence']
+    assert raw in shown and '原片回看字幕（34秒）' in shown and '同版说明' not in shown
+    assert all(f.read_bytes() == data for f, data in before.items())
+    altered = deepcopy(state['ai_review'])
+    altered['reading_suggestion']['checked_units'][0]['url'] = url + '?t=33'
+    assert reading_review.load_reading(folder, {**state, 'ai_review': altered}) is None
+
+
 def test_partial_then_all_corrections_keep_raw_checks_history_and_cooking_independent(tmp_path):
     folder = _example(tmp_path, frame=True)
     policy.set_ai_review_visibility(folder, 'visible')
