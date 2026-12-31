@@ -121,8 +121,14 @@ def sample(ctx, folder: Path, times: list[float]) -> dict:
             image.thumbnail((960, 960))
             image.save(stream, format='JPEG', quality=82, optimize=True)
         raw = stream.getvalue()
+        # A JSON client can round-trip 164.0 as 164. Bind whole seconds in
+        # that representation from the start, without rounding fractional PTS
+        # or changing the verifier for evidence that is already on disk.
+        when = entry['time']
+        if isinstance(when, float) and when.is_integer():
+            when = int(when)
         frame = {'playback_still': base64.b64encode(raw).decode('ascii'),
-                 'sha256': hashlib.sha256(raw).hexdigest(), 'time': entry['time'], 'url': url,
+                 'sha256': hashlib.sha256(raw).hexdigest(), 'time': when, 'url': url,
                  'frame_pts': entry['pts']}
         frame['binding'] = _binding(inputs, frame)
         results[requested] = frame

@@ -1931,10 +1931,13 @@ def test_douyin_playback_binds_original_id_duration_and_cleans_staging(kitchen, 
     frame = playback_stills.capture(ctx, folder, sample)['frames'][0]
     assert frame['url'] == url and not staged[0].parent.exists()
     assert playback_stills.checked_line(read_review_inputs(folder), frame)['text'] == '鸡蛋下锅'
-    candidates = playback_stills.sample(ctx, folder, [1.2, 2.5])
+    candidates = playback_stills.sample(ctx, folder, [1.2, 2.5, 2.0])
     assert not staged[1].parent.exists() and 'frames' not in candidates
     label = {'index': 0, 'text': '鸡蛋下锅'}
     assert playback_stills.cite(folder, candidates, [label])['frames'] == [frame]
+    whole = candidates['candidates'][2]
+    assert type(whole['time']) is int and whole['time'] == 2
+    assert playback_stills.cite(folder, candidates, [dict(label, index=2)])['frames'][0]['time'] == 2
     for invalid in [[label, label], [dict(label, index=-1)], [dict(label, index=True)], [label] * 13]:
         with pytest.raises(ValueError):
             playback_stills.cite(folder, candidates, invalid)
