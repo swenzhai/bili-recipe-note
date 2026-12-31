@@ -648,6 +648,43 @@ def test_creator_saved_lists_are_readable_and_ignore_symlinks(setup):
     assert len(setup.client.get("/api/admin/v1/creators").json()["items"]) == 1
 
 
+def test_checked_creator_task_loads_douyin_without_scheduling_a_bilibili_refresh(setup, monkeypatch):
+    from bili_recipe_notes.automation import _creators
+
+    class Process:
+        pid = 123456
+        def poll(self): return None
+
+    monkeypatch.setattr(creator.subprocess, "Popen", lambda *a, **kw: Process())
+    monkeypatch.setattr(creator, "_identity", lambda pid: str(pid))
+    monkeypatch.setattr(creator, "_pid_is_alive", lambda pid: True)
+    monkeypatch.setattr(creator, "crawl_and_archive_creator", lambda *a: pytest.fail("unexpected crawl"))
+    url = "https://www.douyin.com/user/MS4test"
+    with pytest.raises(ValueError):
+        creator.start_creator_task(setup.project, url)
+    before = original_bytes(setup.root)
+    checked = {"uploader": "厨师", "total": 3, "video_ids": ["123", "456", "789"],
+               "titles": {"123": "蒸蛋", "456": "凉面"}, "excluded": {"789": "开场短片"}}
+    state = creator.start_creator_task(setup.project, url, checked_uploads=checked)
+    task_id = state["batch_id"]
+    result = creator.run_creator_task(setup.project, task_id, state["run_token"])
+    assert result["status"] == "completed" and result["items"][0]["count"] == 2
+    assert _creators(setup.project) == []
+    saved, = setup.client.get("/api/admin/v1/creators").json()["items"]
+    assert saved["name"] == "厨师" and saved["source_url"] is None
+    assert saved["urls"] == ["https://www.douyin.com/video/123", "https://www.douyin.com/video/456"]
+    assert original_bytes(setup.root) == before
+    # A partial or stale list cannot delete a previously selected work, even on retry.
+    shorter = {**checked, "excluded": {"456": "错选"}}
+    failed = creator.start_creator_task(setup.project, url, checked_uploads=shorter)
+    result = creator.run_creator_task(setup.project, failed["batch_id"], failed["run_token"])
+    assert result["status"] == "failed"
+    retry = setup.client.post(f"/api/admin/v1/tasks/creators/{failed['batch_id']}/retry", json={})
+    assert retry.status_code == 200
+    assert retry.json()["options"]["checked_uploads"] == shorter
+    assert setup.client.get("/api/admin/v1/creators").json()["items"] == [saved]
+
+
 def test_settings_operations_are_part_of_task_center(setup, monkeypatch):
     from bili_recipe_notes import admin_settings
     state = {"id": "ops", "kind": "deployment_export", "status": "completed", "total": 1, "processed": 1,

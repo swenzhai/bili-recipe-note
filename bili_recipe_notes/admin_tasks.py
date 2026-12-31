@@ -597,7 +597,8 @@ def _action(ctx, kind: str, task_id: str, action: str, body: TaskAction):
         from .admin_creator_worker import start_creator_task
         if action != "retry" or not current["can_retry"]:
             raise ValueError("UP 主清单更新仅支持失败后重试")
-        state = start_creator_task(ctx.store.project_root, current["options"]["url"], task_id=task_id)
+        state = start_creator_task(ctx.store.project_root, current["options"]["url"], task_id=task_id,
+                                   checked_uploads=current["options"].get("checked_uploads"))
         return summarize(kind, state, detail=True)
     if kind == "generation":
         return _generation_action(ctx, task_id, action, body)

@@ -33,3 +33,6 @@ obsidian-vault/
 !/data/creators/[0-9]*-*/
 !/data/creators/[0-9]*-*/video_links.txt
 !/data/creators/[0-9]*-*/creator.json
+!/data/creators/douyin-*--*/
+!/data/creators/douyin-*--*/video_links.txt
+!/data/creators/douyin-*--*/creator.json

@@ -1,12 +1,81 @@
 {
   "uid": "419872064",
-  "uploader": "419872064",
+  "uploader": "老饭骨",
+  "platform": "bilibili",
+  "crawled_at": "2026-12-31T15:44:26.137920+00:00",
+  "profile_total": 1278,
   "source_url": "https://space.bilibili.com/419872064/video",
-  "crawled_at": "2026-12-09T08:07:38.156873+00:00",
+  "method": "checked_increment",
+  "overlap_count": 11,
   "complete": true,
   "warnings": [],
-  "video_count": 1265,
+  "video_count": 1278,
   "videos": [
+    {
+      "bvid": "BV1iL2szwEop",
+      "title": "BV1iL2szwEop",
+      "url": "https://www.bilibili.com/video/BV1iL2szwEop"
+    },
+    {
+      "bvid": "BV1ij2szhEG9",
+      "title": "BV1ij2szhEG9",
+      "url": "https://www.bilibili.com/video/BV1ij2szhEG9"
+    },
+    {
+      "bvid": "BV1RV2CzLES8",
+      "title": "BV1RV2CzLES8",
+      "url": "https://www.bilibili.com/video/BV1RV2CzLES8"
+    },
+    {
+      "bvid": "BV1vR2Cz7E8o",
+      "title": "BV1vR2Cz7E8o",
+      "url": "https://www.bilibili.com/video/BV1vR2Cz7E8o"
+    },
+    {
+      "bvid": "BV13V2Tz6E6Z",
+      "title": "BV13V2Tz6E6Z",
+      "url": "https://www.bilibili.com/video/BV13V2Tz6E6Z"
+    },
+    {
+      "bvid": "BV1g7SjzzEeF",
+      "title": "BV1g7SjzzEeF",
+      "url": "https://www.bilibili.com/video/BV1g7SjzzEeF"
+    },
+    {
+      "bvid": "BV1DdSxzeE6F",
+      "title": "BV1DdSxzeE6F",
+      "url": "https://www.bilibili.com/video/BV1DdSxzeE6F"
+    },
+    {
+      "bvid": "BV1c5UrzREYs",
+      "title": "BV1c5UrzREYs",
+      "url": "https://www.bilibili.com/video/BV1c5UrzREYs"
+    },
+    {
+      "bvid": "BV13UULziE67",
+      "title": "BV13UULziE67",
+      "url": "https://www.bilibili.com/video/BV13UULziE67"
+    },
+    {
+      "bvid": "BV1agmozUEJ3",
+      "title": "BV1agmozUEJ3",
+      "url": "https://www.bilibili.com/video/BV1agmozUEJ3"
+    },
+    {
+      "bvid": "BV1XCUPzuEmN",
+      "title": "BV1XCUPzuEmN",
+      "url": "https://www.bilibili.com/video/BV1XCUPzuEmN"
+    },
+    {
+      "bvid": "BV1BiywzaEjV",
+      "title": "BV1BiywzaEjV",
+      "url": "https://www.bilibili.com/video/BV1BiywzaEjV"
+    },
+    {
+      "bvid": "BV18aC7z4EEo",
+      "title": "BV18aC7z4EEo",
+      "url": "https://www.bilibili.com/video/BV18aC7z4EEo"
+    },
     {
       "bvid": "BV1VakfzyEFk",
       "title": "BV1VakfzyEFk",

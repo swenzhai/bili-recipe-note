@@ -3,6 +3,7 @@ from __future__ import annotations
 from dataclasses import asdict, replace
 from datetime import datetime, timezone
 from pathlib import Path
+from .creator_lists import save_creator_list
 from .creator_paths import creator_directory
 from .data_paths import creators_dir, data_root, ensure_data_layout
 from .history import find_history_by_url, find_history_record_by_url, is_raw_output
@@ -118,9 +119,8 @@ def crawl_and_archive_creator(
     creator_dir = ensure_dir(creator_directory(creators_dir(), {"uid": crawl.uid, "uploader": crawl.uploader}))
     links_path = creator_dir / "video_links.txt"
     manifest_path = creator_dir / "creator.json"
-    atomic_write_text(links_path, "".join(f"{video.url}\n" for video in crawl.videos))
-    atomic_write_json(
-        manifest_path,
+    save_creator_list(
+        creator_dir,
         {
             "uid": crawl.uid,
             "uploader": crawl.uploader,

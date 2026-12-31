@@ -13,6 +13,7 @@ import uuid
 from .ai_review_runner import _identity
 from .batch_runner import _pid_is_alive
 from .config import load_config
+from .creator_lists import CheckedUploads, archive_checked_uploads
 from .data_paths import DATA_DIR_ENV, data_root, state_dir
 from .pipeline import crawl_and_archive_creator
 from .storage import atomic_write_json, file_lock, read_json
@@ -61,14 +62,24 @@ def list_creator_tasks(project_root):
     return result
 
 
-def start_creator_task(project_root, url, *, task_id=None):
+def _bilibili_url(url):
     parsed = urlparse(url.strip())
     if parsed.scheme not in {"http", "https"} or parsed.hostname != "space.bilibili.com" or parsed.username or parsed.password or parsed.port:
         raise ValueError("请填写 Bilibili UP 主主页链接")
     match = re.fullmatch(r"/([0-9]+)(?:/video)?/?", parsed.path)
     if not match:
         raise ValueError("UP 主主页应类似 https://space.bilibili.com/123456/video")
-    url = "https://space.bilibili.com/" + match[1] + "/video"
+    return "https://space.bilibili.com/" + match[1] + "/video"
+
+
+def start_creator_task(project_root, url, *, task_id=None, checked_uploads=None):
+    if checked_uploads is None:
+        url = _bilibili_url(url)
+        options = {"url": url}
+    else:
+        checked = CheckedUploads.model_validate(checked_uploads)
+        checked.identify(url)
+        options = {"url": url, "checked_uploads": checked.model_dump()}
     root = Path(project_root).resolve()
     task_id = task_id or "creator-" + uuid.uuid4().hex[:16]
     path = creator_task_path(root, task_id)
@@ -78,7 +89,7 @@ def start_creator_task(project_root, url, *, task_id=None):
             return {**active, "already_running": True}
         stamp = _now()
         state = {"batch_id": task_id, "created_at": stamp, "updated_at": stamp,
-                 "started_at": stamp, "status": "queued", "options": {"url": url},
+                 "started_at": stamp, "status": "queued", "options": options,
                  "items": [{"url": url, "status": "pending"}], "pid": os.getpid(),
                  "process_start_id": _identity(os.getpid()), "run_token": uuid.uuid4().hex}
         atomic_write_json(path, state, backup=False)
@@ -120,11 +131,19 @@ def run_creator_task(project_root, task_id, token):
         state["items"][0]["status"] = "running"
         atomic_write_json(path, state, backup=False)
     try:
-        config = load_config(Path(project_root))
-        result = crawl_and_archive_creator(state["options"]["url"], config.cookies, config.out_dir,
-                                           lambda message: print(message, flush=True))
-        state["items"][0].update(status="completed", count=len(result.crawl.videos),
-                                  warnings=result.crawl.warnings, complete=result.crawl.complete)
+        options = state["options"]
+        if "checked_uploads" in options:
+            checked = CheckedUploads.model_validate(options["checked_uploads"])
+            saved = archive_checked_uploads(project_root, options["url"], checked)
+            state["items"][0].update(status="completed", count=saved["video_count"], complete=True,
+                                     warnings=[], method=saved["method"], profile_total=checked.total)
+            print(f"已按作者主页核对 {checked.uploader} 的清单，共保留 {saved['video_count']} 条链接", flush=True)
+        else:
+            config = load_config(Path(project_root))
+            result = crawl_and_archive_creator(options["url"], config.cookies, config.out_dir,
+                                               lambda message: print(message, flush=True))
+            state["items"][0].update(status="completed", count=len(result.crawl.videos),
+                                     warnings=result.crawl.warnings, complete=result.crawl.complete)
         state.update(status="completed")
     except Exception as exc:
         state["items"][0].update(status="failed", error=str(exc))

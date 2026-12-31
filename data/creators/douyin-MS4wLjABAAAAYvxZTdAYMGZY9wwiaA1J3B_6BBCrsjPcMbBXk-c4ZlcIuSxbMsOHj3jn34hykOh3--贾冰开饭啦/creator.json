@@ -1,0 +1,227 @@
+{
+  "uid": "MS4wLjABAAAAYvxZTdAYMGZY9wwiaA1J3B_6BBCrsjPcMbBXk-c4ZlcIuSxbMsOHj3jn34hykOh3",
+  "uploader": "贾冰开饭啦",
+  "platform": "douyin",
+  "crawled_at": "2026-12-31T15:44:27.396598+00:00",
+  "profile_total": 43,
+  "profile_url": "https://www.douyin.com/user/MS4wLjABAAAAYvxZTdAYMGZY9wwiaA1J3B_6BBCrsjPcMbBXk-c4ZlcIuSxbMsOHj3jn34hykOh3",
+  "method": "checked_profile",
+  "excluded": {
+    "7680874739543428402": "9 月 3 日的账号开场短片（00:39），不列入做菜清单"
+  },
+  "complete": true,
+  "warnings": [],
+  "video_count": 42,
+  "videos": [
+    {
+      "video_id": "7724575929707531529",
+      "title": "冰版辣萝卜汤",
+      "url": "https://www.douyin.com/video/7724575929707531529"
+    },
+    {
+      "video_id": "7723182531830353152",
+      "title": "冰版烧双爪",
+      "url": "https://www.douyin.com/video/7723182531830353152"
+    },
+    {
+      "video_id": "7722033671678577971",
+      "title": "冰版息烽辣子鸡",
+      "url": "https://www.douyin.com/video/7722033671678577971"
+    },
+    {
+      "video_id": "7719832052689849663",
+      "title": "现发同款烧烤牛肉",
+      "url": "https://www.douyin.com/video/7719832052689849663"
+    },
+    {
+      "video_id": "7719427037575793920",
+      "title": "猪头肉卷饼配土豆丝汤",
+      "url": "https://www.douyin.com/video/7719427037575793920"
+    },
+    {
+      "video_id": "7717947576208674067",
+      "title": "毛豆榨菜炒辣椒",
+      "url": "https://www.douyin.com/video/7717947576208674067"
+    },
+    {
+      "video_id": "7716806755350613311",
+      "title": "锅包肉",
+      "url": "https://www.douyin.com/video/7716806755350613311"
+    },
+    {
+      "video_id": "7715386420734479667",
+      "title": "炒鸡架",
+      "url": "https://www.douyin.com/video/7715386420734479667"
+    },
+    {
+      "video_id": "7714273212770716943",
+      "title": "油豆腐烧肉",
+      "url": "https://www.douyin.com/video/7714273212770716943"
+    },
+    {
+      "video_id": "7712793257293450534",
+      "title": "家庭版老式地三鲜",
+      "url": "https://www.douyin.com/video/7712793257293450534"
+    },
+    {
+      "video_id": "7711676019274566921",
+      "title": "东北溜肉段",
+      "url": "https://www.douyin.com/video/7711676019274566921"
+    },
+    {
+      "video_id": "7710242533372071202",
+      "title": "冰版冷面",
+      "url": "https://www.douyin.com/video/7710242533372071202"
+    },
+    {
+      "video_id": "7708985673872608548",
+      "title": "鸡蛋拌饭",
+      "url": "https://www.douyin.com/video/7708985673872608548"
+    },
+    {
+      "video_id": "7707300627491097894",
+      "title": "梅花肉煎蒜",
+      "url": "https://www.douyin.com/video/7707300627491097894"
+    },
+    {
+      "video_id": "7706039398470536448",
+      "title": "素版麻婆豆腐",
+      "url": "https://www.douyin.com/video/7706039398470536448"
+    },
+    {
+      "video_id": "7704617769991458058",
+      "title": "酸菜馅大蒸饺",
+      "url": "https://www.douyin.com/video/7704617769991458058"
+    },
+    {
+      "video_id": "7703500433515466011",
+      "title": "牛肉辣椒咸菜",
+      "url": "https://www.douyin.com/video/7703500433515466011"
+    },
+    {
+      "video_id": "7702365499698531599",
+      "title": "排骨焗豇豆",
+      "url": "https://www.douyin.com/video/7702365499698531599"
+    },
+    {
+      "video_id": "7701198311478267151",
+      "title": "酱油㸆鸭子",
+      "url": "https://www.douyin.com/video/7701198311478267151"
+    },
+    {
+      "video_id": "7699796467187240211",
+      "title": "白菜熬肉",
+      "url": "https://www.douyin.com/video/7699796467187240211"
+    },
+    {
+      "video_id": "7699429836523048242",
+      "title": "辣牛肉汤",
+      "url": "https://www.douyin.com/video/7699429836523048242"
+    },
+    {
+      "video_id": "7698591227343572266",
+      "title": "田嘉瑞版红烧排骨",
+      "url": "https://www.douyin.com/video/7698591227343572266"
+    },
+    {
+      "video_id": "7696480961579453759",
+      "title": "姥姥版白炖小鸡土豆",
+      "url": "https://www.douyin.com/video/7696480961579453759"
+    },
+    {
+      "video_id": "7697192575240883507",
+      "title": "现发炒粉条",
+      "url": "https://www.douyin.com/video/7697192575240883507"
+    },
+    {
+      "video_id": "7696484529422339362",
+      "title": "地锅鸡贴饼子",
+      "url": "https://www.douyin.com/video/7696484529422339362"
+    },
+    {
+      "video_id": "7695748577959709988",
+      "title": "黄豆炖猪耳",
+      "url": "https://www.douyin.com/video/7695748577959709988"
+    },
+    {
+      "video_id": "7694991383022652706",
+      "title": "冰版水芹煎五花",
+      "url": "https://www.douyin.com/video/7694991383022652706"
+    },
+    {
+      "video_id": "7694242851659517224",
+      "title": "冰版油泼面",
+      "url": "https://www.douyin.com/video/7694242851659517224"
+    },
+    {
+      "video_id": "7691241651192335651",
+      "title": "东北版啫啫煲猪肝",
+      "url": "https://www.douyin.com/video/7691241651192335651"
+    },
+    {
+      "video_id": "7690797634054851880",
+      "title": "啫啫煲牛肉",
+      "url": "https://www.douyin.com/video/7690797634054851880"
+    },
+    {
+      "video_id": "7690526032071249179",
+      "title": "冰版炖牛肉",
+      "url": "https://www.douyin.com/video/7690526032071249179"
+    },
+    {
+      "video_id": "7687565315403713807",
+      "title": "牛肉汤饭",
+      "url": "https://www.douyin.com/video/7687565315403713807"
+    },
+    {
+      "video_id": "7687564844924423434",
+      "title": "汆锅底",
+      "url": "https://www.douyin.com/video/7687564844924423434"
+    },
+    {
+      "video_id": "7685601015193767202",
+      "title": "白菜豆腐汤",
+      "url": "https://www.douyin.com/video/7685601015193767202"
+    },
+    {
+      "video_id": "7686004490771746088",
+      "title": "冰版炖大鹅",
+      "url": "https://www.douyin.com/video/7686004490771746088"
+    },
+    {
+      "video_id": "7685599692809391412",
+      "title": "酱茄子和茄子酱",
+      "url": "https://www.douyin.com/video/7685599692809391412"
+    },
+    {
+      "video_id": "7683026328983063862",
+      "title": "冰版小炒肉",
+      "url": "https://www.douyin.com/video/7683026328983063862"
+    },
+    {
+      "video_id": "7683025453375851816",
+      "title": "炒五毒卷饼",
+      "url": "https://www.douyin.com/video/7683025453375851816"
+    },
+    {
+      "video_id": "7683024373246102825",
+      "title": "老味炖豆角",
+      "url": "https://www.douyin.com/video/7683024373246102825"
+    },
+    {
+      "video_id": "7681183162503843123",
+      "title": "尖椒干豆腐",
+      "url": "https://www.douyin.com/video/7681183162503843123"
+    },
+    {
+      "video_id": "7681179769643257123",
+      "title": "红烧肉",
+      "url": "https://www.douyin.com/video/7681179769643257123"
+    },
+    {
+      "video_id": "7680877721953570048",
+      "title": "沈阳贾冰炒鸡",
+      "url": "https://www.douyin.com/video/7680877721953570048"
+    }
+  ]
+}
