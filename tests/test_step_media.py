@@ -1957,6 +1957,56 @@ def test_douyin_playback_binds_original_id_duration_and_cleans_staging(kitchen, 
         playback_stills.capture(ctx, folder, sample)
 
 
+def test_raw_preview_reuses_only_unchanged_source_after_generation(kitchen, monkeypatch):
+    from bili_recipe_notes import douyin, playback_stills
+    from bili_recipe_notes.review_policy import read_review_inputs, review_content_fingerprint
+
+    ctx, folder, _ = kitchen
+    url = 'https://www.douyin.com/video/7123456789012345678'
+    recipe = dict(read_json(folder / 'recipe.json'), source_url=url)
+    (folder / 'recipe.json').unlink()
+    source = dict(source_url=url, duration=4)
+    atomic_write_json(folder / 'source.json', source)
+    atomic_write_json(folder / 'job.json', dict(source_url=url))
+    monkeypatch.setattr(douyin, 'saved_video', lambda *a: folder / 'media/video.mkv')
+    original = {p: p.read_bytes() for p in folder.glob('*.json')}
+    with pytest.raises(ValueError, match='库内'):
+        playback_stills.sample(ctx, folder, [1.2])
+    sampled = playback_stills.sample(ctx, folder, [1.2, 3.2], raw_source=True)
+    labels = [dict(index=0, text='鸡蛋下锅')]
+    assert sampled['raw_source'] and sampled['fingerprint'] == review_content_fingerprint(folder)
+    with pytest.raises(ValueError, match='正式菜谱'):
+        playback_stills.cite(folder, sampled, labels)
+    assert original == {p: p.read_bytes() for p in folder.glob('*.json')}
+    atomic_write_json(folder / 'recipe.json', recipe)
+    with pytest.raises(ValueError, match='已有菜谱'):
+        playback_stills.sample(ctx, folder, [1.2], raw_source=True)
+    cited = playback_stills.cite(folder, sampled, labels)
+    assert cited['fingerprint'] == review_content_fingerprint(folder) != sampled['fingerprint']
+    assert playback_stills.checked_line(read_review_inputs(folder), cited['frames'][0])['start'] == 1.2
+    with pytest.raises(ValueError, match='超出'):
+        playback_stills.cite(folder, sampled, [dict(index=1, text='收汁')])
+    tamper = deepcopy(sampled)
+    tamper['candidates'][0]['time'] = 1.4
+    with pytest.raises(ValueError, match='改变'):
+        playback_stills.cite(folder, tamper, labels)
+    with pytest.raises(ValueError, match='改变'):
+        playback_stills.cite(folder, dict(playback_stills.sample(ctx, folder, [1.2]), raw_source=True), labels)
+    for path, changed in [('source.json', dict(source, duration=5)), ('transcript.json', [dict(text='换了内容')]),
+                          ('recipe.json', dict(recipe, dish_id='another'))]:
+        p = folder / path
+        old = p.read_bytes()
+        atomic_write_json(p, changed)
+        with pytest.raises(ValueError):
+            playback_stills.cite(folder, sampled, labels)
+        p.write_bytes(old)
+    (folder / 'recipe.json').unlink()
+    (folder / 'job.json').unlink()
+    (folder / 'job.json').symlink_to(folder / 'source.json')
+    with pytest.raises(ValueError, match='符号链接'):
+        playback_stills.sample(ctx, folder, [1.2], raw_source=True)
+
+
 def test_playback_citations_are_read_only_bounded_and_visible_offline(kitchen, monkeypatch, authorize_client):
     from bili_recipe_notes import playback_stills
 

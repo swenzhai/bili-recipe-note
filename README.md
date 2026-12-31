@@ -548,6 +548,8 @@ task = start_ai_review_batch(out_dir, provider="codex", correction_reviews={fold
 
 若 B 站或抖音的烧录字幕、操作画面能澄清误转写，可用 `playback_stills.capture(ctx, folder, samples)` 准备证据。B 站支持先用 `step_media.preview_source_frames` 预览。抖音优先复用已校验的原片，否则在独立临时目录读取可公开完整播放的内容，核对作品编号与时长，截取后即清理临时视频。如果需要先选帧再记录字幕，可调用 `playback_stills.sample(ctx, folder, times)` 在内存中预览最多 48 个候选，用 `playback_stills.cite(folder, sampled, labels)` 按从零开始的 `index` 选择并标注，避免重复取片。候选本身不能用作证据。直接调用 `capture` 时，每项填写时间秒数 `time` 和逐字字幕 `text`，只描述可见动作时加 `observation=True`。逐张核实返回截图与文字一致，再把返回值传给 `reading_review.prepare_revision` 的 `evidence`。引用行按请求顺序接在原字幕后面，每份最多 12 帧。记录只在审核与历史中保留核对用的压缩截图、时间、原片地址和内容摘要，不写入菜谱原图目录。观察只可补充有文字依据的步骤，不能由画面估计重量、火候或时长。管理页可离线查看证据，来源、时间、文字或图片改变后对应修订失效。
 
+只有来源和字幕、尚未生成菜谱时，可用 `playback_stills.sample(ctx, folder, times, raw_source=True)` 先看原片。首次生成单菜后才能通过 `cite` 引用这些候选。程序会重新核对来源与字幕，限用本菜片段内的时间点，再把证据绑定到正式菜谱。分菜后的子菜谱需单独回看。
+
 若选帧任务已保留关键原片画面，可用 `selected_evidence.selected_frame(folder, sha256=未裁剪原图摘要, text=烧录字幕)` 引用。记录画面动作时传 `observation=True`，只补充有文字依据的步骤，不能据此填写分量、时间或火力。新引用需要本菜当前有效、状态为 `ok` 的视频原帧，不接受生成图和展示裁剪。管理页的补充依据会列出原图、时间和引用位置。换封面不影响已引用的原图，原图损坏或丢失时整理稿失效。存储清理保留审核和历史快照引用的画面。
 
 若旧整理稿将无字幕画面的动作误记为字幕，逐帧核实后可用 `reading_review.retained_observation(folder, index, sha256=原图摘要, text=观察到的动作)` 替换 `evidence['frames']` 中对应记录。`index` 是当前整理稿 `source_captions` 的下标，从 0 开始。保存前会再次核对原有证据图、所属来源、时间和 PTS，无需换图。画面观察只能补充已有文字依据的步骤，不能充当用料、用量、火候或时长的依据。

@@ -18,9 +18,9 @@ _MAX_BYTES = 160 * 1024
 
 
 def _source(inputs):
-    url = inputs['recipe'].get('source_url') or ''
-    source = parse_source(url)
     original = inputs['source'].get('source_url')
+    url = inputs['recipe'].get('source_url') if inputs['recipe'] else original
+    source = parse_source(url or '')
     if source.platform == 'douyin':
         if not (source.video_id and original and parse_source(original).url == source.url):
             raise ValueError('回看证据须对应本菜的抖音作品编号')
@@ -97,13 +97,22 @@ def _playback(ctx, folder, inputs, positions):
         yield from step_media._frames(video, {}, None, positions=positions)
 
 
-def sample(ctx, folder: Path, times: list[float]) -> dict:
+def sample(ctx, folder: Path, times: list[float], *, raw_source: bool = False) -> dict:
     """Return unlabelled candidates for inspection. These are not evidence yet."""
     folder = Path(folder).absolute()
-    if (folder.resolve() != folder or ctx.root not in folder.parents or not (folder / 'recipe.json').is_file()
+    if (folder.resolve() != folder or ctx.root not in folder.parents
             or not isinstance(times, list) or not 1 <= len(times) <= 48):
         raise ValueError('请指定库内菜谱和 1 至 48 个候选时间点')
+    if raw_source:
+        from .source_recovery import _check_source
+        _check_source(folder)
+        if not all((folder / name).is_file() for name in ('job.json', 'source.json', 'transcript.json')):
+            raise ValueError('请指定已采集的原始来源')
+    elif not (folder / 'recipe.json').is_file():
+        raise ValueError('请指定库内菜谱')
     inputs = read_review_inputs(folder)
+    if raw_source and (inputs['recipe'] or not inputs['transcript'] or inputs['source'].get('dish_id')):
+        raise ValueError('请指定未分菜且有字幕的原始来源')
     url = _source(inputs)
     for when in times:
         _check_time(inputs, when)
@@ -134,7 +143,8 @@ def sample(ctx, folder: Path, times: list[float]) -> dict:
         results[requested] = frame
     if len(results) != len(times):
         raise ValueError('不能定位所有请求的证据时间点')
-    return {'fingerprint': fingerprint_review_content(inputs), 'candidates': [results[t] for t in times]}
+    return {'fingerprint': fingerprint_review_content(inputs), 'candidates': [results[t] for t in times],
+            **({'raw_source': True} if raw_source else {})}
 
 
 def _check_labels(labels):
@@ -150,8 +160,21 @@ def _check_labels(labels):
 def cite(folder: Path, sampled: dict, labels: list[dict]) -> dict:
     """Bind selected candidate indices to checked captions or visible actions."""
     _check_labels(labels)
+    folder = Path(folder).absolute()
+    if folder.resolve() != folder or not (folder / 'recipe.json').is_file():
+        raise ValueError('引用前必须先有正式菜谱')
     inputs = read_review_inputs(folder)
-    if sampled.get('fingerprint') != fingerprint_review_content(inputs):
+    captured = inputs
+    if sampled.get('raw_source') is True:
+        # A raw preview precedes the first recipe. Recheck the original inputs,
+        # then bind each selected frame to the final recipe and its time ranges.
+        if (inputs['recipe'].get('dish_id') or inputs['source'].get('dish_id')
+                or any((folder / f).is_symlink() for f in ('source.json', 'transcript.json', 'recipe.json'))):
+            raise ValueError('原始来源候选不可跨菜谱引用')
+        captured = {**inputs, 'recipe': {}}
+        if _source(captured) != _source(inputs):
+            raise ValueError('原片来源已改变')
+    if sampled.get('fingerprint') != fingerprint_review_content(captured):
         raise ValueError('菜谱或原片来源已改变')
     candidates = sampled.get('candidates')
     frames = []
@@ -163,7 +186,7 @@ def cite(folder: Path, sampled: dict, labels: list[dict]) -> dict:
         original = candidates[index]
         if (not isinstance(original, dict)
                 or set(original) != {'playback_still', 'sha256', 'time', 'url', 'frame_pts', 'binding'}
-                or original['binding'] != _binding(inputs, original) or original['time'] in used):
+                or original['binding'] != _binding(captured, original) or original['time'] in used):
             raise ValueError('回看候选已改变或重复')
         used.add(original['time'])
         frame = {**original, 'text': item['text'].strip()}
@@ -172,7 +195,7 @@ def cite(folder: Path, sampled: dict, labels: list[dict]) -> dict:
         frame['binding'] = _binding(inputs, frame)
         checked_line(inputs, frame)
         frames.append(frame)
-    return {'fingerprint': sampled['fingerprint'], 'frames': frames}
+    return {'fingerprint': fingerprint_review_content(inputs), 'frames': frames}
 
 
 def capture(ctx, folder: Path, samples: list[dict]) -> dict:
