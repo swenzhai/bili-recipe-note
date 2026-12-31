@@ -3,7 +3,7 @@ import { api, errorMessage, post, safeUrl, taskPath } from './api';
 import type { PageProps, RecipeDetail, RecipeSummary, ReviewState, TaskSummary } from './types';
 import { EvidencePanel } from './ReviewEvidence';
 import { CorrectionDetails, currentEvidence, ReviewHistory, sections, type HistoryEntry } from './ReviewCorrections';
-import { noteReference, TranscriptNotes } from '../RecipeContent';
+import { noteReference, TimeLink, TranscriptNotes } from '../RecipeContent';
 import { CookingAssessment, cookingScopes } from './CookingAssessment';
 import './review.css';
 
@@ -47,6 +47,22 @@ export function reviewStatus(review: ReviewState, corrected: number, verified = 
   return review.needs_confirmation || !review.ai_valid ? '待核实内容' : 'AI 审核无未决项 · 未人工确认';
 }
 
+export function ReviewAssessment({ review, issues }: { review: ReviewState; issues: number }) {
+  const initial = review.ai_review;
+  if (!initial || !review.ai_valid) return null;
+  const classification = (value?: string) => classes[value as keyof typeof classes] || classes.uncertain;
+  const pending = !review.manual_completed && review.needs_confirmation;
+  const status = review.manual_completed ? '已人工确认' : !pending ? '当前无待核实内容'
+    : issues ? `待核实 ${issues} 项` : '分类或来源依据待核实';
+  return <div className="adm-ai-reason adm-review-assessment">
+    <strong>当前分类 · {classification(review.classification)} · {status}</strong>
+    <details open={!!pending && !issues}>
+      <summary>原稿初审 · {classification(initial.classification)}{initial.confidence != null && ` · ${Math.round(initial.confidence * 100)}%`}</summary>
+      {initial.reason && <p>{initial.reason}</p>}
+    </details>
+  </div>;
+}
+
 export function QueueStatus({ item }: { item: RecipeSummary }) {
   const confirmed = item.review_status === 'confirmed';
   const pending = item.review_status === 'needs_review';
@@ -70,6 +86,7 @@ export function aiFrameCandidates(frame: RecipeDetail['frame_candidate']): Candi
 
 export function reviewItems(data: RecipeDetail, review: ReviewState) {
   const checks = new Map(review.ai_review?.item_checks?.map(item => [item.id, item]));
+  const pending = data.pending_item_ids && new Set(data.pending_item_ids);
   const corrections = currentEvidence(review, 'ai_corrections');
   const verifications = currentEvidence(review, 'ai_verifications');
   return Object.entries(sections).flatMap(([section, label]) => {
@@ -87,7 +104,9 @@ export function reviewItems(data: RecipeDetail, review: ReviewState) {
         : [item?.stage, item?.name, item?.amount, item?.note]).filter(Boolean).join(' · ');
       return {
         section, id, original, title: `${label} ${index + 1}${step && item?.title ? ' · ' + item.title : ''}`,
-        issue: !correction && !verification && (decision?.verdict || ai?.verdict) === 'needs_review',
+        start: step ? item?.start_time : item?.source_time,
+        issue: !review.manual_completed && review.needs_confirmation !== false && !correction && !verification &&
+          (pending ? pending.has(id) : (decision?.verdict || ai?.verdict) === 'needs_review'),
         reason: ai?.reason, verdict: ai?.verdict, decision, correction, verification,
       };
     });
@@ -105,7 +124,7 @@ export function itemFilter(scope: string, preference: RowFilter | null, issues: 
   return 'all';
 }
 
-export function ItemCheck({ id, title, original, reason, verdict, decision, correction, verification, issue, data, save, disabled }: ItemRow & {
+export function ItemCheck({ id, title, original, start, reason, verdict, decision, correction, verification, issue, data, save, disabled }: ItemRow & {
   data: RecipeDetail; save: (body: Record<string, unknown>) => Promise<void>; disabled: boolean;
 }) {
   const [comment, setComment] = useState(decision?.comment || '');
@@ -127,6 +146,8 @@ export function ItemCheck({ id, title, original, reason, verdict, decision, corr
     </div>
     {correction && <CorrectionDetails correction={correction} data={data}/>}
     {verification && <CorrectionDetails correction={verification} data={data} verified/>}
+    {issue && typeof start === 'number' && Number.isFinite(start) && start >= 0 &&
+      <p className="adm-muted">原稿标注时间 · <TimeLink source={data.recipe.source_url} start={start} precise/></p>}
     <p>{(correction || verification) && <strong>原稿 · </strong>}{original}</p>
     {reason && <p className={`adm-ai-reason ${issue ? 'adm-ai-question' : ''}`}>
       <strong>原稿初审 · {verdict === 'supported' ? '有依据' : '建议复核'}</strong> · {reason}
@@ -259,7 +280,9 @@ export default function ReviewPage({ navigate }: PageProps) {
       {data.reading_recipe && data.reading_recipe.title !== data.recipe.title && <p className="adm-muted">原稿名 · {data.recipe.title}</p>}<p className="adm-muted">{data.recipe.creator_name || data.recipe.uploader || '未知作者'} · {reviewStatus(review, correctedCount, verifiedCount)}</p></div><div className="adm-actions"><button className="adm-btn small" onClick={() => navigate(`/recipes/${encodeURIComponent(selectedId)}`)}>菜谱详情</button><button className="adm-btn small" onClick={() => navigate(`/recipes/${encodeURIComponent(selectedId)}/edit`)}>编辑菜谱</button>{source && <a className="adm-btn small" href={source} target="_blank" rel="noreferrer">原视频 ↗</a>}</div></div><div className="adm-tabs" role="tablist" aria-label="审核内容">{[['content', '内容与证据'], ['cover', '成品图'], ['history', '审核历史']].map(([key, title]) => <button key={key} role="tab" aria-selected={tab === key} className={tab === key ? 'active' : ''} onClick={() => { const query = new URLSearchParams(window.location.search); query.set('id', selectedId); query.set('tab', key); if ((key !== 'cover' && scope === 'flagged') || (key === 'cover' && contentScope(scope))) { query.set('scope', 'pending'); setScope('pending'); }
       query.set('page', '1'); setPage(1); setRowFilter(null); navigate(`/review?${query}`); }}>{title}</button>)}</div>
     {tab === 'content' && <CookingAssessment assessment={data.cooking_review} reading={!!data.reading_recipe}/>}
-    {tab === 'content' && <><div className="adm-panel"><div className="adm-actions"><h3>内容分类与展示</h3><button className="adm-btn small secondary" disabled={busy} onClick={() => void perform(() => start('review'))}>AI 重新审核</button></div>{!review.ai_valid && <p className="adm-notice">{review.ai_invalid_reason || '尚无有效 AI 审核，可先人工核对或启动 AI 审核。'}</p>}{review.ai_review && <p className="adm-ai-reason">AI 判断 · {classes[(review.ai_review.classification || review.classification || 'uncertain') as keyof typeof classes]} · {Math.round((review.ai_review.confidence || 0) * 100)}%<br/>{review.ai_review.reason}</p>}<p className="adm-muted">{data.visibility?.reason}</p><div className="adm-form-grid"><label className="adm-field">人工分类<select value={classification} onChange={event => setClassification(event.target.value)}>{Object.entries(classes).map(([key, title]) => <option value={key} key={key}>{title}</option>)}</select></label><label className="adm-field">分类依据<input value={comment} onChange={event => setComment(event.target.value)} placeholder="填写核对依据或保留疑问"/></label></div><div className="adm-actions"><button className="adm-btn primary small" disabled={busy} onClick={() => void perform(() => saveReview({ action: 'classification', classification, comment }))}>保存分类</button><button className="adm-btn small" disabled={busy} onClick={() => void perform(() => saveReview({ action: 'visibility', visibility: data.visibility?.hidden ? 'visible' : 'hidden' }))}>{data.visibility?.hidden ? '人工恢复展示' : '人工隐藏内容'}</button><button className="adm-btn small secondary" disabled={busy || !review.record?.visibility_override} onClick={() => void perform(() => saveReview({ action: 'visibility', visibility: null }))}>清除展示覆盖</button></div></div><div className="adm-evidence-layout">
+    {tab === 'content' && <><div className="adm-panel"><div className="adm-actions"><h3>内容分类与展示</h3><button className="adm-btn small secondary" disabled={busy} onClick={() => void perform(() => start('review'))}>AI 重新审核</button></div>{!review.ai_valid && <p className="adm-notice">{review.ai_invalid_reason || '尚无有效 AI 审核，可先人工核对或启动 AI 审核。'}</p>}
+      <ReviewAssessment review={review} issues={issueCount}/>
+      <p className="adm-muted">{data.visibility?.reason}</p><div className="adm-form-grid"><label className="adm-field">人工分类<select value={classification} onChange={event => setClassification(event.target.value)}>{Object.entries(classes).map(([key, title]) => <option value={key} key={key}>{title}</option>)}</select></label><label className="adm-field">分类依据<input value={comment} onChange={event => setComment(event.target.value)} placeholder="填写核对依据或保留疑问"/></label></div><div className="adm-actions"><button className="adm-btn primary small" disabled={busy} onClick={() => void perform(() => saveReview({ action: 'classification', classification, comment }))}>保存分类</button><button className="adm-btn small" disabled={busy} onClick={() => void perform(() => saveReview({ action: 'visibility', visibility: data.visibility?.hidden ? 'visible' : 'hidden' }))}>{data.visibility?.hidden ? '人工恢复展示' : '人工隐藏内容'}</button><button className="adm-btn small secondary" disabled={busy || !review.record?.visibility_override} onClick={() => void perform(() => saveReview({ action: 'visibility', visibility: null }))}>清除展示覆盖</button></div></div><div className="adm-evidence-layout">
       <div>
         <div className="adm-actions adm-issue-filter">
           <strong>原稿共 {rows.length} 项{manualCount > 0 && ` · 人工已核实 ${manualCount} 项`}</strong>

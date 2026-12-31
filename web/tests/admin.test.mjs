@@ -82,7 +82,7 @@ test('reading suggestions link the action to its source and distinguish incomple
 const { libraryQuery } = await import(await compiledModule("LibraryPage.tsx"));
 const { RecipeCard, OverviewStats } = await import(await compiledModule("HomePage.tsx"));
 const { default: TasksPage, GenerationDishes, queueOptions, controlOptions, matchesTaskFilter, taskExecutionLabels } = await import(await compiledModule("TasksPage.tsx"));
-const { aiFrameCandidates, queueQuery, CoverAssessment, reviewItems, itemFilter, ItemCheck, QueueStatus, reviewStatus } = await import(await compiledModule("ReviewPage.tsx"));
+const { aiFrameCandidates, queueQuery, CoverAssessment, reviewItems, itemFilter, ItemCheck, QueueStatus, ReviewAssessment, reviewStatus } = await import(await compiledModule("ReviewPage.tsx"));
 const { CorrectionDetails, ReviewHistory } = await import(await compiledModule("ReviewCorrections.tsx"));
 const { CookingAssessment } = await import(await compiledModule("CookingAssessment.tsx"));
 const { ReadingSources, EvidencePanel, ReadingQuestion, questionLines } = await import(await compiledModule("ReviewEvidence.tsx"));
@@ -555,6 +555,34 @@ test('corrected queue includes partial corrections and keeps cooking and pending
   assert.match(counts(0), /AI 已纠正.*<strong>0<\/strong>/);
   assert.match(reviewStatus(correctionReview, 1, 1), /AI 已纠正 1 项 · AI 已核实 1 项 · 仍有内容待核实/);
   assert.equal(reviewStatus({manual_completed: true}, 1, 1), '已人工确认');
+});
+
+test('current review state is separate from the unmodified initial assessment', () => {
+  const ai_review = { ...correctionReview.ai_review, classification: 'recipe', confidence: .97,
+    reason: '调料有分歧；存在待核对的菜谱条目' };
+  const show = (changes, issues) => renderToStaticMarkup(React.createElement(ReviewAssessment, {
+    review: { ...correctionReview, ai_review, ...changes }, issues,
+  }));
+  assert.match(show({ needs_confirmation: false }, 0),
+    /当前分类 · 菜谱 · 当前无待核实内容.*<details><summary>原稿初审 · 菜谱 · 97%<\/summary><p>调料有分歧；存在待核对的菜谱条目<\/p>/);
+  assert.match(show({}, 2), /待核实 2 项.*<details>/);
+  assert.match(show({ classification: 'uncertain' }, 0), /待确认 · 分类或来源依据待核实.*<details open=""/);
+  assert.match(show({ manual_completed: true, classification: 'technique' }, 0), /烹饪技巧 · 已人工确认.*<details>/);
+  assert.equal(show({ ai_valid: false }, 0), '');
+});
+
+test('pending positions come from the current API and point to the original recording', () => {
+  const recipe = { ...correctionData.recipe, ingredients: [{name: '面粉', source_time: 0}],
+    steps: [{action: '拌入面粉', start_time: 14.85}] };
+  const rows = ids => reviewItems({ ...correctionData, recipe, pending_item_ids: ids }, correctionReview);
+  assert.equal(rows([]).some(row => row.issue), false);
+  assert.equal(reviewItems(correctionData, { ...correctionReview, needs_confirmation: false }).some(row => row.issue), false);
+  const pending = rows(['ingredients:0', 'steps:0']).filter(row => row.issue);
+  assert.equal(pending.length, 2);
+  assert.match(reviewRowHtml(pending[0]), /原稿标注时间.*video\?p=2&amp;t=0.*>0 秒/);
+  assert.match(reviewRowHtml(pending[1]), /原稿标注时间.*video\?p=2&amp;t=14.*>14.85 秒/);
+  assert.doesNotMatch(reviewRowHtml(rows([])[2]), /原稿标注时间/);
+  assert.doesNotMatch(reviewRowHtml({...pending[0], start: -1}), /原稿标注时间/);
 });
 
 test('each original row has its own outcome even when the reading merges or moves ingredients', () => {

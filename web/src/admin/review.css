@@ -8,6 +8,9 @@
 .adm-transcript-line small { color: #596558; }
 .adm-transcript-line .adm-source-image { margin-top: 8px; display: block; width: 100%; max-height: 240px; object-fit: contain; border-radius: 8px; background: #f4f4ed; }
 .adm-issue-filter { justify-content: space-between; margin-bottom: 12px; }
+.adm-review-assessment { margin: 12px 0; overflow-wrap: anywhere; }
+.adm-review-assessment summary { cursor: pointer; margin-top: 4px; font-size: 14px; }
+.adm-review-assessment p { margin: 6px 0 0; }
 .adm-check-item .adm-ai-question { color: #754410; background: #fff2df; }
 .adm-review-row span { overflow-wrap: anywhere; min-width: 0; }
 .adm-review-row .adm-corrected-label { color: #105d60; font-weight: 600; }
