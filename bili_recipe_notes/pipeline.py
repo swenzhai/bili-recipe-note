@@ -177,24 +177,28 @@ def _process_batch_url(
     if reason:
         return BatchJobItemResult(url=url, status="non_recipe", error=f"仅保留链接（{reason}）")
     job_options = _recipe_options(options, url)
-    complete_existing = find_history_by_url(options.out, url) if options.skip_existing else None
-    if (
-        complete_existing
-        and options.target_stage == "recipe"
-        and _recipe_output_meets_requirements(complete_existing.output_folder, job_options)
-    ):
-        notify("raw", "done", complete_existing.output_folder)
-        notify("recipe", "done", complete_existing.output_folder)
-        _emit(log, f"Skipped existing recipe output: {complete_existing.output_folder}")
-        return BatchJobItemResult(
-            url=url,
-            status="skipped",
-            output_folder=complete_existing.output_folder,
-            note_path=complete_existing.note_path,
-        )
-    existing = find_history_record_by_url(options.out, url) if options.skip_existing else None
-    folder = source_output_folder(output_folder) if output_folder else (existing.output_folder if existing else None)
+    folder = source_output_folder(output_folder) if output_folder else None
+    history_checked = False
     try:
+        complete_existing = find_history_by_url(options.out, url) if options.skip_existing else None
+        if (
+            complete_existing
+            and options.target_stage == "recipe"
+            and _recipe_output_meets_requirements(complete_existing.output_folder, job_options)
+        ):
+            notify("raw", "done", complete_existing.output_folder)
+            notify("recipe", "done", complete_existing.output_folder)
+            _emit(log, f"Skipped existing recipe output: {complete_existing.output_folder}")
+            return BatchJobItemResult(
+                url=url,
+                status="skipped",
+                output_folder=complete_existing.output_folder,
+                note_path=complete_existing.note_path,
+            )
+        if folder is None and options.skip_existing:
+            existing = find_history_record_by_url(options.out, url)
+            folder = existing.output_folder if existing else None
+        history_checked = True
         if folder and is_raw_output(folder):
             notify("raw", "done", folder)
         else:
@@ -236,9 +240,12 @@ def _process_batch_url(
         notify("recipe", "done", folder)
         return BatchJobItemResult(url=url, status="done", output_folder=folder, note_path=result.note_path)
     except Exception as exc:  # noqa: BLE001
-        if folder is None:
-            recovered = find_history_record_by_url(options.out, url)
-            folder = recovered.output_folder if recovered else None
+        if folder is None and history_checked:
+            try:
+                recovered = find_history_record_by_url(options.out, url)
+                folder = recovered.output_folder if recovered else None
+            except OSError as lookup_error:
+                _emit(log, f"Could not locate partial output: {lookup_error}")
         if isinstance(exc, PipelineStageError) and exc.stage == "identify_dishes" and folder:
             from .review_policy import reviewed_source_outcome
             outcome = reviewed_source_outcome(Path(folder))

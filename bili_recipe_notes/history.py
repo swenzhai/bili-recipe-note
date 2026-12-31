@@ -136,8 +136,19 @@ def scan_history(out_dir: str | Path, *, source_filter: str | None = None) -> li
     if not root.exists():
         return []
 
+    # A different worker can finish a dish and rename its placeholder while
+    # os.walk is descending, or before the mtime sort. Rediscover the final
+    # path instead of treating the missing name as an empty library.
+    for attempt in range(3):
+        try:
+            folders = sorted(iter_output_folders(root), key=lambda p: p.stat().st_mtime, reverse=True)
+            break
+        except FileNotFoundError:
+            if attempt == 2:
+                raise
+
     items: list[HistoryItem] = []
-    for folder in sorted(iter_output_folders(root), key=lambda p: p.stat().st_mtime, reverse=True):
+    for folder in folders:
         recipe_path = folder / "recipe.json"
         note_path = folder / "note.md"
         transcript_path = folder / "transcript.json"

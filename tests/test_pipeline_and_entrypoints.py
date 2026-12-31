@@ -2,25 +2,9 @@ from __future__ import annotations
 
 import argparse
 import json
-import sys
-import types
 from pathlib import Path
 
 import pytest
-
-rich_module = types.ModuleType("rich")
-rich_console_module = types.ModuleType("rich.console")
-
-
-class _FakeConsole:
-    def print(self, *args, **kwargs):
-        return None
-
-
-rich_console_module.Console = _FakeConsole
-rich_module.console = rich_console_module
-sys.modules.setdefault("rich", rich_module)
-sys.modules.setdefault("rich.console", rich_console_module)
 
 from bili_recipe_notes import cli, pipeline
 from bili_recipe_notes.batch_queue import create_batch_state, save_batch_state
