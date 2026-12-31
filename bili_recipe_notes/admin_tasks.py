@@ -562,9 +562,12 @@ def _start(ctx, body: StartTask):
                 generation.start_background_batch(options, project_root=ctx.store.project_root)
         return {**_find(ctx, "generation", state.batch_id), "reused": reused}
     folders = list(dict.fromkeys(ctx.folder(recipe_id) for recipe_id in body.recipe_ids)) if body.recipe_ids is not None else None
-    active = next((state for state in _ai_states(body.kind, config.out_dir) if state.get("active")), None)
-    if active and not body.create_only:
-        return summarize(body.kind, {**active, "already_running": True}, detail=True)
+    if not body.create_only:
+        batches = (reviews.iter_ai_review_batches(config.out_dir, active_only=True)
+                   if body.kind == "review" else _ai_states(body.kind, config.out_dir))
+        active = next((state for state in batches if state.get("active")), None)
+        if active:
+            return summarize(body.kind, {**active, "already_running": True}, detail=True)
     common = {"limit": body.limit or None, "only_pending": body.only_pending, "folders": folders,
               "run_limit": body.run_limit, "create_only": body.create_only}
     options = dict(body.options)

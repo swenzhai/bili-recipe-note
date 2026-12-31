@@ -217,17 +217,35 @@ def _current_state(root: Path, batch_id: str) -> dict | None:
     return _decorate(state)
 
 
-def iter_ai_review_batches(out_dir: str | Path):
-    # Prepared review tasks can include screenshots. Keep at most one historical
-    # payload in memory when checking for a running worker under the control lock.
+def _inactive_header(path: Path) -> bool:
+    # Our atomic writer puts status before items (which may embed many images).
+    # A launch is serialized under the control lock. A worker can finish during
+    # this scan, but an inactive batch cannot start without taking the same lock.
+    # Fall back to a full read for compact, legacy or unfamiliar layouts.
+    with path.open("rb", buffering=0) as stream:
+        lines = stream.read(1024).split(b"\n", 6)
+    if len(lines) != 7 or lines[0] != b"{" or not lines[5].startswith(b'  "status": "'):
+        return False
+    try:
+        header = json.loads(b"\n".join(lines[:6]).rstrip(b",") + b"}")
+    except (UnicodeError, ValueError):
+        return False
+    return (list(header) == ["schema_version", "batch_id", "out_dir", "created_at", "status"]
+            and header["schema_version"] == 1 and header["batch_id"] == path.stem
+            and header["status"] in ("completed", "completed_with_errors", "paused", "interrupted", "pending"))
+
+
+def iter_ai_review_batches(out_dir: str | Path, *, active_only: bool = False):
     _reap_finished_processes()
     root = _root(out_dir)
     for path in (root / ".ai-review").glob("*.json"):
         try:
+            if active_only and _inactive_header(_state_path(root, path.stem)):
+                continue
             state = _current_state(root, path.stem)
         except (OSError, ValueError, TypeError, KeyError):
             continue
-        if state:
+        if state and (not active_only or state["active"]):
             yield state
 
 
@@ -363,10 +381,11 @@ def start_ai_review_batch(
     if type(retry_base_seconds) not in (int, float) or not 0 <= retry_base_seconds <= 30:
         raise ValueError("重试等待必须在 0 到 30 秒之间")
     with file_lock(root / ".ai-review" / "control", timeout=15):
-        batches = list_ai_review_batches(root) if retry_failed else iter_ai_review_batches(root)
-        active = next((state for state in batches if state["active"]), None)
-        if active and not create_only:
-            return active
+        batches = list_ai_review_batches(root) if retry_failed else iter_ai_review_batches(root, active_only=True)
+        if not create_only:
+            active = next((state for state in batches if state["active"]), None)
+            if active:
+                return active
         candidates = ([_folder(root, item, allow_raw=prepared_reviews is not None) for item in folders] if folders is not None else
                       [_folder(root, path) for path in sorted(iter_output_folders(root))
                        if (path / "recipe.json").is_file()])
@@ -449,7 +468,7 @@ def resume_ai_review_batch(out_dir: str | Path, batch_id: str, *, retry_failed: 
     if set(llm_options) - _OPTIONS:
         raise ValueError("未知的 AI 模型配置")
     with file_lock(root / ".ai-review" / "control", timeout=15):
-        active = next((state for state in iter_ai_review_batches(root) if state["active"]), None)
+        active = next(iter_ai_review_batches(root, active_only=True), None)
         if active:
             if active["batch_id"] == batch_id:
                 return active

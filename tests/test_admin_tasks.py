@@ -507,7 +507,7 @@ def test_ai_create_only_api_can_queue_while_another_batch_is_running(setup, monk
                "dish-info": "list_dish_info_batches"}[kind]
     active = {"batch_id": "existing", "status": "running", "active": True,
               "items": [{"folder": "up/a", "status": "running"}]}
-    monkeypatch.setattr(module, listing, lambda *args: [active])
+    monkeypatch.setattr(module, listing, lambda *args, **kwargs: [active])
     response = setup.client.post("/api/admin/v1/tasks", json={"kind": kind, "limit": 0, "run_limit": 1, "create_only": True})
     assert response.status_code == 200, response.text
     assert response.json()["id"] != "existing" and response.json()["status"] == "pending"

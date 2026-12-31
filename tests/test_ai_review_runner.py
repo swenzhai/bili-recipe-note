@@ -122,6 +122,45 @@ def task_clock(monkeypatch):
     return current
 
 
+def test_start_and_resume_skip_closed_payloads(monkeypatch, tmp_path, launch_without_worker):
+    folder = write_recipe(tmp_path)
+    old = runner.start_ai_review_batch(tmp_path, folders=[], create_only=True)
+    old["payload"] = "x" * 8000
+    runner._write(tmp_path, old)
+    queued = runner.start_ai_review_batch(tmp_path, folders=[folder], create_only=True)
+    read = runner._read
+
+    def count_reads(root, batch_id):
+        assert batch_id != old["batch_id"], "launch parsed a completed review payload"
+        return read(root, batch_id)
+
+    monkeypatch.setattr(runner, "_read", count_reads)
+    first = runner.resume_ai_review_batch(tmp_path, queued["batch_id"])
+    assert first["active"]
+    assert runner.start_ai_review_batch(tmp_path)["batch_id"] == first["batch_id"]
+    assert len(launch_without_worker) == 1
+    monkeypatch.setattr(runner, "_read", read)
+    assert {item["batch_id"] for item in runner.iter_ai_review_batches(tmp_path)} == {
+        first["batch_id"], old["batch_id"]}
+
+
+@pytest.mark.parametrize("layout", ["compact", "long", "nested"])
+def test_active_scan_falls_back_for_unfamiliar_headers(tmp_path, launch_without_worker, layout):
+    write_recipe(tmp_path)
+    batch = runner.start_ai_review_batch(tmp_path)
+    path = runner._state_path(tmp_path, batch["batch_id"])
+    if layout == "nested":
+        batch = {"metadata": {"a": 1, "b": 2, "c": 3, "status": "paused"}, **batch}
+    if layout == "long":
+        batch["created_at"] = "x" * 1600
+    path.write_text(json.dumps(batch, indent=None if layout == "compact" else 2))
+    assert runner.start_ai_review_batch(tmp_path)["batch_id"] == batch["batch_id"]
+    batch["pid"] = None
+    path.write_text(json.dumps(batch))
+    assert not list(runner.iter_ai_review_batches(tmp_path, active_only=True))
+    assert runner._read(tmp_path, batch["batch_id"])["status"] == "interrupted"
+
+
 def test_paused_duration_stays_fixed_and_resume_counts_only_new_run(monkeypatch, tmp_path, launch_without_worker, task_clock):
     from bili_recipe_notes.admin_tasks import _duration
     for name in ("a", "b", "c"):
