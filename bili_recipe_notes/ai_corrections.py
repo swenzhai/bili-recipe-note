@@ -16,7 +16,7 @@ from .storage import atomic_write_json, file_lock
 
 _TARGET = re.compile(r'(ingredients|seasonings|steps):(0|[1-9]\d*)')
 _LINK = re.compile(r"https://[A-Za-z0-9.-]+/[A-Za-z0-9/?&=%#_~+.,:-]*")
-_OPTIONAL = {'lines', 'notes', 'omit', 'verify'}
+_OPTIONAL = {'lines', 'notes', 'omit', 'verify', 'observed_action'}
 _PLAN = {'targets', 'reason'} | _OPTIONAL
 _METADATA = {'provider', 'reviewed_at'}
 _AUTHOR_URL = re.compile(r'https://www\.youtube\.com/watch\?v=[A-Za-z0-9_-]{11}')
@@ -123,6 +123,45 @@ def _plan(item):
     return {k: v for k, v in item.items() if k in _PLAN or k == 'author'}
 
 
+def _check_observed_action(folder, key, reading, rows, plan):
+    """Corroborate one unchanged, non-quantitative step after visual inspection.
+
+    An observation must be an actual playback still cited by the same step as
+    the original timed transcript. A free-standing note or merely adding a
+    frame to the plan's extra lines cannot serve as visual evidence.
+    """
+    observed = plan['observed_action']
+    if (not plan.get('verify') or plan.get('omit') or 'author' in plan
+            or plan.get('notes') or plan.get('lines') or not key.startswith('steps:')
+            or len(rows) != 1 or not plan['targets'][0].startswith('steps:')
+            or not isinstance(observed, dict) or set(observed) != {'frame', 'cue', 'subject'}):
+        raise ValueError('画面观察仅可补充核实原样保留的单个步骤')
+    title, action, refs = rows[0]
+    inputs = read_review_inputs(folder)
+    step = inputs['recipe']['steps'][int(key.split(':')[1])]
+    if (not isinstance(step, dict) or not action or step.get('action') != action
+            or step.get('title') != title or any(step.get(k) for k in ('heat', 'duration', 'tips'))
+            or not parameters_supported(title + action, '')
+            or re.search(r'[\d零〇一二三四五六七八九十百千万半两兩几幾火温度]|适量|少许|少量|适当|片刻|成热',
+                         title + action)):
+        raise ValueError('画面观察不能核实改写的动作、数量、火力、时长或额外提示')
+    cue, index, subject = observed['cue'], observed['frame'], observed['subject']
+    if (type(cue) is not int or type(index) is not int or cue not in refs or index not in refs
+            or not 0 <= cue < len(inputs['transcript']) <= index < len(reading['lines'])):
+        raise ValueError('原步骤须直接引用同一份字幕和原片观察')
+    line = inputs['transcript'][cue]
+    frame = reading['lines'][index]
+    start = line.get('start', line.get('start_time'))
+    at = frame.get('start')
+    if (not frame.get('playback_still') or not frame.get('observation') or not frame.get('sha256')
+            or not all(type(t) in (int, float) and math.isfinite(t) and t >= 0 for t in (at, start))
+            or abs(at - start) > 5 or len(line['text'].strip()) < 2
+            or not isinstance(step.get('evidence'), str) or line['text'] not in step['evidence']
+            or not isinstance(subject, str) or not re.fullmatch(r'[A-Za-z\u3400-\u9fff]{2,40}', subject)
+            or subject not in action or subject not in frame['text']):
+        raise ValueError('请核对原步骤的字幕、邻近原片画面和共同操作对象')
+
+
 def _indices(values, source):
     if (not isinstance(values, list) or not all(type(n) is int and 0 <= n < len(source) for n in values)
             or values != sorted(set(values))):
@@ -200,7 +239,9 @@ def _item(folder, review, reading, check, plan):
         _check_author(folder, check['id'], plan['author'], evidence, explanations, texts)
     units = [u for u in reading.get('checked_units', [])
              if f"{u['section']}:{u['row']}" in targets]
-    if verify and (omit or ('author' not in plan and not any(
+    if 'observed_action' in plan:
+        _check_observed_action(folder, check['id'], reading, rows, plan)
+    elif verify and (omit or ('author' not in plan and not any(
             q['kind'] in ('page', 'caption') or q.get('archive') for q in evidence)
             and not _playback_match(folder, check['id'], units, texts))):
         raise ValueError('原稿原样核实须有原书、画面字幕、同源存档或已核对的作者说明，不能同时删项')
@@ -222,6 +263,8 @@ def _item(folder, review, reading, check, plan):
             'evidence': evidence, 'sources': list(dict.fromkeys(links))}
     if 'author' in plan:
         item['author'] = plan['author']
+    if 'observed_action' in plan:
+        item['observed_action'] = plan['observed_action']
     # Bind the original finding and the actual replacement. Unrelated formatting,
     # display order of pictures, ratings and edits to other rows do not revoke it.
     item['binding'] = fingerprint_review_content({

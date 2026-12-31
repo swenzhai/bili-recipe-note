@@ -59,6 +59,72 @@ def _save(folder, items=None):
     return corrections.save_corrections(folder, _prepare(folder, items), provider='codex')
 
 
+def _observed_step(root, monkeypatch, *, original=None, reading=None, time=4.0):
+    from types import SimpleNamespace
+    from PIL import Image
+    from bili_recipe_notes import playback_stills
+
+    folder = write_recipe(root)
+    recipe = json.loads((folder / 'recipe.json').read_text())
+    recipe['source_url'] = 'https://www.bilibili.com/video/BV13p411d7oQ'
+    step = {'title': '装盘', 'action': '把鸡蛋盛入盘中。', 'evidence': '炒鸡蛋完成了', **(original or {})}
+    recipe['steps'] = [step]
+    atomic_write_json(folder / 'recipe.json', recipe, backup=False)
+    lines = json.loads((folder / 'transcript.json').read_text()) + [{'start': 6, 'text': '炒鸡蛋完成了'}]
+    atomic_write_json(folder / 'transcript.json', lines, backup=False)
+    decision = answer()
+    decision['item_checks'][2].update(verdict='needs_review', reason='需核对装盘画面')
+    ai_review.review_recipe(folder, prepared=ai_review.prepare_review(folder, decision))
+    monkeypatch.setattr(playback_stills, '_playback', lambda *args: iter([
+        (Image.new('RGB', (32, 24)), {'time': time, 'pts': int(time * 10)})]))
+    evidence = playback_stills.capture(SimpleNamespace(root=root), folder,
+        [{'time': time, 'text': '锅铲把鸡蛋盛到盘中。', 'observation': True}])
+    content = {**suggestion(), 'steps': [['装盘', reading or step['action'], [3, 4]]]}
+    ready = reading_review.prepare_revision(folder, content, evidence=evidence, review_sha256=_sha(folder))
+    reading_review.save_revision(folder, ready, provider='codex')
+    return folder, {'targets': ['steps:0'], 'verify': True, 'reason': '装盘画面和完成时的口播对应原步骤。',
+                    'observed_action': {'frame': 4, 'cue': 3, 'subject': '鸡蛋'}}
+
+
+def test_observed_action_requires_named_step_and_bound_frame(tmp_path, monkeypatch):
+    folder, plan = _observed_step(tmp_path, monkeypatch)
+    originals = {f: f.read_bytes() for f in folder.iterdir() if f.is_file() and f.name != policy.AI_REVIEW_FILE_NAME}
+    for change in ({'verify': False}, {'omit': True}, {'lines': [0]}, {'targets': ['steps:0', 'ingredients:0']},
+                   {'observed_action': None}, *({'observed_action': {**plan['observed_action'], **delta}}
+                       for delta in ({'frame': 3}, {'cue': True}, {'cue': 0}, {'subject': '肉片'}, {'subject': '盘'}))):
+        with pytest.raises(ValueError):
+            _prepare(folder, {'steps:0': {**plan, **change}})
+    with pytest.raises(ValueError, match='原稿原样核实'):
+        _prepare(folder, {'steps:0': {k: v for k, v in plan.items() if k != 'observed_action'}})
+    _save(folder, {'steps:0': plan})
+    current = policy.get_review_state(folder)
+    assert not current['manual_completed'] and not current['ai_corrections']
+    assert not policy.pending_item_ids(current)
+    item = current['ai_verifications']['steps:0']
+    assert item['observed_action'] == plan['observed_action']
+    assert [q['kind'] for q in item['evidence']] == ['transcript', 'observation']
+    assert item['evidence'][1]['start'] == 4 and item['evidence'][1]['sha256']
+    assert all(f.read_bytes() == data for f, data in originals.items())
+    assert len(policy.list_review_history(folder)) == 2
+    altered = deepcopy(current['ai_review'])
+    altered['reading_suggestion']['source_captions'][0]['time'] = 5.0
+    atomic_write_json(folder / policy.AI_REVIEW_FILE_NAME, altered, backup=False)
+    assert policy.pending_item_ids(policy.get_review_state(folder)) == ['steps:0']
+
+
+@pytest.mark.parametrize('changes', [
+    {'time': 12.0}, {'reading': '鸡蛋堆在盘上。'}, {'original': {'heat': '小火'}},
+    {'original': {'duration': '三分钟'}}, {'original': {'tips': '加盐'}},
+    {'original': {'action': '把少许鸡蛋盛入盘中。'}},
+    {'original': {'action': '把两个鸡蛋盛入盘中。'}}, {'original': {'evidence': '另一段口播'}},
+])
+def test_observation_cannot_verify_parameters_rewrites_or_unrelated_cues(tmp_path, monkeypatch, changes):
+    folder, plan = _observed_step(tmp_path, monkeypatch, **changes)
+    with pytest.raises(ValueError, match='画面'):
+        _prepare(folder, {'steps:0': plan})
+    assert policy.pending_item_ids(policy.get_review_state(folder)) == ['steps:0']
+
+
 def test_player_caption_keeps_transcript_time_and_separate_seek_link(tmp_path):
     folder = write_recipe(tmp_path)
     source = {'bvid': 'BV1abcdefghJ', 'uploader': '示范厨房', 'duration': 70}
