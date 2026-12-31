@@ -214,3 +214,40 @@ def test_ingredient_card_covers_consecutive_short_cues_in_this_recipe_only():
     cues[-1].update(start=18, end=19)
     with pytest.raises(ValueError):
         check()
+
+
+def test_ratio_requires_the_same_material_ending_and_entire_fraction(tmp_path):
+    folder = write_recipe(tmp_path)
+    recipe = json.loads((folder / 'recipe.json').read_text())
+    recipe.update(source_url=URL, seasonings=[{'name': '猪油', 'note': '片中称荤油', 'amount': '三分之一'}])
+    cues = json.loads((folder / 'transcript.json').read_text())
+    cues.extend([{'start': 236, 'end': 237.2, 'text': '昏油'}, {'start': 237.2, 'end': 238.4, 'text': '三分之一'}])
+    atomic_write_json(folder / 'source.json', {**SOURCE, 'source_url': URL, 'duration': 300}, backup=False)
+    atomic_write_json(folder / 'recipe.json', recipe, backup=False)
+    atomic_write_json(folder / 'transcript.json', cues, backup=False)
+    report = answer()
+    report['item_checks'][1].update(verdict='needs_review', reason='需要原片确认荤素比例')
+    ai_review.review_recipe(folder, prepared=ai_review.prepare_review(folder, report))
+    entry = {**SOURCE, 'line': 3, 'section': 'seasonings', 'row': 0, 'offset': 0, 'heard': '昏油',
+             'following': ['三分之一'], 'url': URL + '?t=238'}
+    plan = {'targets': ['seasonings:0'], 'reason': '口述与影片字卡的荤油比例相符。', 'verify': True}
+
+    def sha():
+        return file_sha256(folder / review_policy.AI_REVIEW_FILE_NAME)
+
+    def read(label, name, ratio):
+        dish = {**suggestion(), 'seasonings': [[f'{label}（{name}）', ratio, [3, 4]]]}
+        unit = {**entry, 'quote': label + ratio, 'phrase': label + ratio}
+        return reading_review.prepare_revision(folder, dish, review_sha256=sha(), checked_units=[unit])
+
+    for label, ratio in [('荤油', '2/3'), ('荤油', '1/30'), ('酱汁', '1/3')]:
+        with pytest.raises(ValueError):
+            read(label, '猪油', ratio)
+    for label, name in [('素油', '猪油'), ('荤油', '牛油')]:
+        reading_review.save_revision(folder, read(label, name, '1/3'), provider='codex')
+        with pytest.raises(ValueError, match='原稿原样核实'):
+            ai_corrections.prepare_corrections(folder, review_sha256=sha(), items={'seasonings:0': plan})
+    reading_review.save_revision(folder, read('荤油', '猪油', '1/3'), provider='codex')
+    check = ai_corrections.prepare_corrections(folder, review_sha256=sha(), items={'seasonings:0': plan})
+    ai_corrections.save_corrections(folder, check, provider='codex')
+    assert 'seasonings:0' in review_policy.get_review_state(folder)['ai_verifications']

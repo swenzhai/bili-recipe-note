@@ -103,11 +103,18 @@ def _playback_match(folder, key, units, texts):
         phrase = counted(u['phrase'])
         # Require one matched name and its own quantity, not values pooled
         # from multiple captions. Preserve approximation language.
-        quantity = counted(amount.removeprefix('约'))
+        quantity = playback_evidence.normalized_fraction(counted(amount.removeprefix('约')))
         if amount.startswith('约') and not re.search('约|大概|左右', u['quote']):
             continue
         if phrase in (name + quantity, quantity + name, quantity + '的' + name):
             return True
+        # When a ratio is printed under a different label, both names must
+        # already occur together in the original and in the selected row.
+        if re.fullmatch(r'[1-9]/[2-9]', quantity) and phrase.endswith(quantity):
+            label = phrase.removesuffix(quantity)
+            if (len(label) >= 2 and label in (original.get('note') or '')
+                    and f'{label}（{name}） {quantity}' in texts):
+                return True
     return False
 
 

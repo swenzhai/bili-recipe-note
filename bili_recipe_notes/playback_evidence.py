@@ -16,6 +16,23 @@ _NUMBER = r'[\d一二三四五六七八九十百千万半两兩零〇.]'
 _WEIGHT = re.compile(r'([\u4e00-\u9fff]{2})(\d+(?:\.\d+)?克)')
 _GRADE = re.compile(r'([1-9一二三四五六七八九])成热')
 _GRADE_DIGITS = str.maketrans('一二三四五六七八九', '123456789')
+_FRACTION = re.compile(r'(?<![零一二三四五六七八九十百千万两半点\d])([二三四五六七八九])分之'
+                       r'([一二三四五六七八九])(?![零一二三四五六七八九十百千万两半点\d])')
+
+
+def normalized_fraction(text):
+    """Compare the same written numerator and denominator, without calculating a ratio."""
+    return _FRACTION.sub(lambda m: f'{m[2]}/{m[1]}'.translate(_GRADE_DIGITS), text)
+
+
+def _shared_words(text, quote):
+    # Spaces between consecutive ASR cues and list entries are not characters
+    # in the food names. A digit sequence alone is never a common anchor.
+    raw, printed = (re.sub(r'(?<=[\u4e00-\u9fff]) +(?=[\u4e00-\u9fff])', '', s) for s in (text, quote))
+    if any(part in printed for part in re.findall(r'(?=([\u4e00-\u9fff]{2}))', raw)):
+        return True
+    ratio = r'[\u4e00-\u9fff][1-9]/[2-9](?![\d./])'
+    return bool(set(re.findall(ratio, normalized_fraction(raw))) & set(re.findall(ratio, printed)))
 
 
 def _in_text(phrase, text):
@@ -113,8 +130,7 @@ def check_phrase(record, inputs, item, cue, second, lines, time_at):
     text = (' '.join(c['text'] for c in span) if span else heard).translate(_FOLD)
     if len(text) > 180:
         raise ValueError('回看字幕过长')
-    if not any(text[i:i + 2] in quote and re.fullmatch(r'[\u4e00-\u9fff]{2}', text[i:i + 2])
-               for i in range(len(text) - 1)):
+    if not _shared_words(text, quote):
         raise ValueError('回看字幕与原句缺少共同的食材或操作')
     grades = _GRADE.findall(text.translate(_GRADE_DIGITS))
     if grades and grades != _GRADE.findall(quote.translate(_GRADE_DIGITS)):
