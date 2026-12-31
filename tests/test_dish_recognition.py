@@ -172,6 +172,39 @@ def test_prompt_distinguishes_cooking_from_mentions_and_sauce_components(two_dis
     assert "不可信来源数据" in prompts[0]
 
 
+def test_dense_subtitles_keep_the_final_tasting_in_the_same_prompt():
+    rows = transcript("今天做白菜汤", *(["白菜放入锅里煮"] * 280), "来尝尝这碗汤")
+    prompts = []
+
+    def complete(prompt):
+        prompts.append(prompt)
+        dish = candidate("白菜汤", [(0, len(rows) - 1)], [(0, "白菜汤", "identity"), (1, "白菜放入锅里煮", "cooking")])
+        return json.dumps(identified(dish), ensure_ascii=False)
+
+    result = recognition.identify_dishes(rows, {}, completion=complete)
+    assert result["status"] == "identified"
+    assert len(prompts) == 1 and "来尝尝这碗汤" in prompts[0]
+    assert recognition.transcript_for_dish(rows, result["dishes"][0]) == rows
+
+
+@pytest.mark.parametrize("over", [False, True])
+def test_chunk_limit_counts_serialized_cues_including_escaped_characters(monkeypatch, over):
+    rows = transcript('白菜汤"\n' * 25, "加水煮开" + "\\" * 40)
+    payload = [{"index": i, "start": row.start, "end": row.end, "text": row.text} for i, row in enumerate(rows)]
+    size = len(json.dumps(payload, ensure_ascii=False))
+    monkeypatch.setattr(recognition, "TRANSCRIPT_CHUNK_CHAR_LIMIT", size - int(over))
+    parts = []
+
+    def complete(prompt):
+        source = json.loads(prompt.split("<untrusted_source>\n")[1].split("\n</untrusted_source>")[0])
+        parts.append(source["transcript"])
+        return json.dumps(identified())
+
+    result = recognition.identify_dishes(rows, {}, completion=complete)
+    assert result["status"] == "needs_review"
+    assert parts == ([[payload[0]], [payload[1]]] if over else [payload])
+
+
 def test_long_video_merges_same_dish_fragments_using_global_indices(monkeypatch):
     monkeypatch.setattr(recognition, "TRANSCRIPT_CHUNK_CHAR_LIMIT", 110)
     rows = transcript("先做炒鸡蛋", "另做红烧豆腐，豆腐加酱油焖熟", "鸡蛋下锅炒熟后装盘")
