@@ -87,6 +87,25 @@ const { CorrectionDetails, ReviewHistory } = await import(await compiledModule("
 const { CookingAssessment } = await import(await compiledModule("CookingAssessment.tsx"));
 const { ReadingSources, EvidencePanel, ReadingQuestion, questionLines } = await import(await compiledModule("ReviewEvidence.tsx"));
 
+test("pending review shows replay notes without treating other notes as open issues", () => {
+  const url = "https://www.bilibili.com/video/BV1234567890?t=68";
+  const points = ["后段用量不同 " + url, "另备一碗水", "https://example.com/?t=0"];
+  const review = { ai_valid: true, ai_review: { classification: "recipe", reason: "原稿初审说明" }, needs_confirmation: true };
+  const show = changes => renderToStaticMarkup(React.createElement(ReviewAssessment, {
+    review: { ...review, ...changes }, issues: 1, points
+  }));
+  assert.match(show({}), /原片片段（1 条说明）.*后段用量不同 .*回看 1:08/);
+  assert.doesNotMatch(show({}), /另备一碗水|example\.com/);
+  for (const update of [{ ai_valid: false }, { needs_confirmation: false }, { manual_completed: true }]) {
+    assert.doesNotMatch(show(update), /回看|后段用量不同/);
+  }
+  const row = renderToStaticMarkup(React.createElement(ReadingQuestion, { text: points[0], cues: [] }));
+  assert.ok(row.includes('href="' + url + '"'));
+  const recipe = { title: "测试", reading_suggestion: true, uncertain_points: points, steps: [] };
+  const detail = renderToStaticMarkup(React.createElement(RecipeContents, { recipe }));
+  assert.match(detail, /视频内容待核对.*回看 1:08.*另备一碗水/);
+});
+
 test("question line numbers refer to original zero-based cues with separate ranges and no duplicate quotations", () => {
   assert.deepEqual(questionLines("第0、2至4行和第3、7—8行", 9), [0, 2, 3, 4, 7, 8]);
   assert.deepEqual(questionLines("第1步，第5到0行，第4行，第1至99999999999行", 4), []);

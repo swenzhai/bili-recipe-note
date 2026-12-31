@@ -13,6 +13,24 @@ const compiled = ts.transpileModule(source, {
 const { RecipeContent, safeSourceUrl, readingAmount } = await import(`data:text/javascript;base64,${Buffer.from(compiled).toString("base64")}`);
 const render = recipe => renderToStaticMarkup(React.createElement(RecipeContent, { recipe, renderImage: (digest, alt) => React.createElement("img", { src: `/test/${digest}`, alt }) }));
 
+test("reading notes link complete replay addresses without trusting other source text", () => {
+  const base = "https://www.bilibili.com/video/BV1ab4z5Y6c7";
+  const notes = ["用量 " + base + "?t=0，复述 " + base + "?t=931。",
+    "评论 " + base + "/#reply81293 同版 https://www.youtube.com/watch?v=abC9_f-1234",
+    "<b>原句</b> javascript:alert(1) https://www.bilibili.com.evil.test/video/BV1ab4z5Y6c7?t=3",
+    [base + "?t=-1", base + "?t=1.2", base + "?t=3&next=https://evil.test", base + "?t=4#other",
+      "https://elsewhere.test/?url=" + base + "?t=7", base.replace("https:", "http:") + "?t=8"].join(" ")];
+  for (const steps of [[], [{ title: "下锅", action: "翻炒" }]]) {
+    const html = render({ title: "试做", reading_suggestion: true, steps, uncertain_points: notes });
+    assert.equal((html.match(/<a /g) || []).length, 4);
+    assert.equal((html.match(/target="_blank" rel="noreferrer"/g) || []).length, 4);
+    assert.match(html, /\?t=0".*回看 0:00 ↗<\/a>，复述 .*\?t=931".*回看 15:31 ↗<\/a>。/);
+    assert.match(html, /#reply81293".*B站评论.*YouTube 视频/);
+    assert.match(html, /&lt;b&gt;原句&lt;\/b&gt;/);
+    assert.doesNotMatch(html, /href="(?:http:|javascript:|https:\/\/www.bilibili.com.evil)/);
+  }
+});
+
 test("readings shorten a single approximate amount without rounding, scaling, or changing the original", () => {
   assert.equal(readingAmount("大概就是0.5克"), "约0.5克");
   assert.equal(readingAmount("大约搁了有50克"), "约50克");

@@ -59,6 +59,34 @@ export function TimeLink({ source, start, precise = false }: { source?: string; 
   return <a href={link.href} target="_blank" rel="noreferrer">{precise ? start : seconds} 秒 ↗</a>;
 }
 
+// Source text is untrusted. Only turn complete video references into links.
+const referenceSeparator = /([\s，。；、（）【】“”]+)/u;
+const playbackUrl = /^https:\/\/www\.bilibili\.com\/video\/BV[a-zA-Z0-9]{10}\/?\?t=(0|[1-9]\d{0,6})$/;
+
+export function hasPlaybackLink(text: string) {
+  return text.split(referenceSeparator).some(token => playbackUrl.test(token));
+}
+
+function referenceLabel(token: string) {
+  const match = playbackUrl.exec(token);
+  if (match) {
+    const seconds = Number(match[1]);
+    return "回看 " + Math.floor(seconds / 60) + ":" + String(seconds % 60).padStart(2, "0");
+  }
+  if (/^https:\/\/www\.bilibili\.com\/video\/BV[a-zA-Z0-9]{10}\/?#reply[1-9]\d*$/.test(token)) return "B站评论";
+  if (/^https:\/\/www\.bilibili\.com\/video\/BV[a-zA-Z0-9]{10}\/?$/.test(token)) return "B站视频";
+  if (/^https:\/\/www\.youtube\.com\/watch\?v=[a-zA-Z0-9_-]{11}$/.test(token)) return "YouTube 视频";
+}
+
+export function EvidenceText({ text }: { text: string }) {
+  if (!text.includes("https://")) return <>{text}</>;
+  return <>{text.split(referenceSeparator).map((token, index) => {
+    const label = referenceLabel(token);
+    return label ? <a key={index} href={token} title={token} style={{whiteSpace: "nowrap", textDecoration: "underline"}}
+      target="_blank" rel="noreferrer">{label} ↗</a> : token;
+  })}</>;
+}
+
 function originalLocation(item: string) {
   const [section, index] = item.split(":");
   const number = Number(index) + 1;
@@ -90,7 +118,7 @@ export function ReadingNotes({ points, book, scaled, className }: {
   return <details open className={className}>
     <summary>整理稿说明（{points.length}） · 对照{book ? "原书" : "原片"}</summary>
     {scaled && <small>这里的用量仍按原配方列出，未随份量调整。</small>}
-    <ul>{points.map((point, index) => <li key={index}>{point}</li>)}</ul>
+    <ul>{points.map((point, index) => <li key={index}><EvidenceText text={point}/></li>)}</ul>
   </details>;
 }
 
@@ -123,7 +151,7 @@ export function RecipeContent({ recipe, renderImage }: { recipe: Recipe; renderI
       <section className="dishTips">
         <h2>{recipe.source_url?.startsWith("pdf:") ? "书页内容待核对" : "视频内容待核对"}</h2>
         <p>AI 整理稿 · 暂无完整做法</p>
-        {recipe.uncertain_points?.map((point, index) => <p key={index}>{point}</p>)}
+        {recipe.uncertain_points?.map((point, index) => <p key={index}><EvidenceText text={point}/></p>)}
       </section>
       {sourceLink}
     </>;

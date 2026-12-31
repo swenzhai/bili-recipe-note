@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { TimeLink } from '../RecipeContent';
+import { EvidenceText, TimeLink } from '../RecipeContent';
 import { safeUrl } from './api';
 import type { RecipeDetail, RecipeDocument } from './types';
 
@@ -29,7 +29,7 @@ function CueLine({ line, index, source }: { line: Cue; index?: number; source?: 
 
 export function ReadingQuestion({ text, cues, source }: { text: string; cues: Cue[]; source?: string }) {
   const lines = questionLines(text, cues.length).filter(index => typeof cues[index]?.text === 'string');
-  return <div className="adm-notice">{text}
+  return <div className="adm-notice"><EvidenceText text={text}/>
     {!!lines.length && <details>
       <summary>对照原始字幕（{lines.length} 行）</summary>
       {lines.map(index => <CueLine key={index} index={index} line={cues[index]} source={source}/>)}
@@ -55,7 +55,7 @@ function Reading({ dish, source, search, cues }: {
     {rows.map((row, i) => <div className="adm-transcript-line" key={i}>
       <strong>{row.title}</strong> <TimeLink source={source} start={row.start}/>
       {row.content && <p>{row.content}</p>}
-      {row.evidence && <details><summary>查看引用</summary><p>{row.evidence}</p></details>}
+      {row.evidence && <details><summary>查看引用</summary><p><EvidenceText text={row.evidence}/></p></details>}
     </div>)}
     {!rows.length && <p className="adm-muted">{search ? '没有匹配的整理条目。' : '目前仅有证据缺口说明。'}</p>}
   </>;

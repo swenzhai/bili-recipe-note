@@ -3,7 +3,7 @@ import { api, errorMessage, post, safeUrl, taskPath } from './api';
 import type { PageProps, RecipeDetail, RecipeSummary, ReviewState, TaskSummary } from './types';
 import { EvidencePanel } from './ReviewEvidence';
 import { CorrectionDetails, currentEvidence, ReviewHistory, sections, type HistoryEntry } from './ReviewCorrections';
-import { noteReference, TimeLink, TranscriptNotes } from '../RecipeContent';
+import { EvidenceText, hasPlaybackLink, noteReference, TimeLink, TranscriptNotes } from '../RecipeContent';
 import { CookingAssessment, cookingScopes } from './CookingAssessment';
 import './review.css';
 
@@ -47,18 +47,23 @@ export function reviewStatus(review: ReviewState, corrected: number, verified = 
   return review.needs_confirmation || !review.ai_valid ? '待核实内容' : 'AI 审核无未决项 · 未人工确认';
 }
 
-export function ReviewAssessment({ review, issues }: { review: ReviewState; issues: number }) {
+export function ReviewAssessment({ review, issues, points }: { review: ReviewState; issues: number; points?: string[] }) {
   const initial = review.ai_review;
   if (!initial || !review.ai_valid) return null;
   const classification = (value?: string) => classes[value as keyof typeof classes] || classes.uncertain;
   const pending = !review.manual_completed && review.needs_confirmation;
+  const clips = pending ? points?.filter(hasPlaybackLink) : undefined;
   const status = review.manual_completed ? '已人工确认' : !pending ? '当前无待核实内容'
     : issues ? `待核实 ${issues} 项` : '分类或来源依据待核实';
   return <div className="adm-ai-reason adm-review-assessment">
     <strong>当前分类 · {classification(review.classification)} · {status}</strong>
+    {!!clips?.length && <details open>
+      <summary>整理稿中的原片片段（{clips.length} 条说明）</summary>
+      {clips.map((text, index) => <p key={index}><EvidenceText text={text}/></p>)}
+    </details>}
     <details open={!!pending && !issues}>
       <summary>原稿初审 · {classification(initial.classification)}{initial.confidence != null && ` · ${Math.round(initial.confidence * 100)}%`}</summary>
-      {initial.reason && <p>{initial.reason}</p>}
+      {initial.reason && <p><EvidenceText text={initial.reason}/></p>}
     </details>
   </div>;
 }
@@ -150,7 +155,7 @@ export function ItemCheck({ id, title, original, start, reason, verdict, decisio
       <p className="adm-muted">原稿标注时间 · <TimeLink source={data.recipe.source_url} start={start} precise/></p>}
     <p>{(correction || verification) && <strong>原稿 · </strong>}{original}</p>
     {reason && <p className={`adm-ai-reason ${issue ? 'adm-ai-question' : ''}`}>
-      <strong>原稿初审 · {verdict === 'supported' ? '有依据' : '建议复核'}</strong> · {reason}
+      <strong>原稿初审 · {verdict === 'supported' ? '有依据' : '建议复核'}</strong> · <EvidenceText text={reason}/>
     </p>}
     {decision?.comment && <p className="adm-muted">人工意见 · {decision.comment}</p>}
     <details>
@@ -281,7 +286,7 @@ export default function ReviewPage({ navigate }: PageProps) {
       query.set('page', '1'); setPage(1); setRowFilter(null); navigate(`/review?${query}`); }}>{title}</button>)}</div>
     {tab === 'content' && <CookingAssessment assessment={data.cooking_review} reading={!!data.reading_recipe}/>}
     {tab === 'content' && <><div className="adm-panel"><div className="adm-actions"><h3>内容分类与展示</h3><button className="adm-btn small secondary" disabled={busy} onClick={() => void perform(() => start('review'))}>AI 重新审核</button></div>{!review.ai_valid && <p className="adm-notice">{review.ai_invalid_reason || '尚无有效 AI 审核，可先人工核对或启动 AI 审核。'}</p>}
-      <ReviewAssessment review={review} issues={issueCount}/>
+      <ReviewAssessment review={review} issues={issueCount} points={data.reading_recipe?.uncertain_points}/>
       <p className="adm-muted">{data.visibility?.reason}</p><div className="adm-form-grid"><label className="adm-field">人工分类<select value={classification} onChange={event => setClassification(event.target.value)}>{Object.entries(classes).map(([key, title]) => <option value={key} key={key}>{title}</option>)}</select></label><label className="adm-field">分类依据<input value={comment} onChange={event => setComment(event.target.value)} placeholder="填写核对依据或保留疑问"/></label></div><div className="adm-actions"><button className="adm-btn primary small" disabled={busy} onClick={() => void perform(() => saveReview({ action: 'classification', classification, comment }))}>保存分类</button><button className="adm-btn small" disabled={busy} onClick={() => void perform(() => saveReview({ action: 'visibility', visibility: data.visibility?.hidden ? 'visible' : 'hidden' }))}>{data.visibility?.hidden ? '人工恢复展示' : '人工隐藏内容'}</button><button className="adm-btn small secondary" disabled={busy || !review.record?.visibility_override} onClick={() => void perform(() => saveReview({ action: 'visibility', visibility: null }))}>清除展示覆盖</button></div></div><div className="adm-evidence-layout">
       <div>
         <div className="adm-actions adm-issue-filter">

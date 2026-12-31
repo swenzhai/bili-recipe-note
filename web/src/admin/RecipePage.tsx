@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { FrameNotes, originalIssues, readingAmount, ReadingNotes, TranscriptNotes } from "../RecipeContent";
+import { EvidenceText, FrameNotes, originalIssues, readingAmount, ReadingNotes, TranscriptNotes } from "../RecipeContent";
 import { api, errorMessage, safeUrl } from "./api";
 import { CookingAssessment } from "./CookingAssessment";
 import { currentEvidence } from "./ReviewCorrections";
@@ -19,7 +19,7 @@ function displayIngredient(item: RecipeIngredient | string): RecipeIngredient {
 
 function CorrectionNote({ correction, multiplier }: { correction: AiCorrection; multiplier: number }) {
   return <span className="adm-correction-note">
-    <strong>AI 已纠正{multiplier !== 1 && "（按原份量）"} · </strong>{correction.correction}
+    <strong>AI 已纠正{multiplier !== 1 && "（按原份量）"} · </strong><EvidenceText text={correction.correction}/>
   </span>;
 }
 
@@ -81,7 +81,7 @@ export function RecipeContents({ recipe, info: introduction, images = [], multip
     {recipe.source_url?.startsWith("pdf:")
       ? <><h2>书页内容待核对</h2><p>现有书页不足以整理出完整做法，已保留原稿供对照。</p></>
       : <><h2>视频内容待核对</h2><p>字幕不足以整理出完整做法，已保留原稿供对照。</p></>}
-    {recipe.uncertain_points?.map((point, index) => <p key={index}>{point}</p>)}
+    {recipe.uncertain_points?.map((point, index) => <p key={index}><EvidenceText text={point}/></p>)}
   </section>;
   const description = info?.summary || (recipe.ingredients?.length ? `主要用料：${recipe.ingredients.map(item => displayIngredient(item).name).join("、")}。` : "暂未补充介绍，可以先查看下方用料与做法。");
   return <>
@@ -96,7 +96,7 @@ export function RecipeContents({ recipe, info: introduction, images = [], multip
       {corrections[`steps:${index}`]
         ? <CorrectedStep step={step} correction={corrections[`steps:${index}`]} multiplier={multiplier}/>
         : <><p>{step.action}</p>{(step.heat || step.duration) && <div className="adm-actions"><span className="adm-badge">{[step.heat, step.duration].filter(Boolean).join(" · ")}</span></div>}{step.tips && <p className="adm-step-tip">小提示：{step.tips}</p>}</>}
-      {Boolean(recipe.reading_suggestion) && step.evidence && <details className="adm-muted"><summary>{recipe.source_url?.startsWith("pdf:") ? "核对书页" : "核对字幕"}{step.start_time != null && ` · ${Math.floor(step.start_time / 60)}:${String(Math.floor(step.start_time % 60)).padStart(2, "0")}`}</summary><p>{step.evidence}</p></details>}
+      {Boolean(recipe.reading_suggestion) && step.evidence && <details className="adm-muted"><summary>{recipe.source_url?.startsWith("pdf:") ? "核对书页" : "核对字幕"}{step.start_time != null && ` · ${Math.floor(step.start_time / 60)}:${String(Math.floor(step.start_time % 60)).padStart(2, "0")}`}</summary><p><EvidenceText text={step.evidence}/></p></details>}
       <StepImages recipe={recipe} images={images} index={index}/>
     </div></li>)}</ol> : <p className="adm-muted">这道菜暂时没有详细步骤。</p>}</section>
     {Boolean(recipe.summary_tips?.length) && <section className="adm-panel adm-tips"><h2>厨房小贴士</h2><ul>{recipe.summary_tips!.map((tip, index) => <li key={index}>{tip}</li>)}</ul></section>}
