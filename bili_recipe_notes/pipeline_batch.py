@@ -1,10 +1,13 @@
 from __future__ import annotations
 
+import logging
 from dataclasses import asdict
 from pathlib import Path
 from typing import Callable
 from .batch_queue import create_batch_state, load_batch_state, save_batch_state, selectable_items
-from . import link_only
+from . import index_queue, link_only
+from .output_layout import iter_dish_output_folders
+from .storage import FileLockTimeout
 from .video_sources import resolve_video_url
 from .pipeline_state import (
     LogCallback, RecipeJobOptions, BatchJobOptions, BatchJobItemResult, BatchJobResult, _emit, _now,
@@ -57,8 +60,7 @@ def _batch_source_store(options: BatchJobOptions):
     )
 
 
-def _exclude_known_non_recipe_sources(state, options: BatchJobOptions) -> int:
-    store = _batch_source_store(options)
+def _exclude_known_non_recipe_sources(state, store) -> int:
     if store is None:
         return 0
     blocked = store.known_video_urls(item.url for item in state.items)
@@ -83,6 +85,49 @@ def _exclude_known_non_recipe_sources(state, options: BatchJobOptions) -> int:
             stage.finished_at = item.finished_at
         changed += 1
     return changed
+
+
+def _index_batch_outputs(store, items: list[BatchJobItemResult], log: LogCallback | None) -> None:
+    """Queue final paths explicitly, including renamed outputs and custom libraries."""
+    if store is None:
+        return
+    names = {}
+    for item in items:
+        if item.status not in {"done", "skipped", "failed"} or not item.output_folder:
+            continue
+        try:
+            folder = Path(item.output_folder).resolve()
+            relative = folder.relative_to(store.out_dir)
+            if not relative.parts or any(part.startswith(".") for part in relative.parts):
+                continue
+            # A failed multi-dish video can still have independently completed dishes.
+            if (folder / "recipe.json").is_file() or any(
+                (child / "recipe.json").is_file() for child in iter_dish_output_folders(folder)
+            ):
+                names[relative.as_posix()] = None
+        except (OSError, ValueError) as exc:
+            _emit(log, f"无法定位菜谱索引目录 {item.output_folder}，请检查输出路径：{exc}")
+    if not names:
+        return
+    try:
+        with store._write_connection() as connection:
+            for name in names:
+                index_queue.enqueue(connection, name)
+    except Exception as exc:
+        logging.getLogger(__name__).exception("Could not enqueue generated recipes")
+        _emit(log, f"菜谱已保存，索引排队失败，下次全量检查时补录：{exc}")
+        return
+    # Generation is already durable. A competing indexer or a bad input must
+    # leave the work in the queue without changing any item's generation status.
+    try:
+        result = store.index_recipes(pending_only=True, priority_folder=next(iter(names)), wait_for_lock=False)
+        if result.get("errors"):
+            _emit(log, "部分菜谱索引暂未更新，后台将自动重试。")
+    except FileLockTimeout:
+        _emit(log, "索引正在使用中，已排队等待后台更新。")
+    except Exception as exc:
+        logging.getLogger(__name__).exception("Could not refresh generated recipes")
+        _emit(log, f"菜谱已保存，索引暂未更新，后台将自动重试：{exc}")
 
 
 def _run_persistent_batch(process: Callable, options: BatchJobOptions, log: LogCallback | None = None) -> BatchJobResult:
@@ -133,7 +178,8 @@ def _run_persistent_batch(process: Callable, options: BatchJobOptions, log: LogC
         if item.url not in unique or item.output_folder:
             unique[item.url] = item
     state.items = list(unique.values())
-    excluded = _exclude_known_non_recipe_sources(state, options)
+    source_store = _batch_source_store(options)
+    excluded = _exclude_known_non_recipe_sources(state, source_store)
     if excluded:
         _emit(log, f"Skipped {excluded} source(s) already classified as non-recipe or cooking-technique material.")
     save_batch_state(state)
@@ -185,9 +231,8 @@ def _run_persistent_batch(process: Callable, options: BatchJobOptions, log: LogC
         item.finished_at = _now()
         save_batch_state(state)
         results.append(result)
-    source_store = _batch_source_store(options)
-    if source_store is not None:
-        source_store.index_recipes()
+    if options.target_stage == "recipe":
+        _index_batch_outputs(source_store, results, log)
     return BatchJobResult(items=results)
 
 
@@ -235,6 +280,6 @@ def run_batch(process: Callable, options: BatchJobOptions, log: LogCallback | No
             )
             continue
         items.append(process(options, url, log=log))
-    if source_store is not None:
-        source_store.index_recipes()
+    if options.target_stage == "recipe":
+        _index_batch_outputs(source_store, items, log)
     return BatchJobResult(items=items)

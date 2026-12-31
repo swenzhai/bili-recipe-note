@@ -6,6 +6,8 @@ import uuid
 from contextlib import closing
 from pathlib import Path
 
+from .output_layout import load_dish_plan
+
 
 def enqueue(connection, folder: str) -> None:
     connection.execute('INSERT OR REPLACE INTO index_queue VALUES(?,?)', (folder, uuid.uuid4().hex))
@@ -43,6 +45,27 @@ def notify(path: Path, data) -> None:
         logging.getLogger(__name__).exception('排队失败，将在下一轮全量检查补录 %s', path)
 
 
+def _collection_scan_required(connection, folder: Path, name: str) -> bool:
+    if (folder / 'dishes').exists() or (folder / 'dishes').is_symlink():
+        return True
+    # The generator also writes a plan for a single dish stored in the source
+    # folder. Only real collections and ambiguous plans need full discovery.
+    try:
+        plan = load_dish_plan(folder)
+    except (OSError, ValueError, TypeError):
+        return True
+    if plan is None:
+        return False
+    if any(dish.get('output_folder') != '.' for dish in plan['dishes']):
+        return True
+    # An earlier collection may have been replaced by one root-level recipe.
+    # Use a prefix lookup without treating characters in the title as wildcards.
+    prefix = name + '/'
+    first = connection.execute('SELECT folder FROM index_folders WHERE folder>=? ORDER BY folder LIMIT 1',
+                               (prefix,)).fetchone()
+    return first is not None and first[0].startswith(prefix)
+
+
 def scoped_folders(connection, root: Path, pending) -> list[Path] | None:
     paths = set(pending)
     if '*' in paths:
@@ -57,7 +80,7 @@ def scoped_folders(connection, root: Path, pending) -> list[Path] | None:
         # collection needs the full discovery and retention checks.
         if (folder.resolve() != folder or not folder.is_relative_to(root) or folder == root
                 or any(part.startswith('.') for part in Path(name).parts)
-                or 'dishes' in Path(name).parts or (folder / 'dishes').exists() or (folder / 'dish-plan.json').exists()):
+                or 'dishes' in Path(name).parts or _collection_scan_required(connection, folder, name)):
             return None
         folders.append(folder)
     return folders

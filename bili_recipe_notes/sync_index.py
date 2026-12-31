@@ -15,7 +15,7 @@ from .cover_policy import has_manually_approved_cover
 from .file_cache import file_fingerprint, file_sha256, read_json_cached
 from .review_policy import get_review_state, resolve_recipe_visibility, resolve_record_visibility
 from .output_layout import iter_output_folders, load_dish_plan, source_output_folder
-from .storage import atomic_write_json, database_index_lock
+from .storage import FileLockTimeout, atomic_write_json, database_index_lock
 from .sync_assets import reconcile_assets
 from .sync_common import (
     SCHEMA_VERSION, SYNC_META_FILE_NAME, RECIPE_NAMESPACE, ValidationError, utc_now, _canonical_json,
@@ -242,9 +242,16 @@ class RecipeIndex:
 
 
     @contextmanager
-    def index_lock(self):
-        with self._index_lock, database_index_lock(self.database_path):
-            yield
+    def index_lock(self, *, blocking=True):
+        if not self._index_lock.acquire(blocking=blocking):
+            raise FileLockTimeout("数据库索引仍在使用中，请稍后重试")
+        try:
+            lock = (database_index_lock(self.database_path) if blocking
+                    else database_index_lock(self.database_path, timeout=0))
+            with lock:
+                yield
+        finally:
+            self._index_lock.release()
 
     def scheduled_index(self, now) -> dict[str, Any]:
         """Check a new process or maintenance day against the last committed full scan."""
@@ -254,14 +261,15 @@ class RecipeIndex:
             return self.index_recipes()
         return self.index_recipes(pending_only=True, check_external=now)
 
-    def index_recipes(self, *, pending_only=False, priority_folder=None, check_external=None) -> dict[str, Any]:
+    def index_recipes(self, *, pending_only=False, priority_folder=None, check_external=None,
+                      wait_for_lock=True) -> dict[str, Any]:
         if pending_only and check_external is None:
             # An idle poll must not wait behind another process's full scan.
             # Re-read the actual tokens under the lock when there is work.
             with self._connect() as connection:
                 if not connection.execute('SELECT 1 FROM index_queue LIMIT 1').fetchone():
                     return {'idle': True, 'errors': []}
-        with self.index_lock():
+        with self.index_lock(blocking=wait_for_lock):
             changes = None
             with self._connect() as connection:
                 query = 'SELECT folder,token FROM index_queue ORDER BY (folder IS ?) DESC,rowid'

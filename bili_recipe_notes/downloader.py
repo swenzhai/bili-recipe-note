@@ -425,22 +425,30 @@ def extract_creator_video_links(home_url: str, cookies: str | None = None) -> li
 def download_subtitles(url: str, output_dir: Path, language: str = "zh", cookies: str | None = None) -> list[Path]:
     def operation() -> list[Path]:
         opts = _base_ydl_opts(cookies)
+        languages = list(dict.fromkeys([language, f"{language}-CN", "zh-Hans", "zh"]))
+        # Bilibili exposes its Chinese speech captions under a separate language
+        # code. Never use a machine translation in place of the original audio.
+        if language.lower().split("-")[0] == "zh":
+            languages.append("ai-zh")
         opts.update({
             "skip_download": True,
             "writesubtitles": True,
             "writeautomaticsub": True,
-            "subtitleslangs": [language, f"{language}-CN", "zh-Hans", "zh"],
+            "subtitleslangs": languages,
             "subtitlesformat": "vtt/srt/json3",
             "quiet": True,
         })
         try:
-            return _download_to_staging(
+            files = _download_to_staging(
                 url,
                 output_dir,
                 "subtitle",
                 opts,
                 allowed_suffixes={".vtt", ".srt", ".json3"},
             )
+            # The staging helper sorts filenames, which puts ai-zh before zh.
+            # Keep human captions first, with AI as a fallback if parsing fails.
+            return sorted(files, key=lambda path: path.stem.endswith(".ai-zh"))
         finally:
             _cleanup_ydl_opts(opts)
 

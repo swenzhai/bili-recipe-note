@@ -10,6 +10,22 @@ import pytest
 from bili_recipe_notes import downloader
 
 
+@pytest.mark.parametrize("language", ["zh", "zh-CN", "zh-Hans", "en"])
+def test_bilibili_chinese_asr_captions_follow_creator_captions(monkeypatch, tmp_path, language):
+    def download(_url, folder, stem, opts, **kwargs):
+        requested = opts["subtitleslangs"]
+        assert ("ai-zh" in requested) == language.startswith("zh")
+        assert "ai-en" not in requested
+        assert len(requested) == len(set(requested))
+        return [folder / f"{stem}.{lang}.srt" for lang in sorted(requested)]
+
+    monkeypatch.setattr(downloader, "_download_to_staging", download)
+    files = downloader.download_subtitles("video", tmp_path, language, cookies="cookies.txt")
+    assert tmp_path / "subtitle.zh.srt" in files
+    if language.startswith("zh"):
+        assert files[-1].name == "subtitle.ai-zh.srt"
+
+
 def test_base_ydl_opts_adds_fingerprint_cookie_file_without_user_cookie_file(monkeypatch) -> None:
     monkeypatch.setattr(downloader, "_fingerprint_loaded", False)
     monkeypatch.setattr(downloader, "_fingerprint_cookies", None)
