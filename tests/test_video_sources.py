@@ -1,7 +1,9 @@
 from __future__ import annotations
 
 import json
+import shutil
 import struct
+import subprocess
 from types import SimpleNamespace
 
 import pytest
@@ -15,6 +17,30 @@ from bili_recipe_notes.sync_index import RecipeIndex
 
 VIDEO = "https://www.douyin.com/video/7123456789012345678"
 SHARE = "https://v.douyin.com/Test-123_/"
+
+
+@pytest.mark.skipif(shutil.which('node') is None, reason='requires JavaScript runtime')
+def test_douyin_ignores_page_decoration_and_ambiguous_players():
+    script = """
+        const assert = require('node:assert/strict');
+        const innerWidth = 1280, innerHeight = 720;
+        const videos = [];
+        const document = {querySelectorAll: () => videos};
+        const findPlayer = """ + douyin._POST_PLAYER + """;
+        const decoration = {
+            paused:false, currentTime:1, videoWidth:1080, videoHeight:1920, duration:2.6,
+            checkVisibility:()=>true, getBoundingClientRect:()=>({left:2,top:2,right:12,bottom:12})
+        };
+        videos.push(decoration);
+        assert.equal(findPlayer(), null);
+        const post = {...decoration, getBoundingClientRect:()=>({left:100,top:50,right:500,bottom:700})};
+        videos.push(post, {...post, checkVisibility:()=>false}, {...post, paused:true},
+            {...post, getBoundingClientRect:()=>({left:100,top:720,right:500,bottom:1320})});
+        assert.equal(findPlayer(), post);
+        videos.push({...post});
+        assert.equal(findPlayer(), null);
+    """
+    subprocess.run(['node', '-e', script], check=True, timeout=10)
 
 
 def test_mixed_sources_and_share_text():

@@ -1,0 +1,145 @@
+"""Small, source-bound playback citations kept inside the independent AI review."""
+from __future__ import annotations
+
+import base64
+import hashlib
+import io
+import math
+from pathlib import Path
+
+from PIL import Image
+
+from .review_policy import fingerprint_review_content, read_review_inputs
+from .video_sources import parse_source
+
+
+_MAX_STILLS = 12
+_MAX_BYTES = 160 * 1024
+
+
+def _source(inputs):
+    url = inputs['recipe'].get('source_url') or ''
+    source = parse_source(url)
+    original = inputs['source'].get('source_url')
+    if source.platform == 'douyin':
+        if not (source.video_id and original and parse_source(original).url == source.url):
+            raise ValueError('回看证据须对应本菜的抖音作品编号')
+    elif (source.platform != 'bilibili' or not (source.video_id or '').startswith('BV')
+          or (original and parse_source(original).url != source.url)):
+        raise ValueError('回看证据须对应本菜的 B 站或抖音原片')
+    return source.url
+
+
+def _check_time(inputs, when):
+    from .frame_selection_service import _in_ranges, _recipe_time_ranges
+    duration = inputs['source'].get('duration')
+    if (type(when) not in (int, float) or not math.isfinite(when) or when < 0
+            or (type(duration) in (int, float) and duration > 0 and when >= duration)
+            or not _in_ranges(when, _recipe_time_ranges(inputs['recipe']))):
+        raise ValueError('回看时间超出本菜对应片段')
+
+
+def _binding(inputs, frame):
+    fields = {k: v for k, v in frame.items() if k not in ('playback_still', 'binding')}
+    return fingerprint_review_content([fingerprint_review_content(inputs), fields])
+
+
+def image_bytes(frame):
+    value = frame['playback_still']
+    if not isinstance(value, str) or len(value) > 4 * ((_MAX_BYTES + 2) // 3):
+        raise ValueError('回看证据图片过大或无效')
+    raw = base64.b64decode(value, validate=True)
+    if (len(raw) > _MAX_BYTES or hashlib.sha256(raw).hexdigest() != frame['sha256']
+            or not raw.startswith(b'\xff\xd8') or not raw.endswith(b'\xff\xd9')):
+        raise ValueError('回看证据图片已改变')
+    with Image.open(io.BytesIO(raw), formats=['JPEG']) as picture:
+        if max(picture.size) > 960:
+            raise ValueError('回看证据图片尺寸无效')
+        picture.verify()
+    return raw
+
+
+def checked_line(inputs, frame):
+    fields = {'playback_still', 'sha256', 'time', 'frame_pts', 'text', 'url', 'binding'}
+    marker = {'observation': True} if frame.get('observation') is True else {}
+    if (set(frame) != fields | set(marker) or frame['url'] != _source(inputs)
+            or not isinstance(frame['text'], str) or not 0 < len(frame['text'].strip()) <= 250
+            or type(frame['frame_pts']) is not int or frame['binding'] != _binding(inputs, frame)):
+        raise ValueError('回看证据的来源、内容或位置已改变')
+    _check_time(inputs, frame['time'])
+    image_bytes(frame)
+    return {'playback_still': True, 'sha256': frame['sha256'], 'text': frame['text'],
+            'start': frame['time'], 'end': frame['time'], **marker}
+
+
+def _playback(ctx, folder, inputs, positions):
+    from . import douyin, link_only, step_media
+
+    url = _source(inputs)
+    source = parse_source(url)
+    if source.platform != 'douyin':
+        yield from step_media._playback_frames(ctx, url, positions)
+        return
+    if link_only.reason_for(link_only.records(ctx.root), url):
+        raise ValueError('仅保留链接的来源不能预览')
+    duration = inputs['source'].get('duration')
+    if type(duration) not in (float, int) or not math.isfinite(duration) or duration <= 0:
+        raise ValueError('缺少可核对的原片时长')
+    saved = douyin.saved_video(folder, url)
+    if saved:
+        yield from step_media._frames(saved, {}, None, positions=positions)
+        return
+    with douyin.workspace(url) as video:
+        info = douyin.download(url, video)
+        if (info.get('id') != source.video_id or not math.isfinite(info['duration'])
+                or abs(info['duration'] - duration) > .5):
+            raise ValueError('抖音作品编号或正片时长已改变')
+        yield from step_media._frames(video, {}, None, positions=positions)
+
+
+def capture(ctx, folder: Path, samples: list[dict]) -> dict:
+    """Read requested frames once. Inspect the JPEGs before submitting a reading revision.
+
+    Each sample has time (seconds), text (literal caption) and, only for a
+    visible action instead of text, observation=True. No media is published.
+    """
+    folder = Path(folder).absolute()
+    if (folder.resolve() != folder or ctx.root not in folder.parents or not (folder / 'recipe.json').is_file()
+            or not isinstance(samples, list) or not 1 <= len(samples) <= _MAX_STILLS):
+        raise ValueError('请指定库内菜谱和 1 至 12 个回看时间点')
+    inputs = read_review_inputs(folder)
+    url = _source(inputs)
+    pending = {}
+    for item in samples:
+        if (not isinstance(item, dict) or set(item) - {'time', 'text', 'observation'}
+                or not isinstance(item.get('text'), str) or not 0 < len(item['text'].strip()) <= 250
+                or type(item.get('observation', False)) is not bool):
+            raise ValueError('请给出原片字幕或明确标为画面观察')
+        when = item.get('time')
+        _check_time(inputs, when)
+        if when in pending:
+            raise ValueError('同一时间点只能引用一次')
+        pending[when] = item
+    positions = sorted(pending)
+    results = {}
+    for image, entry in _playback(ctx, folder, inputs, positions):
+        with image:
+            requested = positions[len(results)]
+            if not requested <= entry['time'] < requested + .5:
+                raise ValueError('原片回看位置与请求不一致')
+            item = pending[requested]
+            stream = io.BytesIO()
+            image.thumbnail((960, 960))
+            image.save(stream, format='JPEG', quality=82, optimize=True)
+        raw = stream.getvalue()
+        frame = {'playback_still': base64.b64encode(raw).decode('ascii'),
+                 'sha256': hashlib.sha256(raw).hexdigest(), 'time': entry['time'], 'url': url,
+                 'frame_pts': entry['pts'], 'text': item['text'].strip()}
+        if item.get('observation'):
+            frame['observation'] = True
+        frame['binding'] = _binding(inputs, frame)
+        checked_line(inputs, frame)
+        results[requested] = frame
+    if len(results) != len(pending):
+        raise ValueError('不能定位所有请求的证据时间点')
+    return {'fingerprint': fingerprint_review_content(inputs), 'frames': [results[t] for t in pending]}

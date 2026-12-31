@@ -1906,3 +1906,107 @@ def test_full_resolution_review_requires_both_passes_and_exact_video(kitchen, tm
     frame_review.discard(ctx, batch, identity)
     assert video.exists() and path.exists() and not stage.exists()
     assert Path(automatic_cover(folder, ctx.root)['image_path']) == path
+
+
+def test_douyin_playback_binds_original_id_duration_and_cleans_staging(kitchen, monkeypatch):
+    from bili_recipe_notes import douyin, playback_stills
+    from bili_recipe_notes.review_policy import read_review_inputs
+
+    ctx, folder, _ = kitchen
+    url = 'https://www.douyin.com/video/7123456789012345678'
+    recipe = read_json(folder / 'recipe.json')
+    atomic_write_json(folder / 'recipe.json', dict(recipe, source_url=url))
+    atomic_write_json(folder / 'source.json', dict(source_url=url, duration=4))
+    staged = []
+    info = dict(id='7123456789012345678', duration=4.)
+
+    def download(requested, dest):
+        assert requested == url and not dest.exists()
+        staged.append(dest)
+        dest.write_bytes((folder / 'media/video.mkv').read_bytes())
+        return info
+
+    monkeypatch.setattr(douyin, 'download', download)
+    sample = [{'time': 1.2, 'text': '鸡蛋下锅'}]
+    frame = playback_stills.capture(ctx, folder, sample)['frames'][0]
+    assert frame['url'] == url and not staged[0].parent.exists()
+    assert playback_stills.checked_line(read_review_inputs(folder), frame)['text'] == '鸡蛋下锅'
+    for changed in [dict(duration=2.6), dict(id='1', duration=4.)]:
+        info.update(changed)
+        with pytest.raises(ValueError, match='已改变'):
+            playback_stills.capture(ctx, folder, sample)
+        assert not staged[-1].parent.exists()
+    monkeypatch.setattr(douyin, 'saved_video', lambda *a: folder / 'media/video.mkv')
+    assert playback_stills.capture(ctx, folder, sample)['frames'][0]['sha256'] == frame['sha256']
+    assert len(staged) == 3
+    atomic_write_json(folder / 'source.json', dict(source_url=url + '1', duration=4))
+    with pytest.raises(ValueError, match='作品编号'):
+        playback_stills.capture(ctx, folder, sample)
+
+
+def test_playback_citations_are_read_only_bounded_and_visible_offline(kitchen, monkeypatch, authorize_client):
+    from bili_recipe_notes import playback_stills
+
+    ctx, folder, identity = kitchen
+    mock_answer(monkeypatch, answer('uncertain'))
+    ai_review.review_recipe(folder)
+    initial = {path: path.read_bytes() for path in folder.rglob('*')
+               if path.is_file() and path.name != 'recipe.ai-review.json'}
+    review = folder / 'recipe.ai-review.json'
+    calls = []
+
+    def stream(_ctx, url, positions):
+        calls.append(url)
+        assert positions == [1.2, 2]
+        yield from step_media._frames(folder / 'media/video.mkv', {}, None, positions=positions)
+
+    monkeypatch.setattr(step_media, '_playback_frames', stream)
+    for t in [0, 3.5, float('nan'), True]:
+        with pytest.raises(ValueError, match='超出'):
+            playback_stills.capture(ctx, folder, [{'time': t, 'text': '盐'}])
+    assert not calls
+    captured = playback_stills.capture(ctx, folder, [
+        {'time': 2, 'text': '翻动锅铲', 'observation': True}, {'time': 1.2, 'text': '盐五克'}])
+    observation, caption = captured['frames']
+    assert caption['time'] == 1.2 and observation['time'] == 2
+    content = {'title': '炒蛋', 'ingredients': [['鸡蛋', '', [0]]],
+               'seasonings': [['盐', '五克', [2]]], 'questions': [],
+               'steps': [['翻炒', '把鸡蛋下锅炒，加入盐五克，翻动锅铲。', [0, 1, 2]]]}
+
+    def prepare(evidence, dish=content):
+        return reading_review.prepare_revision(folder, dish, review_sha256=file_sha256(review), evidence=evidence)
+
+    for change in [dict(text='盐十克'), dict(time=2.1), dict(frame_pts=20),
+                   dict(playback_still=observation['playback_still']), dict(url='BV13p411d7oR')]:
+        with pytest.raises(ValueError, match='回看'):
+            prepare({**captured, 'frames': [observation, {**caption, **change}]})
+    with pytest.raises(ValueError, match='观察'):
+        prepare(captured, dict(content, seasonings=[['盐', '五克', [1]]]))
+    reading_review.save_revision(folder, prepare(captured), provider='codex')
+    state = get_review_state(folder)
+    active = reading_review.load_reading(folder, state)
+    assert active and active['lines'][1]['observation']
+    assert 'playback_still' in active['lines'][2] and active['lines'][2]['start'] == 1.2
+    assert len(list_review_history(folder)) == 1
+    assert all(path.read_bytes() == data for path, data in initial.items())
+    assert not (folder / '.step-media').exists()
+    assert ctx.store.index_recipes(pending_only=True)['indexed'] == 1
+    mobile = ctx.store.recipe_details([identity])[0]
+    assert '原片回看字幕' in mobile['steps'][0]['evidence']
+    assert mobile['steps'][0]['start_time'] == 1 and mobile['steps'][0]['end_time'] == 3
+    assert caption['playback_still'] not in str(mobile)
+    app = create_app(ctx.store.project_root, out_dir=ctx.root, start_background_indexer=False)
+    with TestClient(app) as client:
+        authorize_client(client)
+        base = f'/api/admin/v1/recipes/{identity}'
+        detail = client.get(base).json()
+        sources = detail['reading_sources']
+        assert [source['kind'] for source in sources] == ['observation', 'frame']
+        assert client.get(sources[1]['url']).content == playback_stills.image_bytes(caption)
+        assert client.get(base + '/media/playback-' + '0' * 64).status_code == 404
+        record = read_json(review)
+        record['reading_suggestion']['source_captions'][1]['text'] = '盐十克'
+        atomic_write_json(review, record)
+        assert not reading_review.load_reading(folder)
+        assert client.get(sources[1]['url']).status_code == 404
+    assert len(calls) == 1

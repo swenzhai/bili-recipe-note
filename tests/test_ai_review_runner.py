@@ -637,3 +637,17 @@ def test_checked_cover_batch_is_independent_and_skips_valid_decisions(tmp_path, 
     assert result['completed'] == 1 and result['items'][1]['cover_verdict'] == 'matched'
     assert runner.start_ai_review_batch(tmp_path, cover_reviews={folder: checked[folder]})['total'] == 0
     assert runner.start_ai_review_batch(tmp_path, retry_failed=True)['total'] == 0
+
+
+def test_start_and_resume_do_not_collect_large_historical_payloads(tmp_path, launch_without_worker, monkeypatch):
+    write_recipe(tmp_path)
+    old = runner.start_ai_review_batch(tmp_path, provider='local', create_only=True)
+    latest = runner.start_ai_review_batch(tmp_path, provider='local', create_only=True)
+    assert runner.list_ai_review_batches(tmp_path)[0]['batch_id'] == latest['batch_id']
+    monkeypatch.setattr(runner, 'list_ai_review_batches', lambda *_: pytest.fail('loaded full review history'))
+    assert runner.get_ai_review_batch(tmp_path)['batch_id'] == latest['batch_id']
+    current = runner.resume_ai_review_batch(tmp_path, old['batch_id'])
+    assert current['active']
+    assert runner.get_ai_review_batch(tmp_path)['batch_id'] == old['batch_id']
+    assert runner.start_ai_review_batch(tmp_path, provider='local')['batch_id'] == old['batch_id']
+    assert len(launch_without_worker) == 1

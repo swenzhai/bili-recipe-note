@@ -109,16 +109,20 @@ def _reading_sources(folder: Path, recipe: dict, state: dict, recipe_id: str):
         elif 'selected_frame' in line:
             digest = line['sha256']
             path = selected_evidence.image_path(folder, line)
+        elif 'playback_still' in line:
+            digest = line['sha256']
         elif 'frame' in line:
             path = _image_path(folder, recipe['steps'][line['frame']].get('screenshot_path'))
         elif not saved.get('sibling') or index not in references:
             continue
-        kind = 'page' if 'page' in line else 'frame' if path else 'archive'
+        kind = 'page' if 'page' in line else 'frame' if path or 'playback_still' in line else 'archive'
         if kind == 'frame' and line.get('observation'):
             kind = 'observation'
         url = media_url(recipe_id, f'evidence-{digest}') if path else None
         if 'local_page' in line:
             url = media_url(recipe_id, f'page-{digest}')
+        if 'playback_still' in line:
+            url = media_url(recipe_id, f'playback-{digest}')
         yield {
             'kind': kind, 'text': line['text'], 'used_by': references.get(index, []),
             **({'archived': True} if 'archive_step' in line else {}),
@@ -395,6 +399,14 @@ def create_router(ctx: AdminContext) -> APIRouter:
             state = get_review_state(folder)
             path = next((path for _, digest, path in _reading_sources(folder, recipe, state, recipe_id)
                          if path and digest == kind[9:]), None)
+        elif match := re.fullmatch(r'playback-([a-f0-9]{64})', kind):
+            from .playback_stills import image_bytes
+
+            state = get_review_state(folder)
+            if load_reading(folder, state):
+                for frame in state['ai_review']['reading_suggestion'].get('source_captions', []):
+                    if 'playback_still' in frame and frame.get('sha256') == match[1]:
+                        return Response(image_bytes(frame), media_type="image/jpeg", headers=headers)
         elif match := re.fullmatch(r'page-([a-f0-9]{64})', kind):
             state = get_review_state(folder)
             if load_reading(folder, state):

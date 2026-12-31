@@ -699,7 +699,10 @@ def fake_selector(monkeypatch, tmp_path, *, delayed_first=False):
     """Isolate only the optional external selector; launch real app workers."""
     tool = tmp_path / "fake tool"
     tool.mkdir()
-    from bili_recipe_notes import frame_selection
+    from bili_recipe_notes import automation, frame_selection
+    # The subprocess cannot inherit pytest's synthetic-volume fixture. Give
+    # the tiny fake selector a test-only policy inside its own workspace.
+    automation.configure(tmp_path, automation.Automation(minimum_free_gib=0))
     monkeypatch.setattr(frame_selection, "TOOL_ROOT", tool)
     bootstrap = tmp_path / "bootstrap"
     bootstrap.mkdir()

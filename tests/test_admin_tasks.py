@@ -48,6 +48,20 @@ def test_video_links_are_deduplicated_and_multi_part_identity_is_retained():
     ]) == ["https://www.bilibili.com/video/BV13p411d7oQ", "https://www.bilibili.com/video/BV13p411d7oQ?p=2", "https://b23.tv/AbCd1"]
 
 
+def test_review_summary_streams_and_detail_reads_only_requested_task(setup, monkeypatch):
+    entry = tasks.reviews.start_ai_review_batch(setup.root, provider='local', create_only=True)
+    def unexpected(*args, **kwargs):
+        pytest.fail('loaded unrelated review payloads')
+
+    monkeypatch.setattr(tasks.reviews, 'list_ai_review_batches', unexpected)
+    response = setup.client.get('/api/admin/v1/tasks')
+    assert entry['batch_id'] in [item['id'] for item in response.json()['items']]
+    monkeypatch.setattr(tasks.reviews, 'iter_ai_review_batches', unexpected)
+    url = '/api/admin/v1/tasks/review/'
+    assert setup.client.get(url + entry['batch_id']).json()['id'] == entry['batch_id']
+    assert setup.client.get(url + 'missing').status_code == 404
+
+
 def test_source_review_detail_and_manual_recovery(setup):
     from bili_recipe_notes import ai_review, review_policy
     from test_ai_review import write_recipe, answer
@@ -489,7 +503,7 @@ def test_ai_queue_api_preserves_all_items_and_runs_only_next_quota(setup, monkey
 
 @pytest.mark.parametrize("kind,module,worker_name", AI_TASK_RUNNERS)
 def test_ai_create_only_api_can_queue_while_another_batch_is_running(setup, monkeypatch, kind, module, worker_name):
-    listing = {"frames": "list_frame_selection_batches", "review": "list_ai_review_batches",
+    listing = {"frames": "list_frame_selection_batches", "review": "iter_ai_review_batches",
                "dish-info": "list_dish_info_batches"}[kind]
     active = {"batch_id": "existing", "status": "running", "active": True,
               "items": [{"folder": "up/a", "status": "running"}]}

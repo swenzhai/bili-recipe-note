@@ -16,11 +16,44 @@ if str(ROOT) not in sys.path:
 
 
 @pytest.fixture(autouse=True)
-def isolate_data_environment(monkeypatch):
+def isolate_data_environment(monkeypatch, tmp_path_factory):
     # Explicit project_root fixtures must never be redirected into a user's
     # live data directory. Tests can still opt into their own temporary root.
     # setenv also registers restoration when the variable was originally absent.
     monkeypatch.setenv("BILI_RECIPE_DATA_DIR", "")
+
+    # A mocked CLI still acquires a model slot. When a test hasn't changed
+    # directory, never read the checkout's live policy or compete with its jobs.
+    from bili_recipe_notes import automation
+    policy_path = automation._path
+    live = policy_path(ROOT)
+
+    def isolated_policy(root):
+        path = policy_path(root)
+        return policy_path(tmp_path_factory.getbasetemp()) if path == live else path
+
+    monkeypatch.setattr(automation, "_path", isolated_policy)
+
+
+@pytest.fixture(autouse=True)
+def synthetic_media_space(monkeypatch, tmp_path_factory):
+    """Use a stable volume for tiny synthetic clips and book pages under pytest.
+
+    Production paths keep the host reading. The dedicated low-space pause and
+    resume tests override this fixture with their own sequence of readings.
+    """
+    from bili_recipe_notes import storage_usage
+
+    temp_root = tmp_path_factory.getbasetemp().resolve()
+    original = storage_usage.disk_usage
+
+    def usage(path):
+        actual = original(path)
+        if Path(path).resolve().is_relative_to(temp_root):
+            return actual._replace(total=16 * 2**30, used=4 * 2**30, free=12 * 2**30)
+        return actual
+
+    monkeypatch.setattr(storage_usage, "disk_usage", usage)
 
 
 def authenticate_business_client(client, project_root=None, *, ordering=False):

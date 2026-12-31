@@ -179,6 +179,22 @@ def _merge_tracks(paths, media, destination):
         raise ValueError('抖音单条视频超过 96 MiB 限制')
 
 
+# A profile decoration may start playing before the actual post (a silent
+# 1080p clip displayed at 10 × 10 CSS pixels). Judge the visible player, not
+# the encoded resolution or the first video in document order.
+_POST_PLAYER = """() => {
+    const visible = Array.from(document.querySelectorAll('video')).filter(video => {
+        if (video.paused || !(video.currentTime > 0) || !video.videoWidth || !video.videoHeight ||
+                !Number.isFinite(video.duration) || !video.checkVisibility({opacityProperty: true, visibilityProperty: true}))
+            return false;
+        const rect = video.getBoundingClientRect();
+        return Math.min(rect.right, innerWidth) - Math.max(rect.left, 0) >= 100 &&
+            Math.min(rect.bottom, innerHeight) - Math.max(rect.top, 0) >= 100;
+    });
+    return visible.length === 1 ? visible[0] : null;
+}"""
+
+
 def _read_player(page, source, destination):
     responses = []
 
@@ -188,9 +204,7 @@ def _read_player(page, source, destination):
 
     page.on("response", on_response)
     page.goto(source.url, wait_until="domcontentloaded", timeout=30000)
-    player = page.wait_for_function("""() => Array.from(document.querySelectorAll('video')).find(video =>
-        video.currentTime > 0 && !video.paused && video.videoWidth && video.videoHeight &&
-        Number.isFinite(video.duration) && video.getBoundingClientRect().width > 0)""", timeout=35000)
+    player = page.wait_for_function(_POST_PLAYER, timeout=35000)
     media = player.evaluate("""video => {
         const track = Array.from(video.textTracks).find(track =>
             ['subtitles', 'captions'].includes(track.kind) && track.cues?.length);

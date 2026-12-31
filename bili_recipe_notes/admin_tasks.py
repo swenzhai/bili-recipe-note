@@ -238,7 +238,7 @@ def _generation_batches(ctx):
 
 
 def _ai_states(kind, out_dir):
-    return {"review": reviews.list_ai_review_batches,
+    return {"review": reviews.iter_ai_review_batches,
             "frames": frames.list_frame_selection_batches,
             "dish-info": introductions.list_dish_info_batches}[kind](out_dir)
 
@@ -351,9 +351,16 @@ def _find(ctx, kind: str, task_id: str) -> dict:
             from .admin_creator_worker import list_creator_tasks, creator_task_path
             states = list_creator_tasks(ctx.store.project_root)
             log_path = creator_task_path(ctx.store.project_root, task_id).with_suffix(".log")
+        elif kind == "review":
+            try:
+                review = reviews.get_ai_review_batch(root, task_id)
+            except (OSError, ValueError, TypeError, KeyError):
+                review = None
+            states = [review] if review else []
+            log_path = root / ".ai-review" / (task_id + ".log")
         else:
             states = _ai_states(kind, root)
-            folder = {"review": ".ai-review", "frames": ".frame-selection/tasks", "dish-info": ".dish-info"}[kind]
+            folder = {"frames": ".frame-selection/tasks", "dish-info": ".dish-info"}[kind]
             log_path = root / folder / (task_id + ".log")
         state = next((s for s in states if s["batch_id"] == task_id), None)
         if state:

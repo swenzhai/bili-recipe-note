@@ -194,8 +194,17 @@ def get_ai_review_batch(out_dir: str | Path, batch_id: str | None = None) -> dic
     _reap_finished_processes()
     root = _root(out_dir)
     if batch_id is None:
-        states = list_ai_review_batches(root)
-        return next((state for state in states if state["active"]), states[0] if states else None)
+        latest = None
+        for state in iter_ai_review_batches(root):
+            if state["active"]:
+                return state
+            if latest is None or state.get("created_at", "") > latest.get("created_at", ""):
+                latest = state
+        return latest
+    return _current_state(root, batch_id)
+
+
+def _current_state(root: Path, batch_id: str) -> dict | None:
     path = _state_path(root, batch_id)
     if not path.is_file():
         return None
@@ -208,17 +217,22 @@ def get_ai_review_batch(out_dir: str | Path, batch_id: str | None = None) -> dic
     return _decorate(state)
 
 
-def list_ai_review_batches(out_dir: str | Path) -> list[dict]:
+def iter_ai_review_batches(out_dir: str | Path):
+    # Prepared review tasks can include screenshots. Keep at most one historical
+    # payload in memory when checking for a running worker under the control lock.
+    _reap_finished_processes()
     root = _root(out_dir)
-    states = []
     for path in (root / ".ai-review").glob("*.json"):
         try:
-            state = get_ai_review_batch(root, path.stem)
+            state = _current_state(root, path.stem)
         except (OSError, ValueError, TypeError, KeyError):
             continue
         if state:
-            states.append(state)
-    return sorted(states, key=lambda state: state.get("created_at", ""), reverse=True)
+            yield state
+
+
+def list_ai_review_batches(out_dir: str | Path) -> list[dict]:
+    return sorted(iter_ai_review_batches(out_dir), key=lambda state: state.get("created_at", ""), reverse=True)
 
 
 def _launch(root: Path, state: dict) -> dict:
@@ -349,7 +363,7 @@ def start_ai_review_batch(
     if type(retry_base_seconds) not in (int, float) or not 0 <= retry_base_seconds <= 30:
         raise ValueError("重试等待必须在 0 到 30 秒之间")
     with file_lock(root / ".ai-review" / "control", timeout=15):
-        batches = list_ai_review_batches(root)
+        batches = list_ai_review_batches(root) if retry_failed else iter_ai_review_batches(root)
         active = next((state for state in batches if state["active"]), None)
         if active and not create_only:
             return active
@@ -435,8 +449,7 @@ def resume_ai_review_batch(out_dir: str | Path, batch_id: str, *, retry_failed: 
     if set(llm_options) - _OPTIONS:
         raise ValueError("未知的 AI 模型配置")
     with file_lock(root / ".ai-review" / "control", timeout=15):
-        batches = list_ai_review_batches(root)
-        active = next((state for state in batches if state["active"]), None)
+        active = next((state for state in iter_ai_review_batches(root) if state["active"]), None)
         if active:
             if active["batch_id"] == batch_id:
                 return active

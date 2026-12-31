@@ -124,7 +124,7 @@ def reading_dependencies(folder: Path, state: dict) -> list[Path]:
                 name = frame['following'] if 'following' in frame else frame['reference']['folder']
                 paths.append(_sibling_directory(folder, name))
                 paths.append(following_recipe(folder, name))
-        if isinstance(frame, dict) and ('original_step' in frame or 'local_page' in frame):
+        if isinstance(frame, dict) and ('original_step' in frame or 'local_page' in frame or 'playback_still' in frame):
             # The index tracks original screenshots and the book separately.
             continue
         if isinstance(frame, dict) and 'original_cover' in frame:
@@ -367,7 +367,7 @@ def _with_captions(folder: Path, lines: list[dict], captions: list[dict]) -> lis
         row = caption['line']
         if (type(row) is not int or not 0 <= row < len(lines)
                 or row in corrected or {'image', 'original_step', 'archive_step', 'original_cover',
-                                        'selected_frame'}.intersection(lines[row])
+                                        'selected_frame', 'playback_still'}.intersection(lines[row])
                 or caption['sha256'] != _frame_digest(folder, caption['step'])):
             raise ValueError('画面证据已失效')
         lines[row] = {**lines[row], 'text': _text(caption['text'], 120), 'frame': caption['step']}
@@ -458,6 +458,8 @@ def _source_lines(folder, inputs, frames, *, sibling='', previous=None):
     if not isinstance(frames, list) or not all(isinstance(frame, dict) for frame in frames):
         raise ValueError('补充画面字幕无效')
     lines = list(inputs['transcript'])
+    if sum('playback_still' in frame for frame in frames) > 12:
+        raise ValueError('每份整理稿最多保留 12 个原片回看时间点')
     if any('observation' in frame and frame['observation'] is not True for frame in frames):
         raise ValueError('画面观察标记无效')
     _check_retained(folder, inputs, frames, previous)
@@ -468,7 +470,7 @@ def _source_lines(folder, inputs, frames, *, sibling='', previous=None):
         last_page = None
         anchors = set()
         for frame in frames:
-            if 'original_cover' in frame or 'selected_frame' in frame:
+            if 'original_cover' in frame or 'selected_frame' in frame or 'playback_still' in frame:
                 raise ValueError('书页不能引用视频封面截图')
             if 'local_page' in frame:
                 line = checked_line(folder, frame)
@@ -501,6 +503,16 @@ def _source_lines(folder, inputs, frames, *, sibling='', previous=None):
         if 'local_page' in frame:
             raise ValueError('本地书页需对应 PDF 菜谱')
         marker = {'observation': True} if frame.get('observation') else {}
+        if 'playback_still' in frame:
+            from .playback_stills import checked_line
+
+            line = checked_line(inputs, frame)
+            key = 'playback_still', frame['time']
+            if sibling or key in originals:
+                raise ValueError('原片回看必须引用本菜的不重复时间点')
+            originals.add(key)
+            lines.append(line)
+            continue
         if 'selected_frame' in frame:
             if sibling:
                 raise ValueError('原片选帧需要本菜同目录字幕')
@@ -660,6 +672,9 @@ def _reading_document(recipe, reading, tags):
             return f"PDF 第 {line['page']} 页：{line['text']}"
         if 'archive_step' in line:
             return ('同源存档画面观察：' if line.get('observation') else '同源存档画面字幕：') + line['text']
+        if 'playback_still' in line:
+            kind = '观察' if line.get('observation') else '字幕'
+            return f"原片回看{kind}（{line['start']:g}秒）{line['text']}"
         if 'selected_frame' in line:
             kind = '观察' if line.get('observation') else '字幕'
             return f"原片选帧{kind}（{line['start']:g}秒）：{line['text']}"
@@ -699,7 +714,7 @@ def _reading_document(recipe, reading, tags):
         # Additional evidence should not shift existing step times or change their illustrations.
         primary = set(step_media_refs(reading, step_index))
         eligible = [i for i in refs if i in primary and lines[i].get('timing_step', step_index) == step_index]
-        secondary = {'archive_step', 'original_cover', 'selected_frame'}
+        secondary = {'archive_step', 'original_cover', 'selected_frame', 'playback_still'}
         local = [index for index in eligible if secondary.isdisjoint(lines[index])] or eligible
         timed = [index for index in local if 'original_step' not in lines[index] and (
             not lines[index].get('observation') or lines[index].get('timing_step') == step_index)]
