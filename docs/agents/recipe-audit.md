@@ -111,6 +111,8 @@ AI 审核绑定菜谱核心内容、字幕、来源上下文和规则/提示词�
 
 开发集成使用 `bili_recipe_notes.ai_review.review_recipe` 进行单条审核，使用 `bili_recipe_notes.ai_review_runner` 中的 `start_ai_review_batch`、`get_ai_review_batch`、`list_ai_review_batches`、`request_stop_ai_review_batch`、`resume_ai_review_batch` 管理批次。后台 worker 由程序启动，不需要重新运行原视频生成命令。
 
+如果同一份审核记录产生多份单条整理修订，先逐项比较差异。确认后来成功的版本已覆盖旧稿的工作后，可用 `ai_review_runner.skip_superseded_reading_revision(out_dir, 旧批次ID, replaced_by=新批次ID)` 跳过未运行的旧稿。服务核对目录、来源、审核版本和当前有效整理稿。原任务保留草稿及替代批次编号，计入跳过，不增加审核完成数，也不改写菜谱或审核记录。
+
 执行真实审核会调用已配置的 LLM。开发验证应在临时目录使用合成来源数据和测试替身，不对真实批次执行审核试跑。
 
 ## 完成检查

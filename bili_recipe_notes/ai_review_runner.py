@@ -13,6 +13,7 @@ import sys
 import time
 import uuid
 from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
+from datetime import datetime
 from pathlib import Path
 from typing import Any, Callable
 
@@ -23,7 +24,7 @@ from .ai_corrections import corrections_applied, save_corrections
 from .batch_runner import _pid_is_alive, _process_start_id
 from .data_paths import DATA_DIR_ENV, data_root
 from .llm import SUPPORTED_LLM_PROVIDERS
-from .review_policy import load_ai_review, read_review_inputs
+from .review_policy import AI_REVIEW_FILE_NAME, load_ai_review, read_review_inputs
 from .reading_review import load_reading, save_revision, suggest_reading
 from .storage import atomic_write_json, file_lock
 
@@ -456,6 +457,50 @@ def request_stop_ai_review_batch(out_dir: str | Path, batch_id: str) -> dict:
             if current["status"] in _ACTIVE:
                 current["stop_requested"] = True
         return _decorate(_update(root, batch_id, stop))
+
+
+def skip_superseded_reading_revision(out_dir: str | Path, batch_id: str, *, replaced_by: str) -> dict:
+    """Close one unstarted draft only after an explicit choice of its saved replacement."""
+    root = _root(out_dir)
+    with file_lock(root / ".ai-review" / "control", timeout=15):
+        draft = _read(root, batch_id)
+        if not draft.get("reading") or len(draft["items"]) != 1:
+            raise ValueError("只可跳过单条未运行的整理修订")
+        item = draft["items"][0]
+        if (draft["status"] == "completed" and item["status"] == "skipped"
+                and item.get("superseded_by") == replaced_by):
+            return _decorate(draft)
+        old = item.get("reading_revision")
+        if (draft["status"] != "pending" or item["status"] != "pending" or draft.get("runs")
+                or item.get("attempts") or not isinstance(old, dict) or not old.get("content")):
+            raise ValueError("只可跳过单条未运行的整理修订")
+        newer = _read(root, replaced_by)
+        matches = [row for row in newer["items"] if row["folder"] == item["folder"]]
+        if (not newer.get("reading") or newer["status"] != "completed" or len(matches) != 1
+                or matches[0]["status"] != "completed"
+                or datetime.fromisoformat(newer["created_at"]) <= datetime.fromisoformat(draft["created_at"])):
+            raise ValueError("请指定同一目录后来成功的整理修订")
+        revision = matches[0].get("reading_revision")
+        fields = ("review_sha256", "input_fingerprint", "source_fingerprint", "version", "sibling", "classification")
+        if (not isinstance(revision, dict) or not revision.get("content")
+                or any(key not in old or old[key] != revision.get(key) for key in fields)):
+            raise ValueError("两份修订没有基于相同的审核记录和来源")
+        folder = _folder(root, item["folder"])
+        with file_lock(folder / AI_REVIEW_FILE_NAME):
+            saved = (load_ai_review(folder) or {}).get("reading_suggestion") or {}
+            active = {k: v for k, v in saved.items() if k not in {"provider", "generated_at"}}
+            expected = {k: v for k, v in revision.items() if k != "review_sha256"}
+            if not load_reading(folder) or active != expected:
+                raise ValueError("替代修订与当前有效整理稿不一致")
+
+            def skip(current: dict) -> None:
+                if current != draft:
+                    raise ValueError("任务已改变，请重新核对")
+                current["items"][0].update(status="skipped", skip_reason="superseded",
+                                           superseded_by=replaced_by, finished_at=_now())
+                current["status"] = "completed"
+
+            return _decorate(_update(root, batch_id, skip))
 
 
 def resume_ai_review_batch(out_dir: str | Path, batch_id: str, *, retry_failed: bool = False,

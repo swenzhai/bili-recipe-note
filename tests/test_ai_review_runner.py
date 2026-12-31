@@ -50,6 +50,61 @@ def test_prepared_source_decisions_and_stale_input_resume(tmp_path, launch_witho
     assert review_policy.reviewed_source_outcome(folder) is None
 
 
+def test_skip_unstarted_revision_only_for_exact_saved_replacement(tmp_path, launch_without_worker):
+    from bili_recipe_notes import ai_review, reading_review, review_policy
+    from bili_recipe_notes.file_cache import file_sha256
+
+    folder = write_recipe(tmp_path)
+    review = folder / 'recipe.ai-review.json'
+    ai_review.review_recipe(folder, prepared=ai_review.prepare_review(folder, answer()))
+    review_policy.set_ai_review_visibility(folder, 'visible')
+    original = file_sha256(review)
+
+    def draft(title, *, base=original):
+        dish = {'title': title, 'ingredients': [['鸡蛋', '两个', [0]]], 'seasonings': [],
+                'steps': [['炒蛋', '中火炒熟', [0]]], 'questions': []}
+        rev = reading_review.prepare_revision(folder, dish, review_sha256=base)
+        return runner.start_ai_review_batch(tmp_path, reading=True, only_pending=False,
+                                            create_only=True, reading_revisions={folder: rev})
+
+    def complete(state):
+        batch = runner.resume_ai_review_batch(tmp_path, state['batch_id'])
+        result = runner.run_ai_review_batch(tmp_path, batch['batch_id'], batch['run_token'])
+        assert result['completed'] == 1
+
+    old = draft('旧建议')
+    second = draft('另一份旧建议')
+    newer = draft('炒鸡蛋')
+
+    def skip(before, after):
+        return runner.skip_superseded_reading_revision(tmp_path, before['batch_id'], replaced_by=after['batch_id'])
+
+    with pytest.raises(ValueError, match='后来成功'):
+        skip(old, newer)
+    complete(newer)
+    before = review.read_bytes()
+    history = review_policy.list_review_history(folder)
+    result = skip(old, newer)
+    assert result['status'] == 'completed' and result['skipped'] == 1
+    assert not any(result[key] for key in ('pending', 'failed', 'completed', 'run_processed'))
+    item = result['items'][0]
+    assert item['reading_revision'] == old['items'][0]['reading_revision']
+    assert item['skip_reason'] == 'superseded' and item['superseded_by'] == newer['batch_id']
+    assert skip(old, newer) == result
+    assert runner.resume_ai_review_batch(tmp_path, old['batch_id'])['pending'] == 0
+    assert review.read_bytes() == before and review_policy.list_review_history(folder) == history
+    assert review_policy.load_ai_review(folder)['visibility_override'] == 'visible'
+    later = draft('葱香炒蛋', base=file_sha256(review))
+    complete(later)
+    with pytest.raises(ValueError, match='未运行'):
+        skip(newer, later)
+    with pytest.raises(ValueError, match='相同的审核记录'):
+        skip(second, later)
+    with pytest.raises(ValueError, match='当前有效整理稿'):
+        skip(second, newer)
+    assert runner.get_ai_review_batch(tmp_path, second['batch_id'])['pending'] == 1
+
+
 def test_prepared_review_requires_latest_record_and_keeps_manual_decisions(tmp_path):
     from bili_recipe_notes import ai_review, review_policy
 
