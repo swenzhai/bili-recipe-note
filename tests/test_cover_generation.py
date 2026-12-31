@@ -75,8 +75,13 @@ def test_missing_reference_does_not_call_remote(tmp_path,monkeypatch):
 
 
 def test_flux_batch_failure_continues_and_manual_cover_preserved(tmp_path,monkeypatch):
-    from bili_recipe_notes import frame_selection_runner as runner
+    from types import SimpleNamespace
+    from bili_recipe_notes import frame_selection_runner as runner, storage_usage
     from test_frame_selection_runner import prepare,run,confirmed
+    # Use the default test policy and a synthetic volume with room for both jobs.
+    # The low-space pause and resume path has its own runner test.
+    monkeypatch.setenv("BILI_RECIPE_DATA_DIR", str(tmp_path / "data"))
+    monkeypatch.setattr(storage_usage, "disk_usage", lambda _: SimpleNamespace(free=6 * 2**30))
     for name in ['a','b','c']:recipe(tmp_path,name)
     confirmed(tmp_path/'c')
     monkeypatch.setattr(runner,'_preflight_options',lambda o:o)
