@@ -43,6 +43,23 @@ def test_douyin_ignores_page_decoration_and_ambiguous_players():
     subprocess.run(['node', '-e', script], check=True, timeout=10)
 
 
+@pytest.mark.parametrize(('visible', 'expected'), [
+    (None, '加载超时'), ([], '未显示主视频'), ([True], '处于暂停状态'), ([False, False], '不能确定唯一'),
+])
+def test_douyin_timeout_distinguishes_loading_and_player_state(visible, expected, tmp_path):
+    api = pytest.importorskip('playwright.sync_api')
+
+    def timeout(*args, **kwargs):
+        raise api.TimeoutError('private media URL')
+
+    page = SimpleNamespace(on=lambda *a: None, goto=timeout if visible is None else lambda *a, **kw: None,
+                           wait_for_function=timeout, evaluate=lambda js: visible)
+    with pytest.raises(RuntimeError, match=expected) as exc:
+        douyin._read_player(page, video_sources.douyin_source(VIDEO), tmp_path / 'movie.mp4')
+    assert 'private' not in str(exc.value)
+    assert not list(tmp_path.iterdir())
+
+
 def test_mixed_sources_and_share_text():
     urls = link_only.canonical_video_urls([
         f"#美食 复制打开抖音 {SHARE} 分享视频", SHARE.rstrip("/"), VIDEO + "?from=share",

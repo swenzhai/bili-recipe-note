@@ -182,15 +182,17 @@ def _merge_tracks(paths, media, destination):
 # A profile decoration may start playing before the actual post (a silent
 # 1080p clip displayed at 10 × 10 CSS pixels). Judge the visible player, not
 # the encoded resolution or the first video in document order.
-_POST_PLAYER = """() => {
-    const visible = Array.from(document.querySelectorAll('video')).filter(video => {
-        if (video.paused || !(video.currentTime > 0) || !video.videoWidth || !video.videoHeight ||
-                !Number.isFinite(video.duration) || !video.checkVisibility({opacityProperty: true, visibilityProperty: true}))
+_VISIBLE_VIDEOS = """() => Array.from(document.querySelectorAll('video')).filter(video => {
+        if (!video.checkVisibility({opacityProperty: true, visibilityProperty: true}))
             return false;
         const rect = video.getBoundingClientRect();
         return Math.min(rect.right, innerWidth) - Math.max(rect.left, 0) >= 100 &&
             Math.min(rect.bottom, innerHeight) - Math.max(rect.top, 0) >= 100;
-    });
+    })"""
+_POST_PLAYER = """() => {
+    const visible = (""" + _VISIBLE_VIDEOS + """)().filter(video =>
+        !video.paused && video.currentTime > 0 && video.videoWidth && video.videoHeight &&
+        Number.isFinite(video.duration));
     return visible.length === 1 ? visible[0] : null;
 }"""
 
@@ -203,8 +205,22 @@ def _read_player(page, source, destination):
             responses.append(response)
 
     page.on("response", on_response)
-    page.goto(source.url, wait_until="domcontentloaded", timeout=30000)
-    player = page.wait_for_function(_POST_PLAYER, timeout=35000)
+    from playwright.sync_api import TimeoutError
+    try:
+        page.goto(source.url, wait_until="domcontentloaded", timeout=30000)
+    except TimeoutError:
+        raise RuntimeError("抖音作品页加载超时，请稍后重试") from None
+    try:
+        player = page.wait_for_function(_POST_PLAYER, timeout=35000)
+    except TimeoutError:
+        videos = page.evaluate("""() => (""" + _VISIBLE_VIDEOS + """)().map(v => v.paused)""")
+        if not videos:
+            reason = "未显示主视频"
+        elif all(videos):
+            reason = "主视频处于暂停状态"
+        else:
+            reason = "不能确定唯一正在播放的主视频"
+        raise RuntimeError(f"抖音作品页播放超时，{reason}，请确认可免登录播放") from None
     media = player.evaluate("""video => {
         const track = Array.from(video.textTracks).find(track =>
             ['subtitles', 'captions'].includes(track.kind) && track.cues?.length);
