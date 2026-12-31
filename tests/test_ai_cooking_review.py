@@ -20,6 +20,61 @@ def prepare(folder, **options):
     return cooking.prepare_cooking_review(folder, **{**defaults, **options})
 
 
+def test_operation_cues_only_change_navigation_and_keep_evidence(tmp_path, launch_without_worker):
+    folder = write_recipe(tmp_path)
+    review = folder / policy.AI_REVIEW_FILE_NAME
+    transcript = folder / 'transcript.json'
+    cues = [dict(start=0, end=2, text='准备两个鸡蛋，加少许盐，中火炒熟。'),
+            dict(start=25, end=31, text='现在开始中火炒熟'), dict(start=36, end=40, text='盛出')]
+    atomic_write_json(transcript, cues)
+    originals = {f: f.read_bytes() for f in folder.iterdir()}
+    ai_review.review_recipe(folder, prepared=ai_review.prepare_review(folder, answer()))
+    content = dict(title='炒鸡蛋', ingredients=[['鸡蛋', '两个', [0]]], seasonings=[['盐', '少许', [0]]],
+                   steps=[['炒制', '加少许盐，中火炒熟', [0, 1]], ['装盘', '盛出', [2]]], questions=[])
+    revision = reading_review.prepare_revision(folder, content, review_sha256=file_sha256(review))
+    reading_review.save_revision(folder, revision, provider='codex')
+    cooking.save_cooking_review(folder, prepare(folder, edition='reading'), provider='codex')
+    before = policy.load_ai_review(folder)
+
+    def timing(rows):
+        return reading_review.prepare_step_timing(folder, rows, review_sha256=file_sha256(review))
+
+    valid = dict(step=0, refs=[1])
+    for bad in [[], [valid, valid], [None], [dict(valid, step=True)], [dict(valid, step=-1)],
+                [dict(valid, unknown=True)]]:
+        with pytest.raises(ValueError):
+            timing(bad)
+    for invalid in [[2], [], [0, 1], [1, 1], [True], [-1]]:
+        with pytest.raises(ValueError):
+            timing([dict(valid, refs=invalid)])
+    payload = timing([valid])
+    for change in [dict(content=content), dict(operation_cues=[dict(valid, refs=[0])])]:
+        with pytest.raises(ValueError):
+            reading_review.save_revision(folder, {**payload, **change}, provider='codex')
+    assert policy.load_ai_review(folder) == before
+    task = runner.start_ai_review_batch(tmp_path, reading=True, only_pending=False, reading_revisions={folder: payload})
+    result = runner.run_ai_review_batch(tmp_path, task['batch_id'], task['run_token'])
+    assert result['completed'] == 1, result
+    after = policy.load_ai_review(folder)
+    assert reading_review.save_revision(folder, payload, provider='codex') == after
+    assert policy.list_review_history(folder)[0]['review'] == before
+    assert after['reading_suggestion']['content'] == content
+    assert after['item_checks'] == before['item_checks']
+    assert cooking.load_cooking_review(folder)['verdict'] == 'ready'
+    document = reading_review.reading_document(folder, json.loads((folder / 'recipe.json').read_text()),
+                                              policy.get_review_state(folder))
+    first, second = document['steps']
+    assert (first['start_time'], first['end_time'], second['start_time']) == (25, 31, 36)
+    assert all(cue['text'] in first['evidence'] for cue in cues[:2])
+    assert all(f.read_bytes() == data for f, data in originals.items())
+    with pytest.raises(ValueError, match='不能覆盖'):
+        timing([dict(valid, refs=[0])])
+    atomic_write_json(transcript, [*cues, dict(start=40, end=44, text='新增字幕')])
+    with pytest.raises(ValueError, match='失效'):
+        reading_review.save_revision(folder, payload, provider='codex')
+    assert not reading_review.load_reading(folder)
+
+
 def test_independent_cooking_queue_guards_versions_resumes_and_preserves_manual_inputs(tmp_path, launch_without_worker):
     a, b, c = [write_recipe(tmp_path, name) for name in ('a', 'b', 'c')]
     for folder in (a, b, c):

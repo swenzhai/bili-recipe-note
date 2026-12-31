@@ -897,7 +897,77 @@ def prepare_revision(folder: Path, content: dict, *, review_sha256: str, evidenc
     return revision
 
 
+def _operation_rows(folder, state, selections):
+    """Narrow video navigation to inspected local cues without shortening the evidence."""
+    active = load_reading(folder, state)
+    if (not active or not isinstance(selections, list) or not selections or state['manual_completed']
+            or not state['visible'] or state['classification'] != 'recipe'):
+        raise ValueError('需指定可展示的有效整理稿与操作字幕')
+    saved = state['ai_review']['reading_suggestion']
+    if (any(key in saved for key in ('review_intro', 'checked_info_sha256', 'checked_placements',
+                                     'checked_images_sha256', 'checked_supplements'))
+            or (folder / '.step-media/steps.json').exists()):
+        raise ValueError('调整操作时间时须一并核对已绑定的介绍或配图')
+    rows = {row['step']: row for row in active.get('checked_timing', [])}
+    seen = set()
+    for item in selections:
+        if (not isinstance(item, dict) or set(item) != {'step', 'refs'} or type(item['step']) is not int
+                or item['step'] in seen):
+            raise ValueError('请逐步骤指定不重复的操作字幕')
+        step, refs = item['step'], item['refs']
+        seen.add(step)
+        row = _timing_row(active, step, refs)
+        if step in rows and rows[step] != row:
+            raise ValueError('已有核对时间的步骤不能覆盖')
+        for index in refs:
+            line = active['lines'][index]
+            start, end = _time(line, 'start'), _time(line, 'end')
+            if (start is None or end is None or start >= end or any(k in line for k in
+                    ('observation', 'frame', 'image', 'playback_still', 'selected_frame', 'original_cover',
+                     'original_step', 'archive_step', 'page'))):
+                raise ValueError('操作时间只能使用该步骤已引用的原始带时间字幕')
+        rows[step] = row
+    return [rows[k] for k in sorted(rows)]
+
+
+def prepare_step_timing(folder: Path, selections: list[dict], *, review_sha256: str) -> dict:
+    """Prepare a timing-only revision of an existing reading. All citations remain in place."""
+    target = folder / AI_REVIEW_FILE_NAME
+    state = get_review_state(folder)
+    if target.is_symlink() or not state['ai_valid'] or file_sha256(target) != review_sha256:
+        raise ValueError('审核记录已更新或失效，请重新核对')
+    rows = _operation_rows(folder, state, selections)
+    return {'review_sha256': review_sha256, 'operation_cues': selections,
+            'timing_fingerprint': fingerprint_review_content([review_sha256, rows])}
+
+
+def _save_step_timing(folder, revision):
+    if set(revision) != {'review_sha256', 'operation_cues', 'timing_fingerprint'}:
+        raise ValueError('仅可修订操作时间')
+    target = folder / AI_REVIEW_FILE_NAME
+    with file_lock(target):
+        state = get_review_state(folder)
+        if target.is_symlink() or not state['ai_valid']:
+            raise ValueError('审核记录已失效')
+        rows = _operation_rows(folder, state, revision['operation_cues'])
+        current = state['ai_review']
+        saved = current['reading_suggestion']
+        digest = revision['review_sha256']
+        if fingerprint_review_content([digest, rows]) != revision['timing_fingerprint']:
+            raise ValueError('已核对的操作时间发生变化')
+        if saved.get('checked_timing') == rows:
+            return current
+        if file_sha256(target) != digest:
+            raise ValueError('审核记录已更新，请重新核对')
+        payload = {**current, 'reading_suggestion': {**saved, 'checked_timing': rows}}
+        archive_review(folder, current, event='reading_revision')
+        atomic_write_json(target, payload, backup=False)
+        return payload
+
+
 def save_revision(folder: Path, revision: dict, *, provider: str) -> dict:
+    if isinstance(revision, dict) and 'operation_cues' in revision:
+        return _save_step_timing(folder, revision)
     fields = {'review_sha256', 'version', 'sibling', 'input_fingerprint', 'source_fingerprint',
               'classification', 'source_captions', 'content'}
     optional = {'checked_info_sha256': '菜品介绍', 'checked_images_sha256': '步骤图'}
