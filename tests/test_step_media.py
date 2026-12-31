@@ -1931,6 +1931,16 @@ def test_douyin_playback_binds_original_id_duration_and_cleans_staging(kitchen, 
     frame = playback_stills.capture(ctx, folder, sample)['frames'][0]
     assert frame['url'] == url and not staged[0].parent.exists()
     assert playback_stills.checked_line(read_review_inputs(folder), frame)['text'] == '鸡蛋下锅'
+    candidates = playback_stills.sample(ctx, folder, [1.2, 2.5])
+    assert not staged[1].parent.exists() and 'frames' not in candidates
+    label = {'index': 0, 'text': '鸡蛋下锅'}
+    assert playback_stills.cite(folder, candidates, [label])['frames'] == [frame]
+    for invalid in [[label, label], [dict(label, index=-1)], [dict(label, index=True)], [label] * 13]:
+        with pytest.raises(ValueError):
+            playback_stills.cite(folder, candidates, invalid)
+    candidates['candidates'][0]['time'] = 1.5
+    with pytest.raises(ValueError, match='改变'):
+        playback_stills.cite(folder, candidates, [label])
     for changed in [dict(duration=2.6), dict(id='1', duration=4.)]:
         info.update(changed)
         with pytest.raises(ValueError, match='已改变'):
@@ -1938,7 +1948,7 @@ def test_douyin_playback_binds_original_id_duration_and_cleans_staging(kitchen, 
         assert not staged[-1].parent.exists()
     monkeypatch.setattr(douyin, 'saved_video', lambda *a: folder / 'media/video.mkv')
     assert playback_stills.capture(ctx, folder, sample)['frames'][0]['sha256'] == frame['sha256']
-    assert len(staged) == 3
+    assert len(staged) == 4
     atomic_write_json(folder / 'source.json', dict(source_url=url + '1', duration=4))
     with pytest.raises(ValueError, match='作品编号'):
         playback_stills.capture(ctx, folder, sample)

@@ -97,49 +97,83 @@ def _playback(ctx, folder, inputs, positions):
         yield from step_media._frames(video, {}, None, positions=positions)
 
 
-def capture(ctx, folder: Path, samples: list[dict]) -> dict:
-    """Read requested frames once. Inspect the JPEGs before submitting a reading revision.
-
-    Each sample has time (seconds), text (literal caption) and, only for a
-    visible action instead of text, observation=True. No media is published.
-    """
+def sample(ctx, folder: Path, times: list[float]) -> dict:
+    """Return unlabelled candidates for inspection. These are not evidence yet."""
     folder = Path(folder).absolute()
     if (folder.resolve() != folder or ctx.root not in folder.parents or not (folder / 'recipe.json').is_file()
-            or not isinstance(samples, list) or not 1 <= len(samples) <= _MAX_STILLS):
-        raise ValueError('请指定库内菜谱和 1 至 12 个回看时间点')
+            or not isinstance(times, list) or not 1 <= len(times) <= 48):
+        raise ValueError('请指定库内菜谱和 1 至 48 个候选时间点')
     inputs = read_review_inputs(folder)
     url = _source(inputs)
-    pending = {}
-    for item in samples:
-        if (not isinstance(item, dict) or set(item) - {'time', 'text', 'observation'}
-                or not isinstance(item.get('text'), str) or not 0 < len(item['text'].strip()) <= 250
-                or type(item.get('observation', False)) is not bool):
-            raise ValueError('请给出原片字幕或明确标为画面观察')
-        when = item.get('time')
+    for when in times:
         _check_time(inputs, when)
-        if when in pending:
-            raise ValueError('同一时间点只能引用一次')
-        pending[when] = item
-    positions = sorted(pending)
+    if len(set(times)) != len(times):
+        raise ValueError('同一时间点只能引用一次')
+    positions = sorted(times)
     results = {}
     for image, entry in _playback(ctx, folder, inputs, positions):
         with image:
             requested = positions[len(results)]
             if not requested <= entry['time'] < requested + .5:
                 raise ValueError('原片回看位置与请求不一致')
-            item = pending[requested]
+            _check_time(inputs, entry['time'])
             stream = io.BytesIO()
             image.thumbnail((960, 960))
             image.save(stream, format='JPEG', quality=82, optimize=True)
         raw = stream.getvalue()
         frame = {'playback_still': base64.b64encode(raw).decode('ascii'),
                  'sha256': hashlib.sha256(raw).hexdigest(), 'time': entry['time'], 'url': url,
-                 'frame_pts': entry['pts'], 'text': item['text'].strip()}
+                 'frame_pts': entry['pts']}
+        frame['binding'] = _binding(inputs, frame)
+        results[requested] = frame
+    if len(results) != len(times):
+        raise ValueError('不能定位所有请求的证据时间点')
+    return {'fingerprint': fingerprint_review_content(inputs), 'candidates': [results[t] for t in times]}
+
+
+def _check_labels(labels):
+    if not isinstance(labels, list) or not 1 <= len(labels) <= _MAX_STILLS:
+        raise ValueError('请指定 1 至 12 个回看时间点')
+    for item in labels:
+        if (not isinstance(item, dict) or set(item) - {'index', 'text', 'observation'}
+                or not isinstance(item.get('text'), str) or not 0 < len(item['text'].strip()) <= 250
+                or type(item.get('observation', False)) is not bool):
+            raise ValueError('请给出原片字幕或明确标为画面观察')
+
+
+def cite(folder: Path, sampled: dict, labels: list[dict]) -> dict:
+    """Bind selected candidate indices to checked captions or visible actions."""
+    _check_labels(labels)
+    inputs = read_review_inputs(folder)
+    if sampled.get('fingerprint') != fingerprint_review_content(inputs):
+        raise ValueError('菜谱或原片来源已改变')
+    candidates = sampled.get('candidates')
+    frames = []
+    used = set()
+    for item in labels:
+        index = item.get('index')
+        if (not isinstance(candidates, list) or type(index) is not int or not 0 <= index < len(candidates)):
+            raise ValueError('回看候选序号无效')
+        original = candidates[index]
+        if (not isinstance(original, dict)
+                or set(original) != {'playback_still', 'sha256', 'time', 'url', 'frame_pts', 'binding'}
+                or original['binding'] != _binding(inputs, original) or original['time'] in used):
+            raise ValueError('回看候选已改变或重复')
+        used.add(original['time'])
+        frame = {**original, 'text': item['text'].strip()}
         if item.get('observation'):
             frame['observation'] = True
         frame['binding'] = _binding(inputs, frame)
         checked_line(inputs, frame)
-        results[requested] = frame
-    if len(results) != len(pending):
-        raise ValueError('不能定位所有请求的证据时间点')
-    return {'fingerprint': fingerprint_review_content(inputs), 'frames': [results[t] for t in pending]}
+        frames.append(frame)
+    return {'fingerprint': sampled['fingerprint'], 'frames': frames}
+
+
+def capture(ctx, folder: Path, samples: list[dict]) -> dict:
+    """Supply known captions upfront. Check the returned images before submission."""
+    if (not isinstance(samples, list) or any(not isinstance(item, dict) or 'index' in item for item in samples)):
+        raise ValueError('请指定原片字幕或画面观察')
+    labels = [{k: v for k, v in item.items() if k != 'time'} | {'index': n} for n, item in enumerate(samples)]
+    _check_labels(labels)
+    sampled = sample(ctx, folder, [item.get('time') for item in samples])
+    return cite(folder, sampled, labels)
