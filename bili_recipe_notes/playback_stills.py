@@ -13,8 +13,28 @@ from .review_policy import fingerprint_review_content, read_review_inputs
 from .video_sources import parse_source
 
 
-_MAX_STILLS = 12
+_MAX_STILLS = 24
 _MAX_BYTES = 160 * 1024
+# Keep the previous total image budget even for short, caption-dense clips.
+_MAX_TOTAL_BYTES = 12 * _MAX_BYTES
+
+
+def check_budget(frames):
+    """Check both new selections and complete evidence sets on load/save."""
+    count = total = 0
+    for frame in frames:
+        if 'playback_still' not in frame:
+            continue
+        count += 1
+        if count > _MAX_STILLS:
+            raise ValueError(f'每份整理稿最多保留 {_MAX_STILLS} 个原片回看时间点')
+        value = frame['playback_still']
+        if not isinstance(value, str) or len(value) > 4 * ((_MAX_BYTES + 2) // 3):
+            raise ValueError('回看证据图片过大或无效')
+        # Only estimate size here. image_bytes still verifies every JPEG.
+        total += (len(value) // 4) * 3 - int(value.endswith('=')) - int(value.endswith('=='))
+        if total > _MAX_TOTAL_BYTES:
+            raise ValueError('原片回看图片总大小超过限制，请只保留必要的证据')
 
 
 def _source(inputs):
@@ -149,7 +169,7 @@ def sample(ctx, folder: Path, times: list[float], *, raw_source: bool = False) -
 
 def _check_labels(labels):
     if not isinstance(labels, list) or not 1 <= len(labels) <= _MAX_STILLS:
-        raise ValueError('请指定 1 至 12 个回看时间点')
+        raise ValueError(f'请指定 1 至 {_MAX_STILLS} 个回看时间点')
     for item in labels:
         if (not isinstance(item, dict) or set(item) - {'index', 'text', 'observation'}
                 or not isinstance(item.get('text'), str) or not 0 < len(item['text'].strip()) <= 250
@@ -195,6 +215,7 @@ def cite(folder: Path, sampled: dict, labels: list[dict]) -> dict:
         frame['binding'] = _binding(inputs, frame)
         checked_line(inputs, frame)
         frames.append(frame)
+    check_budget(frames)
     return {'fingerprint': fingerprint_review_content(inputs), 'frames': frames}
 
 

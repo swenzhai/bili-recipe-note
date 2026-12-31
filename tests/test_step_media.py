@@ -1938,7 +1938,7 @@ def test_douyin_playback_binds_original_id_duration_and_cleans_staging(kitchen, 
     whole = candidates['candidates'][2]
     assert type(whole['time']) is int and whole['time'] == 2
     assert playback_stills.cite(folder, candidates, [dict(label, index=2)])['frames'][0]['time'] == 2
-    for invalid in [[label, label], [dict(label, index=-1)], [dict(label, index=True)], [label] * 13]:
+    for invalid in [[label, label], [dict(label, index=-1)], [dict(label, index=True)], [label] * 25]:
         with pytest.raises(ValueError):
             playback_stills.cite(folder, candidates, invalid)
     candidates['candidates'][0]['time'] = 1.5
@@ -2005,6 +2005,37 @@ def test_raw_preview_reuses_only_unchanged_source_after_generation(kitchen, monk
     (folder / 'job.json').symlink_to(folder / 'source.json')
     with pytest.raises(ValueError, match='符号链接'):
         playback_stills.sample(ctx, folder, [1.2], raw_source=True)
+
+
+def test_dense_playback_captions_keep_fixed_image_budget(kitchen, monkeypatch):
+    from bili_recipe_notes import playback_stills
+    from bili_recipe_notes.review_policy import read_review_inputs
+
+    ctx, folder, _ = kitchen
+    inputs = read_review_inputs(folder)
+
+    def stream(_ctx, url, positions):
+        for i, when in enumerate(positions):
+            yield Image.new('RGB', (80, 64), (i * 9, 37, 45)), dict(time=when, pts=i)
+
+    monkeypatch.setattr(step_media, '_playback_frames', stream)
+    candidates = playback_stills.sample(ctx, folder, [1 + i / 20 for i in range(25)])
+    labels = [dict(index=i, text=f'第{i}条字幕') for i in range(25)]
+    selected = playback_stills.cite(folder, candidates, labels[:24])['frames']
+    assert len(selected) == 24
+    size = sum(len(playback_stills.image_bytes(frame)) for frame in selected)
+    assert size < playback_stills._MAX_TOTAL_BYTES == 12 * 160 * 1024
+    monkeypatch.setattr(playback_stills, '_MAX_TOTAL_BYTES', size)
+    assert len(reading_review._source_lines(folder, inputs, selected)) == 25
+    with pytest.raises(ValueError, match='24 个'):
+        playback_stills.cite(folder, candidates, labels)
+    with pytest.raises(ValueError, match='24 个'):
+        reading_review._source_lines(folder, inputs, selected + selected[:1])
+    monkeypatch.setattr(playback_stills, '_MAX_TOTAL_BYTES', size - 1)
+    with pytest.raises(ValueError, match='总大小'):
+        playback_stills.cite(folder, candidates, labels[:24])
+    with pytest.raises(ValueError, match='总大小'):
+        reading_review._source_lines(folder, inputs, selected)
 
 
 def test_playback_citations_are_read_only_bounded_and_visible_offline(kitchen, monkeypatch, authorize_client):

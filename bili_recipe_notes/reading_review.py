@@ -453,13 +453,13 @@ def _check_retained(folder, inputs, frames, previous):
 
 def _source_lines(folder, inputs, frames, *, sibling='', previous=None):
     from .frame_selection_service import _in_ranges, _recipe_time_ranges
+    from .playback_stills import check_budget
     from .step_media import _manifest, image_path
 
     if not isinstance(frames, list) or not all(isinstance(frame, dict) for frame in frames):
         raise ValueError('补充画面字幕无效')
     lines = list(inputs['transcript'])
-    if sum('playback_still' in frame for frame in frames) > 12:
-        raise ValueError('每份整理稿最多保留 12 个原片回看时间点')
+    check_budget(frames)
     if any('observation' in frame and frame['observation'] is not True for frame in frames):
         raise ValueError('画面观察标记无效')
     _check_retained(folder, inputs, frames, previous)
