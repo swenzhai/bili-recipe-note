@@ -275,3 +275,68 @@ def test_resume_half_saved_recipe_keeps_user_edits_and_review(tmp_path, models, 
     pipeline.generate_recipe_from_raw(folder, options(tmp_path, enable_recipe_review=True))
     assert snapshot == {p: p.read_bytes() for p in snapshot}
     assert is_complete_output(folder)
+
+
+def _prepared_dishes():
+    return [
+        dict(title='炒' + name, ingredients=[[name, '', [i]]], seasonings=[],
+             steps=[['翻炒', name + '下锅炒熟', [i + 1]]], questions=[], confidence=.98,
+             ranges=[[i, i + 1]], identity=[i], cooking=[i + 1])
+        for name, i in [('鸡蛋', 0), ('土豆', 2)]
+    ]
+
+
+@pytest.mark.parametrize('count', [1, 2])
+def test_prepared_generation_reuses_capture_and_publishes_through_batch(tmp_path, monkeypatch, count):
+    from bili_recipe_notes.pipeline_generation import prepare_generation
+
+    folder = make_raw(tmp_path)
+    keep = {name: (folder / name).read_bytes() for name in ('source.json', 'transcript.json')}
+    payload = prepare_generation(folder, _prepared_dishes()[:count], model='test')
+    for name in ('identify_dishes', 'extract_recipe_with_llm', 'fetch_video_info'):
+        monkeypatch.setattr(pipeline, name, lambda *a, **kw: pytest.fail('unexpected model or download'))
+    opts = pipeline.BatchJobOptions(urls=[URL], out=str(tmp_path / 'recipes'), no_screenshot=True,
+                                    codex_model='test', llm_provider='codex', require_llm=True,
+                                    prepared_generations={URL: payload})
+    batch = pipeline.run_batch(opts)
+    assert batch.items[0].status == 'done', batch.items[0].error
+    actual = batch.items[0].output_folder
+    plan = json.loads((actual / 'dish-plan.json').read_text())
+    assert plan['extraction_model'] == 'test' and len(plan['dishes']) == count
+    assert {name: (actual / name).read_bytes() for name in keep} == keep
+    assert len(list(actual.rglob('recipe.json'))) == count
+    assert len(list(actual.rglob('note.md'))) == count
+    assert pipeline.run_batch(opts).items[0].status == 'skipped'
+    with pytest.raises(ValueError, match='已有菜谱'):
+        prepare_generation(actual, _prepared_dishes(), model='test')
+
+
+@pytest.mark.parametrize('change', ['source', 'content', 'model'])
+def test_prepared_generation_is_bound_to_source_and_payload(tmp_path, change):
+    from bili_recipe_notes.pipeline_generation import prepare_generation
+
+    folder = make_raw(tmp_path)
+    payload = prepare_generation(folder, _prepared_dishes(), model='test')
+    if change == 'source':
+        atomic_write_json(folder / 'transcript.json', [dict(ROWS[0], text='变更'), *ROWS[1:]])
+    elif change == 'content':
+        payload['dishes'][0]['title'] = '变更'
+    opts = options(tmp_path, codex_model='changed' if change == 'model' else 'test',
+                   prepared_generation=payload)
+    with pytest.raises(pipeline.PipelineStageError, match='重新核对'):
+        pipeline.generate_recipe_from_raw(folder, opts)
+    assert not list(folder.rglob('recipe.json'))
+    assert not (folder / 'dish-plan.json').exists()
+
+
+def test_prepared_generation_refuses_wrong_dish_and_unknown_amount(tmp_path):
+    from bili_recipe_notes.pipeline_generation import prepare_generation
+
+    folder = make_raw(tmp_path)
+    dishes = _prepared_dishes()
+    dishes[0]['ingredients'][0][1] = '五斤'
+    with pytest.raises(ValueError, match='用量'):
+        prepare_generation(folder, dishes, model='test')
+    dishes[0]['ingredients'][0] = ['鸡蛋', '', [3]]
+    with pytest.raises(ValueError, match='其他菜品'):
+        prepare_generation(folder, dishes, model='test')

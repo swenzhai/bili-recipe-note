@@ -44,6 +44,7 @@ class RecipeJobOptions:
     max_step_images: int = 3
     enable_recipe_review: bool = False
     creator_name: str | None = None
+    prepared_generation: dict | None = None
 
 
 @dataclass
@@ -97,6 +98,7 @@ class BatchJobOptions:
     target_stage: PipelineTarget = "recipe"
     creator_name: str | None = None
     source_database_path: str | None = None
+    prepared_generations: dict[str, dict] | None = None
 
 
 @dataclass

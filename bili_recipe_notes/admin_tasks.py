@@ -88,7 +88,7 @@ def _tail(path: Path) -> str:
 
 def _public_options(options: dict) -> dict:
     return {key: value for key, value in options.items()
-            if key not in {"cookies", "run_token", "source_database_path"}}
+            if key not in {"cookies", "run_token", "source_database_path", "prepared_generations"}}
 
 
 def summarize(kind: str, state: dict, *, detail: bool = False, log: str = "") -> dict:
@@ -416,6 +416,11 @@ def _generation_options(ctx, overrides=None, previous=None):
         raise ValueError("请选择可用的模型服务")
     if values.get("target_stage", "recipe") not in {"raw", "recipe"}:
         raise ValueError("生成阶段无效")
+    prepared = values.get("prepared_generations")
+    if prepared is not None and (not isinstance(prepared, dict) or not prepared or not all(
+            isinstance(url, str) and isinstance(item, dict) and item.get('source_url') == url
+            for url, item in prepared.items())):
+        raise ValueError("预先抽取的菜谱必须按原视频链接提交")
     return BatchJobOptions(urls=[], out=config.out_dir, cookies=config.cookies,
                            source_database_path=str(ctx.store.database_path), **values)
 

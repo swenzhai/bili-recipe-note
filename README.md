@@ -576,6 +576,10 @@ task = start_ai_review_batch(out_dir, provider="codex", correction_reviews={fold
 
 复审更改分类时，默认让旧整理建议失效。如果已逐条核过整理稿和所引用的字幕、画面或书页，确认适用于新分类，可将核对过的 `reading_review.load_reading` 完整结果作为 `checked_reading` 传给 `ai_review.prepare_review`。保存前会再次检查内容、证据和人工分类，任一冲突都保留旧记录。该选项只保留有步骤的整理稿，不能用整理稿替代原稿的逐项字幕证据，也不能代替人工确认。
 
+对已采集原始字幕、尚未生成菜谱的任务，分组核对时可先由 AI 按原字幕行号抽取。用 `pipeline_generation.prepare_generation(folder, dishes, model=实际抽取模型)` 预验每条视频，按原链接保存返回值到生成批次参数 `prepared_generations`。每道菜的 `title`、`ingredients`、`seasonings`、`steps`、`questions` 使用整理稿的三元组和引用规则，另给出 `confidence`、原文行号数组 `identity` 和 `cooking`。多菜用 `ranges` 指明各自的闭区间。已知用量要按原文保留，不能为通过校验清空。任务中心继续生成时会复验来源、模型、审核、内容、引用和已识别的分菜范围，照常生成插图、笔记、质量报告并入库。该输入不产生任何人工决定，后续仍须独立审核。
+
+对 B 站的 BV 链接，可用 `step_media.preview_source_frames(ctx, url, [秒数, ...])` 在内存中按实际播放时间回看原片，不落盘保存媒体。它只提供核对依据，不能用于替代原分辨率选帧或发布步骤图。
+
 已核实有完整教学、仍未生成菜谱的来源可单独补采。用 `step_media.start_source_media_batch` 取得完整原片，核实字幕、各道菜的范围、菜名与做法证据后，调用 `source_recovery.prepare_recovery` 和 `start_recovery_batch`。任务在临时目录生成并验证，成功后发布到 `recipes/<作者>/<新菜名>--<视频标识>/`，保留旧失败目录。新目录中的来源、字幕、画面证据、各道菜和任务结果与普通菜谱一起长期备份。来源、旧审核或视频有变化时需重新核对。确认菜单、证据和备份均可用后，可移除对应的 `tmp/source-recovery/<任务ID>/`。失败或待续跑时保留输入。
 
 封面需要分轮核对时，通过 `frame_review.start_review_batch` 准备原片和粗筛候选，核对两轮画面及字幕后，将批次标识作为 `review_batch` 交给选帧队列的 `reviewed` 后端。发布前重新验证原片、候选像素、上下文和 PTS，按原分辨率导出。确认正式图片可见且已入库后，调用 `step_media.discard_candidates`、`frame_review.discard` 清理对应的临时目录。各菜谱（包括多菜来源的子目录）的 `.step-media/` 随部署包和交接包迁移，应和审核快照、菜谱长期保留。只有确认展示、同步、当前审核和历史记录均不再引用，才可清理相应文件。

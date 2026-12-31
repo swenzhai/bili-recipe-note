@@ -2,7 +2,8 @@ from __future__ import annotations
 
 import re
 import shutil
-from dataclasses import dataclass
+from copy import deepcopy
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Callable
 from .history import is_complete_output
@@ -31,6 +32,72 @@ class GenerationServices:
     download_lowres_video: Callable
     capture_step_screenshots: Callable
     capture_finished_dish_cover: Callable | None
+
+
+def _checked_generation(folder, metadata, transcript, dishes, model):
+    from .file_cache import file_sha256
+    from .source_recovery import _build_plan, _digest
+
+    if (not isinstance(model, str) or not model.strip() or len(model) > 100 or not isinstance(dishes, list)
+            or not dishes or not metadata.get('source_url') or metadata.get('dish_id')
+            or metadata.get('source_time_ranges') or folder.parent.name == 'dishes'):
+        raise ValueError('请提供完整视频来源、抽取模型和分菜内容')
+    plan, contents = _build_plan(dishes, transcript, metadata)
+    for entry, content in zip(plan['dishes'], contents):
+        for _, _, indices in content['steps']:
+            if not any(span['start_index'] <= indices[0] <= indices[-1] <= span['end_index']
+                       for span in entry['segment_ranges']):
+                raise ValueError('制作步骤不能跨越分菜片段')
+    review = folder / 'recipe.ai-review.json'
+    value = {'source_url': metadata['source_url'], 'model': model, 'dishes': deepcopy(dishes)}
+    value['fingerprint'] = _digest([value, metadata, _dish_plan_fingerprint(transcript, metadata),
+                                    file_sha256(review) if review.is_file() else None])
+    return value, plan, contents
+
+
+def prepare_generation(folder: Path, dishes: list[dict], *, model: str) -> dict:
+    """Bind externally prepared AI extraction to a captured, ungenerated source.
+
+    Uses the same per-line and dish-boundary checks as source recovery. This
+    prepares input only. The ordinary generation worker still creates the
+    first recipe, screenshots, note, quality report and index entries.
+    """
+    from .source_recovery import _check_source
+
+    folder = Path(folder).absolute()
+    if folder.resolve() != folder or not (folder / 'source.json').is_file():
+        raise ValueError('请使用已完成采集的原始来源目录')
+    _check_source(folder)
+    metadata = _load_source_metadata(folder)
+    transcript = _load_transcript(folder / 'transcript.json')
+    return _checked_generation(folder, metadata, transcript, dishes, model)[0]
+
+
+def _prepared_services(services, folder, options, metadata, transcript, existing):
+    from .source_recovery import _check_source, _recipe
+
+    supplied = options.prepared_generation
+    if not supplied or not _llm_extraction_enabled(options):
+        raise ValueError('需启用文本抽取并提供有效的预抽取内容')
+    if not (folder / 'dishes').exists():
+        _check_source(folder)
+    current, plan, contents = _checked_generation(folder, metadata, transcript,
+                                                   supplied.get('dishes'), supplied.get('model'))
+    if (current != supplied or current['source_url'] != options.url
+            or (options.codex_model and options.codex_model != current['model'])):
+        raise ValueError('来源、审核、模型或预先抽取的菜谱已改变，请重新核对')
+    if existing.get('status') == 'identified':
+        def scopes(value):
+            return [(d['dish_id'], d['title'], d['segment_ranges']) for d in value['dishes']]
+        if scopes(plan) != scopes(existing):
+            raise ValueError('预先抽取的内容与原分菜范围不一致，已保留原计划')
+        if existing.get('prepared_fingerprint', current['fingerprint']) != current['fingerprint']:
+            raise ValueError('已保存的预抽取内容与本次不同，请检查原计划')
+    plan['extraction_model'] = current['model']
+    plan['prepared_fingerprint'] = current['fingerprint']
+    return replace(services, identify_dishes=lambda *args, **kw: plan,
+                   extract_recipe_with_llm=lambda scoped, source, **kw:
+                       _recipe(contents[source['dish_index'] - 1], transcript, source))
 
 
 def _generate_single_recipe_from_raw(
@@ -248,6 +315,8 @@ def generate_recipe_from_raw(
     """Discover dishes, then generate independently with durable per-dish progress."""
     folder = Path(output_folder)
     metadata = _load_source_metadata(folder, options.url)
+    if options.prepared_generation is not None and not _llm_extraction_enabled(options):
+        raise PipelineStageError('identify_dishes', '使用预抽取内容时需要启用文本抽取')
     # A child already has a validated scope. Legacy rule-only generation remains
     # available when the user explicitly disables AI, but cannot bypass a plan.
     plan_path = folder / "dish-plan.json"
@@ -282,6 +351,12 @@ def generate_recipe_from_raw(
     try:
         fingerprint = _dish_plan_fingerprint(transcript, metadata)
         plan = read_json(plan_path, expected_type=dict) if plan_path.exists() else {}
+        if options.prepared_generation is not None:
+            try:
+                services = _prepared_services(services, folder, options, metadata, transcript, plan)
+            except (KeyError, TypeError, ValueError, IndexError, AttributeError) as exc:
+                raise PipelineStageError("identify_dishes", f"预先抽取内容校验失败：{exc}") from exc
+            _emit(log, f"已核对预先抽取的字幕引用和分菜范围（{options.prepared_generation['model']}）。")
         if plan and plan.get("input_fingerprint") != fingerprint and (folder / "dishes").exists():
             raise PipelineStageError("identify_dishes", "字幕或识别规则已变化；已生成的分菜结果保留，请在新的输出中重新识别。")
         if not plan or plan.get("status") != "identified" or plan.get("input_fingerprint") != fingerprint:

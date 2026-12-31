@@ -37,6 +37,7 @@ def _recipe_options(options: BatchJobOptions, url: str) -> RecipeJobOptions:
         max_step_images=options.max_step_images,
         enable_recipe_review=options.enable_recipe_review,
         creator_name=options.creator_name,
+        prepared_generation=(options.prepared_generations or {}).get(url),
     )
 
 
