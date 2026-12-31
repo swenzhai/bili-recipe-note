@@ -552,6 +552,8 @@ task = start_ai_review_batch(out_dir, provider="codex", correction_reviews={fold
 
 只有来源和字幕、尚未生成菜谱时，可用 `playback_stills.sample(ctx, folder, times, raw_source=True)` 先看原片。首次生成单菜后才能通过 `cite` 引用这些候选。程序会重新核对来源与字幕，限用本菜片段内的时间点，再把证据绑定到正式菜谱。分菜后的子菜谱需单独回看。
 
+整理稿已引用同源存档字幕时，仍要在当前菜谱目录调用 `sample` 和 `cite`。程序分别核对本菜的回看画面和存档字幕，要求两者对应同一原片，且回看时间在双方允许的片段内。不能从同源存档直接复制回看截图。存档字幕或来源改变后，整理稿和依赖它的逐项纠正须重新核对。
+
 若选帧任务已保留关键原片画面，可用 `selected_evidence.selected_frame(folder, sha256=未裁剪原图摘要, text=烧录字幕)` 引用。记录画面动作时传 `observation=True`，只补充有文字依据的步骤，不能据此填写分量、时间或火力。新引用需要本菜当前有效、状态为 `ok` 的视频原帧，不接受生成图和展示裁剪。管理页的补充依据会列出原图、时间和引用位置。换封面不影响已引用的原图，原图损坏或丢失时整理稿失效。存储清理保留审核和历史快照引用的画面。
 
 若旧整理稿将无字幕画面的动作误记为字幕，逐帧核实后可用 `reading_review.retained_observation(folder, index, sha256=原图摘要, text=观察到的动作)` 替换 `evidence['frames']` 中对应记录。`index` 是当前整理稿 `source_captions` 的下标，从 0 开始。保存前会再次核对原有证据图、所属来源、时间和 PTS，无需换图。画面观察只能补充已有文字依据的步骤，不能充当用料、用量、火候或时长的依据。

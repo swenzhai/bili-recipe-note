@@ -559,6 +559,64 @@ def test_reading_requires_matching_archive_and_current_transcript(monkeypatch, t
     assert load_ai_review(folder)['classification'] == 'uncertain'
 
 
+def test_local_playback_with_archive_transcript_checks_both_sources(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+
+    from PIL import Image
+
+    from bili_recipe_notes import playback_stills
+    from bili_recipe_notes.file_cache import file_sha256
+
+    folder = write_recipe(tmp_path)
+    other = write_recipe(tmp_path, 'archive')
+    url = 'https://www.bilibili.com/video/BV13p411d7oQ'
+    for path in (folder, other):
+        recipe = json.loads((path / 'recipe.json').read_text())
+        (path / 'recipe.json').write_text(json.dumps(dict(recipe, source_url=url)))
+        (path / 'sync-meta.json').write_text(json.dumps({'recipe_id': 'same', 'source_identity': 'same-source'}))
+    (folder / 'transcript.json').unlink()
+    (other / 'source.json').write_text(json.dumps({'duration': 22, 'source_url': url}))
+    mock_answer(monkeypatch, answer('uncertain'))
+    ai_review.review_recipe(folder)
+    set_ai_review_visibility(folder, 'visible')
+    monkeypatch.setattr(reading_review, 'complete_markdown_prompt', lambda *args, **kw: json.dumps(suggestion()))
+    reading_review.suggest_reading(folder, provider='local')
+    review = folder / 'recipe.ai-review.json'
+    original = file_sha256(review)
+
+    def stream(ctx, path, inputs, positions):
+        for t in positions:
+            yield Image.new('RGB', (32, 24)), {'time': t, 'pts': int(1000 * t)}
+
+    monkeypatch.setattr(playback_stills, '_playback', stream)
+
+    def capture(path, t):
+        return playback_stills.capture(SimpleNamespace(root=tmp_path), path, [{'time': t, 'text': '盐3克'}])
+
+    content = dict(suggestion(), seasonings=[['盐', '3克', [3]]])
+
+    def prepare(evidence):
+        return reading_review.prepare_revision(folder, content, review_sha256=original, evidence=evidence)
+
+    local = capture(folder, 2)
+    with pytest.raises(ValueError, match='超出'):
+        prepare(capture(folder, 22))
+    with pytest.raises(ValueError, match='回看'):
+        prepare(dict(local, frames=capture(other, 2)['frames']))
+    with pytest.raises(ValueError, match='不重复'):
+        prepare(dict(local, frames=local['frames'] * 2))
+    with pytest.raises(ValueError, match='原片'):
+        playback_stills.checked_line(reading_review._inputs(folder), local['frames'][0],
+                                     transcript_archive={'recipe': {'source_url': url[:-1] + 'R'}, 'source': {}})
+    assert file_sha256(review) == original
+    reading_review.save_revision(folder, prepare(local), provider='codex')
+    assert reading_review.load_reading(folder)['lines'][3]['text'] == '盐3克'
+    assert load_ai_review(folder)['visibility_override'] == 'visible'
+    assert not (folder / 'transcript.json').exists()
+    (other / 'transcript.json').write_text('[{"text":"changed"}]')
+    assert reading_review.load_reading(folder) is None
+
+
 def test_archive_frame_requires_the_bound_archive_and_matching_timed_image(tmp_path, monkeypatch, launch_without_worker):
     from bili_recipe_notes.file_cache import file_sha256
 

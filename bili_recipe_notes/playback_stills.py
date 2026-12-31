@@ -79,7 +79,7 @@ def image_bytes(frame):
     return raw
 
 
-def checked_line(inputs, frame):
+def checked_line(inputs, frame, *, transcript_archive=None):
     fields = {'playback_still', 'sha256', 'time', 'frame_pts', 'text', 'url', 'binding'}
     marker = {'observation': True} if frame.get('observation') is True else {}
     if (set(frame) != fields | set(marker) or frame['url'] != _source(inputs)
@@ -87,6 +87,12 @@ def checked_line(inputs, frame):
             or type(frame['frame_pts']) is not int or frame['binding'] != _binding(inputs, frame)):
         raise ValueError('回看证据的来源、内容或位置已改变')
     _check_time(inputs, frame['time'])
+    if transcript_archive is not None:
+        # The picture belongs to the local recipe. The transcript may supply
+        # an additional duration or source URL missing from the local folder.
+        if _source(transcript_archive) != frame['url']:
+            raise ValueError('回看证据与同源存档的原片不一致')
+        _check_time(transcript_archive, frame['time'])
     image_bytes(frame)
     return {'playback_still': True, 'sha256': frame['sha256'], 'text': frame['text'],
             'start': frame['time'], 'end': frame['time'], **marker}

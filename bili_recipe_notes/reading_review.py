@@ -499,6 +499,7 @@ def _source_lines(folder, inputs, frames, *, sibling='', previous=None):
         return lines
     ranges = _recipe_time_ranges(inputs['recipe']) if frames else None
     originals = set()
+    playback_inputs = None
     for frame in frames:
         if 'local_page' in frame:
             raise ValueError('本地书页需对应 PDF 菜谱')
@@ -506,9 +507,14 @@ def _source_lines(folder, inputs, frames, *, sibling='', previous=None):
         if 'playback_still' in frame:
             from .playback_stills import checked_line
 
-            line = checked_line(inputs, frame)
+            # _inputs already verified the archive identity, recipe and
+            # transcript. Never accept a still bound to the archive instead
+            # of the folder from which the reviewer requested playback.
+            if playback_inputs is None:
+                playback_inputs = read_review_inputs(folder) if sibling else inputs
+            line = checked_line(playback_inputs, frame, transcript_archive=inputs if sibling else None)
             key = 'playback_still', frame['time']
-            if sibling or key in originals:
+            if key in originals:
                 raise ValueError('原片回看必须引用本菜的不重复时间点')
             originals.add(key)
             lines.append(line)
