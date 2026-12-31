@@ -4,6 +4,7 @@ from __future__ import annotations
 import math
 import re
 
+from . import playback_evidence
 from .review_policy import fingerprint_review_content
 
 
@@ -24,6 +25,7 @@ _RECIPE_SOURCE = re.compile(
 _PREP_WEIGHT = re.compile(r'(?:几|[1-9][0-9]?)克')
 _HUNDREDS = re.compile(r'([一二三四五六七八九两])百([一二三四五六七八九])十([一二三四五六七八九])')
 _FIELDS = {'section', 'row', 'line', 'heard', 'amount', 'bvid', 'uploader', 'quote', 'url'}
+_CAPTION_FIELDS = (_FIELDS - {'amount'}) | {'phrase', 'offset'}
 _CHINESE = str.maketrans('時鐘兩醬薑顆壓鍋蔥黃鹽', '时钟两酱姜颗压锅葱黄盐')
 
 
@@ -355,16 +357,21 @@ def _check_playback(record, inputs, item, cue, start, second):
     expected = 'https://www.bilibili.com/video/' + record['bvid']
     end = cue.get('end', cue.get('end_time'))
     duration = source.get('duration')
+    offset = record.get('offset', 0)
     if (record['url'] != f'{expected}?t={second}'
             or source.get('source_url') not in (expected, expected + '/')
             or inputs['recipe'].get('source_url') not in (expected, expected + '/')
             or any(type(v) not in (float, int) or not math.isfinite(v) for v in (end, duration))
-            or not start <= second < end or not second < duration or end - start > 12):
+            or type(offset) is not int or abs(offset) > 4
+            or not start <= second - offset < end or not second < duration or end - start > 12):
         raise ValueError('原片回看必须定位到当前视频的同一条带时间字幕')
-    heard, amount, quote = record['heard'], record['amount'], record['quote']
+    heard, quote = record['heard'], record['quote']
     if (not 4 <= len(quote) <= 60 or '://' in quote or '\n' in quote
             or not isinstance(item[1], str) or cue['text'].count(heard) != 1):
         raise ValueError('需要原片画面短引文和唯一对应的原始转写')
+    if 'phrase' in record:
+        return playback_evidence.check_phrase(record, inputs, item, cue, second)
+    amount = record['amount']
     # A valid spoken grade conflicting with the caption needs separate review.
     # In particular a caption with the same number elsewhere in the video
     # is not evidence of this temperature or the step it belongs to.
@@ -376,6 +383,7 @@ def _check_playback(record, inputs, item, cue, start, second):
             or len(after) < 6 or quote != before + amount + after
             or quote not in item[1] or heard in item[1]):
         raise ValueError('原片油温校读必须逐字匹配下料动作、同一食材与整理步骤')
+    return fingerprint_review_content({'item': item, 'cue': cue, 'check': record})
 
 
 def _verify_unit(record, inputs, content, lines):
@@ -385,6 +393,8 @@ def _verify_unit(record, inputs, content, lines):
     prep_weight = _PREP_WEIGHT.fullmatch(heard)
     reply = _VIDEO_REPLY.fullmatch(record['url'])
     second = playback_time(record['url'])
+    if 'phrase' in record and second is None:
+        raise ValueError('画面短句须使用本条原片的播放时间链接')
     verified_link = second is not None or _SOURCE.fullmatch(record['url']) or (
         reply and reply[1] == record['bvid'] and section == 'seasonings' and heard.endswith(('颗', '颗半'))) or (
         (heard.endswith('颗') or heard in ('50成热', '保持中和', '转中途') or re.fullmatch('时[1-9]克', heard)
@@ -402,11 +412,11 @@ def _verify_unit(record, inputs, content, lines):
     cue = inputs['transcript'][index]
     when = cue.get('start', cue.get('start_time'))
     if (not isinstance(item, list) or len(item) != 3 or not isinstance(item[2], list) or index not in item[2]
-            or lines[index] != cue or type(when) not in (float, int) or not math.isfinite(when) or when < 0):
+            or index >= len(lines) or lines[index] != cue
+            or type(when) not in (float, int) or not math.isfinite(when) or when < 0):
         raise ValueError('校读单位须直接引用带时间的原始字幕')
     if second is not None:
-        _check_playback(record, inputs, item, cue, when, second)
-        return fingerprint_review_content({'item': item, 'cue': cue, 'check': record})
+        return _check_playback(record, inputs, item, cue, when, second)
     quote = record['quote'].translate(_CHINESE)
     quote = re.sub(r'(?<=\d)g(?=盐|蜂蜜|泡打粉)', '克', quote)
     weighed = _weighed_seasoning(record, item, inputs['transcript'], quote)
@@ -457,15 +467,17 @@ def checked_units(records, inputs, content, lines, *, saved=True):
     seen = set()
     result = []
     for entry in records:
-        if (not isinstance(entry, dict) or set(entry) != (_FIELDS | {'sha256'} if saved else _FIELDS)
+        fields = _CAPTION_FIELDS if isinstance(entry, dict) and 'phrase' in entry else _FIELDS
+        if (not isinstance(entry, dict) or set(entry) != (fields | {'sha256'} if saved else fields)
                 or any(not isinstance(entry[k], str) or not entry[k].strip()
-                       for k in _FIELDS - {'row', 'line'})):
+                       for k in fields - {'row', 'line', 'offset'})):
             raise ValueError('校读单位字段无效')
-        record = {key: entry[key] for key in _FIELDS}
+        record = {key: entry[key] for key in fields}
         binding = _verify_unit(record, inputs, content, lines)
         key = (entry['section'], entry['row'], entry['line'], entry['heard'])
         if key in seen or (saved and binding != entry['sha256']):
             raise ValueError('校读单位重复或对应的引用已变化')
         seen.add(key)
         result.append({**record, 'sha256': binding})
+    playback_evidence.check_alignment(result, playback_time)
     return result

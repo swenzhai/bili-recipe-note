@@ -227,9 +227,13 @@ def _validate(data: dict, lines: list[dict], *, units=()) -> dict:
             textual = [index for index in refs if not lines[index].get('observation')]
             if not textual or (section != 'steps' and textual != refs):
                 raise ValueError(f'{name} 的画面观察只能补充已有文字依据的步骤')
-            evidence = ' '.join(lines[index]['text'] for index in textual)
-            for check in units:
-                if (section, pos) == (check['section'], check['row']):
+            local = [u for u in units if (section, pos) == (u['section'], u['row'])]
+            # A misheard number stays visible in the evidence, but may no longer
+            # justify a parameter in the corrected version of this row.
+            phrases = {u['line']: u['phrase'] for u in local if 'phrase' in u}
+            evidence = ' '.join(phrases.get(index, lines[index]['text']) for index in textual)
+            for check in local:
+                if 'amount' in check:
                     evidence += '，' + check['amount']
             if section == 'steps':
                 value = _text(value, 360)
@@ -665,7 +669,8 @@ def _reading_document(recipe, reading, tags):
                 when = _time(lines[check['line']], 'start')
                 second = playback_time(check['url'])
                 source = '同版说明' if second is None else f'原片回看字幕（{second}秒）'
-                parts.append(f"AI 校读（{when:g}秒）“{check['heard']}”为“{check['amount']}”，"
+                value = check['phrase'] if 'phrase' in check else check['amount']
+                parts.append(f"AI 校读（{when:g}秒）“{check['heard']}”为“{value}”，"
                              f"{source}“{check['quote']}” {check['url']}")
         return ' / '.join(parts)
 

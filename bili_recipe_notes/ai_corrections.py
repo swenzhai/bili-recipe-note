@@ -156,7 +156,9 @@ def _item(folder, review, reading, check, plan):
     for unit in units:
         second = playback_time(unit['url'])
         if second is not None:
-            evidence.append({'line': unit['line'], 'kind': 'playback', 'start': second, 'text': unit['quote']})
+            cue = {'line': unit['line'], 'kind': 'playback', 'start': second, 'text': unit['quote']}
+            if cue not in evidence:
+                evidence.append(cue)
     links = [u['url'] for u in units]
     for entry in [*explanations, check['reason'], review['reason']]:
         links.extend(url.rstrip('.,:') for url in _LINK.findall(entry))
