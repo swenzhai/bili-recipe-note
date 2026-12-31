@@ -21,6 +21,7 @@ _RECIPE_SOURCE = re.compile(
     r'https://(?:m\.xiachufang\.com/recipe/[0-9]{8,10}/|k\.sina\.cn/article_[0-9]+_[a-z0-9]+\.html\?from=food)'
 )
 _PREP_WEIGHT = re.compile(r'(?:几|[1-9][0-9]?)克')
+_HUNDREDS = re.compile(r'([一二三四五六七八九两])百([一二三四五六七八九])十([一二三四五六七八九])')
 _FIELDS = {'section', 'row', 'line', 'heard', 'amount', 'bvid', 'uploader', 'quote', 'url'}
 _CHINESE = str.maketrans('時鐘兩醬薑顆壓鍋蔥黃鹽', '时钟两酱姜颗压锅葱黄盐')
 
@@ -246,6 +247,33 @@ def _spoken_weight(record, item, cues, quote):
     raise ValueError('口述重量须与上下文、同版用量和整理条目相符')
 
 
+def _filling_weight(record, item, cues, lines, quote, digits):
+    """A unitless scale reading needs a second weighed ingredient in the same filling."""
+    i = record['line']
+    indices = range(i - 2, i + 3)
+    if (record['section'] != 'ingredients' or i < 2 or i + 2 >= len(cues)
+            or any(j not in item[2] or j >= len(lines) or lines[j] != cues[j] for j in indices)):
+        raise ValueError('馅料报数须完整引用前后相邻的原片字幕')
+    times = [cues[j].get('start', cues[j].get('start_time')) for j in indices]
+    if (not all(type(t) in (float, int) and math.isfinite(t) and t >= 0 for t in times)
+            or times != sorted(times) or times[-1] - times[0] > 12):
+        raise ValueError('馅料称量须在同一段连续口述中')
+    subject, filling, spoken, powder, topping = (cues[j]['text'] for j in indices)
+    # Match the whole formula so that neither the next weight nor the weight
+    # of a different filling can be borrowed for this ingredient.
+    written = re.fullmatch(r'([\u4e00-\u9fff]{2,4})切碎，混合([1-9]\d{2})克([\u4e00-\u9fff]{1,3}豆沙)、'
+                           r'([1-9])克([\u4e00-\u9fff]{2,4})粉', quote)
+    adjunct = re.fullmatch('要有([一二三四五六七八九])克的([\u4e00-\u9fff]{2,4})在里边', powder)
+    number = ''.join(_SINGLE[n] for n in digits.groups())
+    if (not written or not adjunct or spoken != record['heard'] or number != written[2]
+            or item[0] != written[3] + '馅' or not subject.endswith('就是' + written[3])
+            or filling not in ('把这个' + written[1] + '馅', '把这个' + written[1][0] + '馅')
+            or (_SINGLE[adjunct[1]], adjunct[2]) != (written[4], written[5])
+            or topping != '搁上咱的' + written[1]):
+        raise ValueError('馅料、两种用量和配料顺序须与同版配方相符')
+    return number, '克'
+
+
 def _prep_count(record, item, text, quote):
     """克 and 颗 are both plausible. Bind the count to one complete preparation line."""
     heard = record['heard']
@@ -339,8 +367,11 @@ def _verify_unit(record, inputs, content, lines):
     quote = record['quote'].translate(_CHINESE)
     quote = re.sub(r'(?<=\d)g(?=盐|蜂蜜|泡打粉)', '克', quote)
     weighed = _weighed_seasoning(record, item, inputs['transcript'], quote)
+    hundreds = _HUNDREDS.fullmatch(heard)
     if weighed:
         number, unit = weighed
+    elif hundreds:
+        number, unit = _filling_weight(record, item, inputs['transcript'], lines, quote, hundreds)
     elif prep_weight:
         number, unit = _prep_count(record, item, cue['text'], quote)
     elif section == 'ingredients' and heard.endswith('颗'):
@@ -372,7 +403,8 @@ def _verify_unit(record, inputs, content, lines):
             or (section == 'steps' and not _matches(number, unit, item[1]))
             or (section != 'steps' and item[1] != record['amount'])):
         raise ValueError('校读单位须保留原数值，并与同版原句和指定条目相符')
-    return fingerprint_review_content({'item': item, 'cue': cue, 'check': record})
+    context = lines[index - 2:index + 3] if hundreds else cue
+    return fingerprint_review_content({'item': item, 'cue': context, 'check': record})
 
 
 def checked_units(records, inputs, content, lines, *, saved=True):

@@ -13,6 +13,39 @@ def suggestion():
             'steps': [['炒制', '加少许盐，中火炒熟。', [0]]], 'questions': []}
 
 
+def test_filling_weight_requires_named_paste_second_weight_and_same_timed_sequence():
+    from bili_recipe_notes.reading_units import checked_units
+
+    source = {'bvid': 'BV13p411d7oQ', 'uploader': '示范厨房'}
+    words = ['这是原料就是红豆沙', '把这个杏仁馅', '一百二十三', '要有四克的可可在里边', '搁上咱的杏仁']
+    quote = '杏仁切碎，混合123克红豆沙、4克可可粉'
+    record = {**source, 'url': 'https://www.youtube.com/watch?v=abcdefghijk', 'row': 0,
+              'section': 'ingredients', 'line': 2, 'heard': words[2], 'amount': '123克', 'quote': quote}
+
+    def verify(refs=None, name='红豆沙馅', replace=None, saved=None, delay=0, **changes):
+        cues = [{'text': (replace or {}).get(i, word), 'start': 10 + i + (delay if i == 4 else 0)}
+                for i, word in enumerate(words)]
+        inputs = {'source': source, 'recipe': {}, 'transcript': cues}
+        item = {changes.get('section', 'ingredients'): [[name, '123克', refs or list(range(5))]]}
+        return checked_units(saved or [{**record, **changes}], inputs, item, cues, saved=saved is not None)
+
+    saved = verify()
+    assert verify(saved=saved) == saved
+    assert verify(replace={1: '把这个杏馅'})[0]['amount'] == '123克'
+    for changes in ({'refs': [0, 1, 2, 3]}, {'name': '白豆沙馅'}, {'section': 'steps'}, {'delay': 20},
+                    {'section': 'seasonings'}, {'heard': '一百二十四'}, {'amount': '123斤'},
+                    {'replace': {0: '就是白豆沙'}}, {'replace': {1: '还有黄油'}},
+                    {'replace': {2: '一百二十三毫升'}}, {'replace': {3: '要有五克的可可在里边'}},
+                    {'replace': {4: '搁上咱的芝麻'}}, {'replace': {1: '把这个杏馅'}, 'saved': saved}):
+        with pytest.raises(ValueError):
+            verify(**changes)
+    for bad in ('123克红豆沙', '杏仁切碎，混合4克可可粉、123克红豆沙', quote.replace('123', '1123'),
+                quote.replace('123', '132'), quote.replace('红豆沙', '白豆沙'), quote.replace('4克', '5克'),
+                quote.replace('可可', '抹茶'), quote.replace('杏仁', '腰果'), quote.replace('克', '两')):
+        with pytest.raises(ValueError):
+            verify(quote=bad)
+
+
 def test_mixed_measure_preserves_every_spoken_digit_and_the_unit():
     from bili_recipe_notes.reading_units import checked_units
 
