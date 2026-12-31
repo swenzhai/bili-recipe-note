@@ -144,10 +144,10 @@ def _targets(document, interval, duration):
                 yield timestamp, index
 
 
-def _frames(video, document, interval):
+def _frames(video, document, interval, *, positions=None, **open_options):
     import av
 
-    with av.open(str(video)) as container:
+    with av.open(str(video), **open_options) as container:
         stream = container.streams.video[0]
         stream.thread_count = 2
         offset = stream.start_time or 0
@@ -156,7 +156,8 @@ def _frames(video, document, interval):
         cursor = None
         current = -1
         frame = None
-        for target, index in sorted(_targets(document, interval, duration)):
+        targets = _targets(document, interval, duration) if positions is None else ((t, None) for t in positions)
+        for target, index in sorted(targets):
             if cursor is None or target - current > 3:
                 container.seek(offset + int(target / stream.time_base), stream=stream)
                 cursor = container.decode(stream)
@@ -170,6 +171,67 @@ def _frames(video, document, interval):
                     return
             if _in_ranges(current, ranges) and current - target < 0.5:
                 yield frame.to_image(), {'step': index, 'time': current, 'pts': frame.pts}
+
+
+def preview_source_frames(ctx, url, positions, *, width=384, columns=3, crop=None):
+    """Read selected Bilibili playback frames in memory, without staging any media.
+
+    This is a read-only aid for checking captions. A preview cannot be published
+    as a step image, used to select a cover or passed off as a retained original.
+    """
+    import av
+    from . import downloader, link_only
+    from .automation import resource_slot
+
+    source = parse_source(url)
+    if source.platform != 'bilibili' or not (source.video_id or '').startswith('BV'):
+        raise ValueError('请使用 Bilibili BV 视频链接')
+    if link_only.reason_for(link_only.records(ctx.root), source.url):
+        raise ValueError('仅保留链接的来源不能预览')
+    if (type(width) is not int or type(columns) is not int or not 96 <= width <= 720
+            or not 1 <= columns <= 8 or not 1 <= len(positions) <= 48
+            or len(positions) * width ** 2 > 12_000_000
+            or any(type(t) not in (float, int) or not math.isfinite(t) or t < 0 for t in positions)):
+        raise ValueError('原片预览时间或尺寸无效')
+    info = downloader.fetch_video_info(source.url, cookies=ctx.config().cookies)
+    if str(info.get('id') or '').split('_')[0] != source.video_id:
+        raise ValueError('播放器返回的视频与请求不一致')
+    choices = []
+    for fmt in info.get('formats') or []:
+        remote = urlparse(fmt.get('url') or '')
+        edge = min(fmt.get('height') or 0, fmt.get('width') or 0)
+        if (remote.scheme == 'https' and (remote.hostname or '').endswith(('.bilivideo.com', '.bilivideo.cn'))
+                and not remote.username and not remote.password and fmt.get('ext') == 'mp4'
+                and fmt.get('vcodec', '').startswith('avc1') and 0 < edge <= 720):
+            choices.append((abs(edge - 480), fmt['url']))
+    if not choices:
+        raise ValueError('此视频暂无支持的播放格式')
+    options = {'protocol_whitelist': 'https,tls,tcp', 'tls_verify': '1',
+               'user_agent': downloader.BILIBILI_HEADERS['User-Agent'],
+               'referer': downloader.BILIBILI_HEADERS['Referer']}
+    positions = sorted(set(positions))
+    columns = min(columns, len(positions))
+    height = round(width * (.45 if crop else 1))
+    sheet = Image.new('RGB', (columns * width, (height + 20) * math.ceil(len(positions) / columns)))
+    draw = ImageDraw.Draw(sheet)
+    count = 0
+    with resource_slot('download'):
+        try:
+            for frame, entry in _frames(min(choices)[1], {}, None, positions=positions,
+                                        timeout=(12, 12), options=options, format='mov'):
+                with frame:
+                    preview = ImageOps.contain(_crop(frame, crop) if crop else frame, (width - 2, height))
+                    left, top = count % columns * width, count // columns * (height + 20)
+                    sheet.paste(preview, (left + (width - preview.width) // 2, top))
+                    draw.text((left + 4, top + height), f"{entry['time']:.2f}s", fill='white',
+                              font=ImageFont.load_default(size=15))
+                    count += 1
+        except (OSError, av.error.FFmpegError) as error:
+            # Do not expose signed playback URLs in errors.
+            raise ValueError(f'播放帧读取失败（{type(error).__name__}），请稍后重试') from None
+    if count != len(positions):
+        raise ValueError(f'仅定位到 {count}/{len(positions)} 个时间点，请检查视频时长')
+    return sheet
 
 
 def _pages(ctx, document):

@@ -18,7 +18,7 @@ from .recipe_parsing import (
     _validate_scoped_transcript, _validate_scoped_payload, _validate_scoped_raw_times,
     _normalize_recipe_payload, _resolve_segment_indices,
 )
-from .recipe_prompt import build_recipe_extraction_prompt
+from .recipe_prompt import build_recipe_extraction_prompt, uses_indexed_captions
 
 
 STEP_KEYWORDS = [
@@ -392,7 +392,7 @@ def extract_recipe_with_llm(
             raise RuntimeError(detail or f"{provider} returned no structured recipe")
         parsed = _parse_llm_json(raw)
         if scope is not None:
-            if metadata.get('platform') == 'douyin':
+            if uses_indexed_captions(metadata):
                 _resolve_segment_indices(parsed, chunk)
             _validate_scoped_raw_times(parsed)
             _validate_scoped_payload(_normalize_recipe_payload(parsed, metadata), chunk, scope)

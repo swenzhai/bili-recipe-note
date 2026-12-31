@@ -4,8 +4,12 @@ import json
 from .recipe_models import TranscriptSegment
 
 
+def uses_indexed_captions(metadata: dict) -> bool:
+    return metadata.get('platform') in ('bilibili', 'douyin') and metadata.get('source_time_ranges') is not None
+
+
 def build_recipe_extraction_prompt(transcript: list[TranscriptSegment], metadata: dict) -> str:
-    indexed = metadata.get('platform') == 'douyin' and metadata.get('source_time_ranges') is not None
+    indexed = uses_indexed_captions(metadata)
     transcript_lines = []
     previous_range = None
     for index, segment in enumerate(transcript):

@@ -56,6 +56,42 @@ def stage_frames(ctx, identities, interval=None, **kwargs):
     return admin_settings.get_settings_operation(ctx, operation['id'])
 
 
+def test_playback_preview_streams_only_verified_source_without_writing(kitchen, monkeypatch):
+    from bili_recipe_notes import downloader
+    ctx, folder, _ = kitchen
+    video = folder / 'media/video.mkv'
+    before = {p: file_sha256(p) for p in ctx.root.rglob('*') if p.is_file()}
+    key = 'BV13p411d7oQ'
+    remote = 'https://cdn.bilivideo.com/video.m4s?signed=private'
+    info = {'id': key, 'formats': [dict(width=720, height=480, url=remote, ext='mp4', vcodec='avc1.640028')]}
+    monkeypatch.setattr(downloader, 'fetch_video_info', lambda *a, **kw: info)
+    original = av.open
+
+    def read_stream(path, **kwargs):
+        assert path == remote and kwargs['format'] == 'mov'
+        assert kwargs['options']['tls_verify'] == '1'
+        assert 'cookie' not in str(kwargs).lower()
+        return original(str(video))
+
+    monkeypatch.setattr(av, 'open', read_stream)
+    with step_media.preview_source_frames(ctx, key, [2, 1, 1], width=160, columns=2) as preview:
+        assert preview.size == (320, 180)
+        assert preview.getpixel((80, 80))[0] < preview.getpixel((240, 80))[0]
+    with pytest.raises(ValueError, match='定位'):
+        step_media.preview_source_frames(ctx, key, [1, 6])
+    assert before == {p: file_sha256(p) for p in ctx.root.rglob('*') if p.is_file()}
+    for timestamps in ([], [float('nan')], [-1], [True], list(range(49))):
+        with pytest.raises(ValueError, match='时间'):
+            step_media.preview_source_frames(ctx, key, timestamps)
+    info['id'] = 'BV13p411d7oZ'
+    with pytest.raises(ValueError, match='不一致'):
+        step_media.preview_source_frames(ctx, key, [1])
+    info['id'] = key
+    info['formats'][0]['url'] = 'https://bilivideo.com.invalid/a.mp4'
+    with pytest.raises(ValueError, match='播放格式'):
+        step_media.preview_source_frames(ctx, key, [1])
+
+
 def test_unit_checks_bind_exact_transcript_row_and_version(kitchen, monkeypatch, launch_without_worker, authorize_client):
     ctx, folder, identity = kitchen
     original = folder / 'transcript.json'
