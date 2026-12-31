@@ -74,6 +74,11 @@ def frames(record):
         yield record['line'] + 1, other['url'], other['quote']
 
 
+def names_second_ingredient(record):
+    """In a pair of named ingredients the first caption only locates the second."""
+    return 'next_frame' in record and record['next_frame']['quote'] == record['phrase']
+
+
 def _delayed_ratio(record, cues, inputs, last, second):
     """A merged caption can appear in the silence *after* both spoken cues.
 
@@ -136,14 +141,14 @@ def _span(record, inputs, lines, item, second, time_at):
         other = record['next_frame']
         if (not isinstance(other, dict) or set(other) != {'quote', 'url'} or len(following) != 1
                 or not all(isinstance(v, str) for v in other.values())):
-            raise ValueError('需核对紧接用料名称的一帧报量字幕')
+            raise ValueError('需核对紧接用料名称的下一帧字幕')
         at = time_at(other['url'])
         if (at is None or other['url'] != record['url'].split('?')[0] + f'?t={at}'
                 or not second < at <= second + 4 or at >= inputs['source']['duration']
                 or not second - record['offset'] < first_end
                 or not begin <= at - record['offset'] < last
                 or (ranges and not any(r['start'] <= second < at < r['end'] for r in ranges))):
-            raise ValueError('报量画面必须在同一原片紧接的下一句中')
+            raise ValueError('第二帧必须在同一原片紧接的下一句中')
     elif record['offset']:
         raise ValueError('跨行画面不能单独平移')
     return cues
@@ -160,12 +165,54 @@ def _split_measure(record):
     return name + match[1]
 
 
+def _prepared_ingredient(record, inputs, item, lines, span):
+    """A short name by itself is ambiguous. Require a matching preparation
+    cue and an independently aligned ingredient immediately before it.
+    """
+    from .frame_selection_service import _recipe_time_ranges
+
+    first, printed, raw = record['heard'], record['phrase'], record['following'][0]
+    names = {i['name'] for i in inputs['recipe'].get('ingredients') or []
+             if isinstance(i, dict) and isinstance(i.get('name'), str)}
+    # Only a single-character substitution in a two-character name.
+    # Do not discard longer cues such as “不要蒜片” or “两片蒜片”.
+    if (record['section'] != 'ingredients' or item[1] != '' or record['offset']
+            or not re.fullmatch(r'[\u4e00-\u9fff][片丝末丁条块段]', printed)
+            or first not in names or printed[0] not in names or first == printed or raw == printed
+            or not re.fullmatch(r'[\u4e00-\u9fff]{2,6}', first)
+            or not re.fullmatch(r'(?:然后是这个|然后是|先放|加入|放入|下入)?' + first, record['quote'])
+            or not re.fullmatch(r'[\u4e00-\u9fff]' + printed[1], raw)
+            or re.search(_NUMBER, raw + printed)):
+        raise ValueError('相邻下料字幕须保留前料原名，后料须有相同切法且不含用量')
+    ranges = _recipe_time_ranges(inputs['recipe'])
+    begin = span[0].get('start', span[0].get('start_time'))
+    end = span[-1].get('end', span[-1].get('end_time'))
+    for index in item[2]:
+        if type(index) is not int or not 0 <= index < record['line']:
+            continue
+        prep = inputs['transcript'][index]
+        at = prep.get('start', prep.get('start_time'))
+        until = prep.get('end', prep.get('end_time'))
+        if (prep == lines[index] and all(type(t) in (int, float) and math.isfinite(t) for t in (at, until))
+                and 0 <= at < until <= begin
+                and (not ranges or any(r['start'] <= at and end <= r['end'] for r in ranges))
+                and re.fullmatch(r'(?:这个)?' + printed + r'是用来[\u4e00-\u9fff]{1,8}的。?', prep['text'])):
+            return prep
+    raise ValueError('需要直接引用本菜前段说明该切配食材用途的原句')
+
+
 def check_phrase(record, inputs, item, cue, second, lines, time_at):
     from .frame_selection_service import _in_ranges, _recipe_time_ranges
 
     heard, quote, phrase = record['heard'], record['quote'], record['phrase']
     span = _span(record, inputs, lines, item, second, time_at) if 'following' in record else None
-    selected = _split_measure(record) if 'next_frame' in record else quote
+    selected = quote
+    context = span or cue
+    if names_second_ingredient(record):
+        context = [_prepared_ingredient(record, inputs, item, lines, span), *span]
+        selected = record['next_frame']['quote']
+    elif 'next_frame' in record:
+        selected = _split_measure(record)
     if (not _in_ranges(second, _recipe_time_ranges(inputs['recipe']))
             or heard != cue['text'] or len(heard) > 180
             or not 2 <= len(phrase) <= len(selected) or not _in_text(phrase, selected)
@@ -203,7 +250,7 @@ def check_phrase(record, inputs, item, cue, second, lines, time_at):
             raise ValueError('须在同一句画面字幕中核对完整用料名和用量')
         if value.endswith('克') and re.search(re.escape(name) + r'\d+(?:\.\d+)?克', text) and name + value not in text:
             raise ValueError('不能覆盖同一用料已明确且冲突的克数')
-    return fingerprint_review_content({'item': item, 'cue': span or cue, 'caption': record})
+    return fingerprint_review_content({'item': item, 'cue': context, 'caption': record})
 
 
 def check_alignment(records, time_at):

@@ -253,6 +253,100 @@ def test_adjacent_measurement_can_verify_only_the_matching_original_item(tmp_pat
     assert ai_corrections.active_corrections(folder, damaged) == ({}, {})
 
 
+def test_second_cut_ingredient_needs_both_captions_and_its_cited_preparation():
+    cues = [{'start': 2, 'end': 4, 'text': '这个姜片是用来焯水的'},
+            {'start': 30, 'end': 32, 'text': '大葱'},
+            {'start': 32, 'end': 34, 'text': '蒜片'}]
+    recipe = {'source_url': URL, 'ingredients': [{'name': '大葱'}, {'name': '姜'}]}
+    inputs = {'source': {**SOURCE, 'source_url': URL, 'duration': 100},
+              'transcript': cues, 'recipe': recipe}
+    row = ['姜片（煮鱼）', '', [0, 1, 2]]
+    card = {'url': URL + '?t=33', 'quote': '姜片'}
+    entry = {**SOURCE, 'line': 1, 'row': 0, 'section': 'ingredients', 'offset': 0, 'heard': '大葱',
+             'quote': '然后是这个大葱', 'url': URL + '?t=31', 'following': ['蒜片'],
+             'phrase': '姜片', 'next_frame': card}
+
+    def check(item=row, saved=None, **changes):
+        dish = {changes.get('section', 'ingredients'): [item]}
+        return reading_units.checked_units(saved or [{**entry, **changes}], inputs, dish, cues,
+                                           saved=saved is not None)
+
+    result = check()
+    assert check(saved=result) == result
+    for change in ({'offset': 1}, {'quote': '大葱不要放'}, {'quote': '先放小葱'}, {'quote': '大葱姜片'},
+                   {'item': ['姜片', '', [1, 2]]}, {'item': ['姜片', '1片', [0, 1, 2]]},
+                   {'item': ['蒜片', '', [0, 1, 2]]}, {'section': 'seasonings'}, {'section': 'steps'},
+                   {'next_frame': {**card, 'url': URL + '?t=34'}},
+                   {'next_frame': {**card, 'quote': '姜片1克'}}):
+        with pytest.raises(ValueError):
+            check(**change)
+    for wrong in ('蒜末', '两片', '两片蒜片', '不要蒜片', '姜片'):
+        cues[2]['text'] = wrong
+        with pytest.raises(ValueError):
+            check(following=[wrong])
+    cues[2]['text'] = '蒜片'
+    recipe['source_time_ranges'] = [{'start': 10, 'end': 40}]
+    with pytest.raises(ValueError):
+        check()
+    del recipe['source_time_ranges']
+    cues[0]['text'] = '这个姜片是用来炒菜的'
+    with pytest.raises(ValueError):
+        check(saved=result)
+    cues[0]['text'] = '这个姜片不是用来焯水的'
+    with pytest.raises(ValueError):
+        check()
+    cues[0]['text'] = '这个姜片是用来焯水的'
+    recipe['ingredients'].pop()
+    with pytest.raises(ValueError):
+        check()
+
+
+def test_adjacent_ingredient_corrects_only_second_name_and_preserves_the_raw_step(tmp_path):
+    folder = write_recipe(tmp_path)
+    recipe = json.loads((folder / 'recipe.json').read_text())
+    recipe.update(source_url=URL, ingredients=[{'name': '大葱'}, {'name': '姜'}],
+                  steps=[{'action': '放入大葱、蒜片。'}])
+    transcript = json.loads((folder / 'transcript.json').read_text())
+    transcript.extend([{'start': 22, 'end': 24, 'text': '这个姜片是用来焯水的'},
+                       {'start': 40, 'end': 42, 'text': '大葱'},
+                       {'start': 42, 'end': 44, 'text': '蒜片'}])
+    atomic_write_json(folder / 'source.json', {**SOURCE, 'source_url': URL, 'duration': 100}, backup=False)
+    atomic_write_json(folder / 'recipe.json', recipe, backup=False)
+    atomic_write_json(folder / 'transcript.json', transcript, backup=False)
+    before = {f: f.read_bytes() for f in folder.iterdir() if f.is_file()}
+    report = answer()
+    report['item_checks'][0]['reason'] = '原文“大葱”'
+    report['item_checks'].append({'id': 'ingredients:1', 'verdict': 'supported', 'reason': '原文“这个姜片是用来焯水的”'})
+    report['item_checks'][2].update(verdict='needs_review', reason='转写为蒜片，需核实。')
+    ai_review.review_recipe(folder, prepared=ai_review.prepare_review(folder, report))
+
+    def sha():
+        return file_sha256(folder / review_policy.AI_REVIEW_FILE_NAME)
+
+    entry = {**SOURCE, 'line': 4, 'section': 'ingredients', 'row': 1, 'offset': 0, 'heard': '大葱',
+             'quote': '然后是这个大葱', 'url': URL + '?t=41', 'following': ['蒜片'], 'phrase': '姜片',
+             'next_frame': {'url': URL + '?t=43', 'quote': '姜片'}}
+    dish = {**suggestion(), 'ingredients': [['大葱', '', [4]], ['姜片', '', [3, 4, 5]]],
+            'steps': [['焯水', '放入大葱、姜片。', [3, 4, 5]]]}
+    revision = reading_review.prepare_revision(folder, dish, review_sha256=sha(), checked_units=[entry])
+    reading_review.save_revision(folder, revision, provider='codex')
+    plan = {'targets': ['steps:0', 'ingredients:1'], 'reason': '备料和第二帧写明姜片，与大葱一同下锅。'}
+    with pytest.raises(ValueError, match='原稿原样核实'):
+        ai_corrections.prepare_corrections(folder, review_sha256=sha(), items={'steps:0': {**plan, 'verify': True}})
+    check = ai_corrections.prepare_corrections(folder, review_sha256=sha(), items={'steps:0': plan})
+    ai_corrections.save_corrections(folder, check, provider='codex')
+    state = review_policy.get_review_state(folder)
+    assert not state['needs_confirmation'] and not state['manual_completed']
+    assert state['ai_review']['item_checks'][2]['verdict'] == 'needs_review'
+    fixed = state['ai_corrections']['steps:0']
+    assert [(x['text'], x['start']) for x in fixed['evidence'] if x['kind'] == 'playback'] == [
+        ('然后是这个大葱', 41), ('姜片', 43)]
+    doc = reading_review.reading_document(folder, recipe, state)
+    assert 'AI 校读（42秒）“蒜片”为“姜片”' in doc['ingredients'][1]['evidence']
+    assert 'AI 校读' not in doc['ingredients'][0]['evidence']
+    assert all(f.read_bytes() == data for f, data in before.items())
+
+
 def test_ingredient_card_covers_consecutive_short_cues_in_this_recipe_only():
     text = ['干辣椒', '熬果', '甘迷', '豆蔻']
     cues = [{'start': i + 10, 'end': i + 11, 'text': t} for i, t in enumerate(text)]

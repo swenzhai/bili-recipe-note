@@ -673,9 +673,11 @@ def _reading_document(recipe, reading, tags):
         parts = [excerpt(lines[index]) for index in refs]
         for check in reading.get('checked_units', []):
             if (section, row) == (check['section'], check['row']):
-                when = _time(lines[check['line']], 'start')
+                second_only = playback_evidence.names_second_ingredient(check)
+                when = _time(lines[check['line'] + (1 if second_only else 0)], 'start')
                 value = check['phrase'] if 'phrase' in check else check['amount']
-                heard = ' / '.join([check['heard'], *check.get('following', [])])
+                heard = (check['following'][0] if second_only else
+                         ' / '.join([check['heard'], *check.get('following', [])]))
                 citations = []
                 for _, url, quote in playback_evidence.frames(check):
                     second = playback_time(url)
