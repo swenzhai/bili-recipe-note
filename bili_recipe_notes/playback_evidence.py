@@ -65,7 +65,8 @@ def check_phrase(record, inputs, item, cue, second):
         if not isinstance(name, str):
             raise ValueError('需要用料名')
         name = re.sub(r'（[^（）]+）$', '', name)
-        if not name or phrase not in (name + value, value + name):
+        if not name or (phrase not in (name + value, value + name)
+                        and not (value and phrase == value + '的' + name)):
             raise ValueError('须在同一句画面字幕中核对完整用料名和用量')
         if value.endswith('克') and re.search(re.escape(name) + r'\d+(?:\.\d+)?克', text) and name + value not in text:
             raise ValueError('不能覆盖同一用料已明确且冲突的克数')

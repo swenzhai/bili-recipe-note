@@ -108,3 +108,21 @@ def test_time_shift_requires_consecutive_distinct_caption_evidence():
     with pytest.raises(ValueError):
         check([{**entries[0], 'heard': cues[0]['text'], 'phrase': dish['steps'][0][1],
                 'quote': dish['steps'][0][1], 'offset': 0, 'url': URL + '?t=106'}])
+
+
+def test_caption_keeps_measure_and_named_ingredient_together():
+    raw = '翻炒均勻之後再加入少許的牛油'
+    cues = [{'start': 198, 'end': 202, 'text': raw}]
+    inputs = {'source': {**SOURCE, 'source_url': URL, 'duration': 240},
+              'transcript': cues, 'recipe': {'source_url': URL}}
+    entry = {**SALT, 'heard': raw, 'line': 0, 'row': 0, 'quote': '翻炒均匀之后再加入少许的明油',
+             'phrase': '少许的明油'}
+
+    def prepare(name, value):
+        content = {'seasonings': [[name, value, [0]]]}
+        return reading_units.checked_units([entry], inputs, content, cues, saved=False)
+
+    assert prepare('明油（出锅）', '少许')[0]['phrase'] == '少许的明油'
+    for name, value in [('牛油', '少许'), ('明油', '1勺'), ('明油', ''), ('明油', '少')]:
+        with pytest.raises(ValueError):
+            prepare(name, value)
