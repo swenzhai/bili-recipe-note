@@ -321,7 +321,7 @@ def get_review_state(output_folder: str | Path) -> dict:
     all_supported = (classification in ("non_recipe", "technique") or (classification == "recipe" and bool(expected)
                      and expected == set(decisions) and all(value["verdict"] == "supported" for value in decisions.values())))
     completed = bool(current and manual.get("completed_at") and manual.get("classification") == classification and all_supported)
-    return {"record": record, "ai_review": valid, "ai_valid": valid is not None, "classification": classification,
+    state = {"record": record, "ai_review": valid, "ai_valid": valid is not None, "classification": classification,
             "has_transcript": bool((inputs or {}).get("transcript")),
             "manual_completed": completed, "item_decisions": decisions, "content_fingerprint": content_fingerprint,
             "requires_upgrade": (record or {}).get("schema_version") == 1,
@@ -330,14 +330,33 @@ def get_review_state(output_folder: str | Path) -> dict:
             "needs_confirmation": not completed and ((record or {}).get("classification_override") == "uncertain"
                 or valid is None or valid.get("status") == "needs_review"
                 or any(item["verdict"] == "needs_review" for item in decisions.values())), "error": error, **policy}
+    # Keep the original model contract intact. A correction is evidence about a
+    # particular reading of the source, never a vote that the original was right.
+    corrections, verifications = {}, {}
+    if valid and (valid.get("ai_corrections") or valid.get("ai_verifications")) and classification == "recipe" and not completed:
+        from .ai_corrections import active_corrections
+
+        corrections, verifications = active_corrections(folder, state)
+    state.update(ai_corrections=corrections, ai_corrected_count=len(corrections), ai_verifications=verifications)
+    if (corrections or verifications) and not pending_item_ids(state) and valid["confidence"] >= 0.9:
+        # Do not clear a separate classification/evidence issue. A source with
+        # no ASR can have verified page excerpts or burned-in captions instead.
+        evidence = valid["evidence"]
+        verified = (all(evidence_matches(q, inputs["transcript"]) for q in evidence) if evidence
+                    else any(e["kind"] in ("page", "caption") or e.get("archive")
+                             for group in (corrections, verifications) for item in group.values() for e in item["evidence"]))
+        if verified:
+            state["needs_confirmation"] = False
+    return state
 
 
 def pending_item_ids(state: dict) -> list[str]:
     """Return original item positions only. Current human decisions take precedence."""
-    if not state["needs_confirmation"] or state["classification"] != "recipe":
+    if not state.get("needs_confirmation") or state.get("classification") != "recipe":
         return []
     review = state.get("ai_review") or {}
-    checks = {item["id"]: item for item in review.get("item_checks", [])}
+    checks = {item["id"]: item for item in review.get("item_checks", [])
+              if item["id"] not in state.get("ai_corrections", {}) and item["id"] not in state.get("ai_verifications", {})}
     checks.update(state.get("item_decisions", {}))
     return sorted(key for key, item in checks.items() if item["verdict"] == "needs_review")
 

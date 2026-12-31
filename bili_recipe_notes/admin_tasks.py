@@ -137,6 +137,8 @@ def summarize(kind: str, state: dict, *, detail: bool = False, log: str = "") ->
         title = 'AI 核对现有封面'
     if kind == 'review' and state.get('cooking_review'):
         title = 'AI 核对能否照做'
+    if kind == 'review' and state.get('correction_review'):
+        title = 'AI 逐项纠正'
     result = {"id": state["batch_id"], "kind": kind, "title": "AI 生成示意封面" if kind == "frames" and options.get("backend") == "flux" else title, "status": status,
               "total": total, "processed": processed, "completed": completed, "failed": failed,
               "skipped": skipped, "not_found": not_found, "needs_review": needs_review,

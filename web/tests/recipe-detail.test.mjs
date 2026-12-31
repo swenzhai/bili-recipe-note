@@ -99,13 +99,13 @@ test('multiple verified photos share one step and keep the original first', () =
 test('menu distinguishes suggestions from confirmed instructions and stale introductions', () => {
   const html = render({title: '炒蛋', reading_suggestion: true, uncertain_points: ['油量待确认'],
     summary: '原稿错误', dish_info: {method: '原稿错误'}, steps: [{ title: '翻炒', action: '炒匀' }]});
-  assert.match(html, /AI 整理建议/);
-  assert.match(html, /<details open=""><summary>备料前对照原视频.*油量待确认.*菜品简介/);
+  assert.match(html, /AI 整理稿/);
+  assert.match(html, /<details open=""><summary>整理稿说明.*对照原片.*油量待确认.*菜品简介/);
   assert.equal(html.match(/油量待确认/g)?.length, 1);
   assert.match(html, /炒匀/);
   assert.doesNotMatch(html, /原稿错误/);
   const intro = { based_on_reading: true, summary: '来自整理稿' };
-  assert.doesNotMatch(render({ reading_suggestion: true, steps: [{ title: '炒蛋' }] }), /备料前对照/);
+  assert.doesNotMatch(render({ reading_suggestion: true, steps: [{ title: '炒蛋' }] }), /整理稿说明/);
   assert.match(render({reading_suggestion: true, dish_info: intro, steps: [{title: '炒蛋'}]}), /来自整理稿/);
   assert.doesNotMatch(render({dish_info: intro}), /来自整理稿/);
   const checked = { summary: '已核实的原稿介绍', checked_for_reading: true };
@@ -113,6 +113,15 @@ test('menu distinguishes suggestions from confirmed instructions and stale intro
   assert.match(htmlWithInfo, /已核实的原稿介绍/);
   assert.match(htmlWithInfo, /对照当前整理稿核对/);
   assert.doesNotMatch(render({ dish_info: checked }), /已核实的原稿介绍/);
+});
+
+test('mobile displays neutral reading notes without private review evidence or a blanket pending label', () => {
+  const ai_corrections = { 'ingredients:0': { correction: '私有纠正', reason: '私有证据' } };
+  const html = render({ title: '拌面', reading_suggestion: true, uncertain_points: ['葱花留到最后撒。'],
+    ingredients: [{ name: '面条' }], steps: [{ action: '拌匀' }], ai_corrections,
+    review: { ai_corrections, ai_verifications: ai_corrections }, pending_item_ids: ['ingredients:0'] });
+  assert.match(html, /整理稿说明（1） · 对照原片.*葱花留到最后撒/);
+  assert.doesNotMatch(html, /私有|待确认|待核对|待核实|AI 已纠正|AI 已核实/);
 });
 
 test('source-only readings show the explanation and retain the original video link', () => {

@@ -1,0 +1,232 @@
+"""A corrected reading never certifies a wrong original or a manual decision."""
+import json
+from copy import deepcopy
+
+import pytest
+
+from bili_recipe_notes import ai_cooking_review, ai_corrections as corrections, ai_review
+from bili_recipe_notes import ai_review_runner as runner, reading_review, review_policy as policy
+from bili_recipe_notes.file_cache import file_sha256
+from bili_recipe_notes.storage import atomic_write_json
+from test_ai_review import answer, write_recipe
+from test_ai_review_runner import launch_without_worker
+from test_reading_review import suggestion
+
+
+def _sha(folder):
+    return file_sha256(folder / policy.AI_REVIEW_FILE_NAME)
+
+
+def _example(root, name='one', *, confidence=.98, frame=False, evidence=None):
+    folder = write_recipe(root, name)
+    original = json.loads((folder / 'recipe.json').read_text())
+    original['ingredients'][0]['amount'] = '12个'
+    original['steps'][0]['action'] = '大火炒十分钟'
+    if frame:
+        original['steps'][0].update(screenshot_path='step.jpg', screenshot_time=3.0)
+        (folder / 'step.jpg').write_bytes(b'original-frame')
+    atomic_write_json(folder / 'recipe.json', original, backup=False)
+    result = answer(confidence=confidence)
+    result['item_checks'][0].update(verdict='needs_review', reason='原文只说两个鸡蛋，数量错误')
+    result['item_checks'][2].update(verdict='needs_review', reason='字幕只说中火炒熟')
+    if evidence is not None:
+        result['evidence'] = evidence
+    checked = ai_review.prepare_review(folder, result)
+    ai_review.review_recipe(folder, prepared=checked)
+    content = suggestion()
+    content['questions'] = ['同版的用料表也写两个鸡蛋。https://www.youtube.com/watch?v=abcdefghijk']
+    extras = None
+    if frame:
+        caption = reading_review.original_caption(folder, 0, sha256=file_sha256(folder / 'step.jpg'), text='鸡蛋两个')
+        extras = {'frames': [caption], 'fingerprint': policy.review_content_fingerprint(folder)}
+        content['ingredients'][0][2] = [0, 3]
+    ready = reading_review.prepare_revision(folder, content, evidence=extras, review_sha256=_sha(folder))
+    reading_review.save_revision(folder, ready, provider='codex')
+    return folder
+
+
+FIRST = {'ingredients:0': {'targets': ['ingredients:0'], 'reason': '数量以开头明确的两个为准。', 'notes': [0]}}
+SECOND = {'steps:0': {'targets': ['steps:0'], 'reason': '恢复原句的中火，去掉未提及的时长。'}}
+
+
+def _prepare(folder, items=None):
+    return corrections.prepare_corrections(folder, review_sha256=_sha(folder),
+                                           items=items if items is not None else {**FIRST, **SECOND})
+
+
+def _save(folder, items=None):
+    return corrections.save_corrections(folder, _prepare(folder, items), provider='codex')
+
+
+def test_partial_then_all_corrections_keep_raw_checks_history_and_cooking_independent(tmp_path):
+    folder = _example(tmp_path, frame=True)
+    policy.set_ai_review_visibility(folder, 'visible')
+    policy.set_ai_review_classification(folder, 'recipe', comment='保留菜谱')
+    prepared = ai_cooking_review.prepare_cooking_review(folder, review_sha256=_sha(folder),
+                                                         edition='reading', verdict='reference', reason='欠缺另一段做法')
+    ai_cooking_review.save_cooking_review(folder, prepared, provider='codex')
+    originals = {p: p.read_bytes() for p in folder.iterdir() if p.is_file() and p.name != policy.AI_REVIEW_FILE_NAME}
+    before = policy.load_ai_review(folder)
+    partial = _save(folder, FIRST)
+    state = policy.get_review_state(folder)
+    assert state['needs_confirmation'] and policy.pending_item_ids(state) == ['steps:0']
+    row = state['ai_corrections']['ingredients:0']
+    assert state['ai_corrected_count'] == 1 and row['correction'].startswith('鸡蛋 两个')
+    assert row['sources'] == ['https://www.youtube.com/watch?v=abcdefghijk']
+    assert row['evidence'][0] == {'line': 0, 'text': '准备两个鸡蛋，加少许盐，中火炒熟。', 'start': 0, 'kind': 'transcript'}
+    assert row['evidence'][1] == {'line': 3, 'text': '鸡蛋两个', 'kind': 'caption', 'start': 3.0,
+                                 'sha256': file_sha256(folder / 'step.jpg')}
+    done = _prepare(folder, SECOND)
+    after = corrections.save_corrections(folder, done, provider='codex')
+    state = policy.get_review_state(folder)
+    assert not state['needs_confirmation'] and not policy.pending_item_ids(state)
+    assert state['ai_corrected_count'] == 2 and not state['manual_completed'] and not state['item_decisions']
+    assert not state['hidden'] and after['status'] == 'needs_review'
+    assert after['item_checks'][0]['verdict'] == 'needs_review'
+    assert {k: v for k, v in after.items() if k != 'ai_corrections'} == before
+    assert ai_cooking_review.load_cooking_review(folder)['verdict'] == 'reference'
+    with pytest.raises(ValueError):
+        policy.complete_manual_ai_review(folder)
+    assert corrections.save_corrections(folder, done, provider='codex') == after
+    events = [h for h in policy.list_review_history(folder) if h['event'] == 'ai_corrections']
+    assert [h['review'] for h in events] == [partial, before]
+    assert all(p.read_bytes() == data for p, data in originals.items())
+    (folder / 'step.jpg').write_bytes(b'modified')
+    assert policy.get_review_state(folder)['needs_confirmation']
+    assert not policy.get_review_state(folder)['ai_corrections']
+
+
+def test_human_decisions_and_updated_inputs_take_precedence(tmp_path):
+    folder = _example(tmp_path)
+    _save(folder)
+    policy.set_ai_review_item_decision(folder, 'ingredients:0', 'needs_review', comment='仍需查证')
+    state = policy.get_review_state(folder)
+    assert state['needs_confirmation'] and policy.pending_item_ids(state) == ['ingredients:0']
+    assert set(state['ai_corrections']) == {'steps:0'}
+    with pytest.raises(ValueError):
+        _prepare(folder, FIRST)
+    policy.set_ai_review_item_decision(folder, 'ingredients:0', 'supported', comment='已另行确认')
+    state = policy.get_review_state(folder)
+    assert not state['needs_confirmation'] and not state['manual_completed']
+    assert set(state['ai_corrections']) == {'steps:0'}
+    policy.set_ai_review_classification(folder, 'uncertain')
+    assert policy.get_review_state(folder)['needs_confirmation'] and not policy.get_review_state(folder)['ai_corrections']
+    policy.set_ai_review_classification(folder, 'recipe')
+    policy.set_ai_review_visibility(folder, 'hidden')
+    with pytest.raises(ValueError):
+        _prepare(folder, SECOND)
+    policy.set_ai_review_visibility(folder, 'visible')
+    assert policy.get_review_state(folder)['ai_corrected_count'] == 1
+    (folder / 'transcript.json').write_text('[]')
+    stale = policy.get_review_state(folder)
+    assert not stale['ai_valid'] and not stale['ai_corrections'] and stale['needs_confirmation']
+    assert stale['reason_code'] == 'manual_visible'
+
+
+def test_confidence_and_bad_evidence_are_separate_blockers(tmp_path):
+    for folder in (_example(tmp_path, 'weak', confidence=.89), _example(tmp_path, 'missing', evidence=[]),
+                   _example(tmp_path, 'wrong', evidence=[{'text': '原文中不存在的内容'}])):
+        _save(folder)
+        state = policy.get_review_state(folder)
+        assert state['needs_confirmation'] and not state['manual_completed']
+        assert state['ai_corrected_count'] == 2
+    frame = _example(tmp_path, 'burned', evidence=[], frame=True)
+    _save(frame)
+    assert not policy.get_review_state(frame)['needs_confirmation']
+
+
+def test_original_confirmed_by_frame_is_not_counted_as_a_correction(tmp_path):
+    plain = _example(tmp_path, 'plain')
+    verify = {'ingredients:0': {'targets': ['ingredients:0'], 'verify': True, 'reason': '原用量与配料表吻合'}}
+    with pytest.raises(ValueError):
+        _prepare(plain, verify)
+    folder = write_recipe(tmp_path, 'with-frame')
+    source = json.loads((folder / 'recipe.json').read_text())
+    source['steps'][0].update(screenshot_path='step.jpg', screenshot_time=1.5)
+    source['seasonings'].append({'name': '酱油', 'amount': '1勺'})
+    atomic_write_json(folder / 'recipe.json', source, backup=False)
+    (folder / 'step.jpg').write_bytes(b'caption')
+    audit = answer()
+    audit['item_checks'][0].update(verdict='needs_review', reason='用量待核对')
+    audit['item_checks'].append({'id': 'seasonings:1', 'verdict': 'needs_review', 'reason': '没有提到酱油'})
+    ai_review.review_recipe(folder, prepared=ai_review.prepare_review(folder, audit))
+    caption = reading_review.original_caption(folder, 0, sha256=file_sha256(folder / 'step.jpg'), text='鸡蛋两个')
+    content = suggestion()
+    content['ingredients'][0][2] = [0, 3]
+    revision = reading_review.prepare_revision(folder, content, review_sha256=_sha(folder),
+        evidence={'frames': [caption], 'fingerprint': policy.review_content_fingerprint(folder)})
+    reading_review.save_revision(folder, revision, provider='codex')
+    omit = {'seasonings:1': {'targets': ['steps:0'], 'reason': '调味时只加少许盐，不另列酱油。', 'omit': True}}
+    _save(folder, verify)
+    state = policy.get_review_state(folder)
+    assert state['ai_corrected_count'] == 0 and set(state['ai_verifications']) == {'ingredients:0'}
+    assert policy.pending_item_ids(state) == ['seasonings:1'] and not state['manual_completed']
+    _save(folder, omit)
+    state = policy.get_review_state(folder)
+    assert state['ai_corrected_count'] == 1 and not state['needs_confirmation']
+    assert state['ai_corrections']['seasonings:1']['omit'] and state['ai_verifications']['ingredients:0']['verify']
+    assert not state['manual_completed'] and state['ai_review']['status'] == 'needs_review'
+    with pytest.raises(ValueError):
+        _prepare(folder, {'ingredients:0': {**verify['ingredients:0'], 'omit': True}})
+    revised = ai_review.prepare_review(folder, audit)
+    ai_review.review_recipe(folder, only_pending=False, prepared=revised)
+    assert not policy.get_review_state(folder)['needs_confirmation']
+    audit['item_checks'][0]['reason'] = '需要核实另一处原始资料'
+    ai_review.review_recipe(folder, only_pending=False, prepared=ai_review.prepare_review(folder, audit))
+    assert policy.pending_item_ids(policy.get_review_state(folder)) == ['ingredients:0']
+
+
+def test_corrections_require_current_evidence_and_expire_individually(tmp_path):
+    folder = _example(tmp_path)
+    for item in [{'targets': []}, {'targets': ['ingredients:1']}, {'targets': ['steps:0']},
+                 {'targets': ['ingredients:0'] * 2}, {'lines': [False]}, {'lines': [1, 0]}, {'lines': [-1]},
+                 {'notes': [1]}, {'omit': 1}, {'reason': ''}, {'correction': '改成三个鸡蛋'}]:
+        with pytest.raises(ValueError):
+            _prepare(folder, {'ingredients:0': {**FIRST['ingredients:0'], **item}})
+    for invalid in [{}, {'unknown:0': FIRST['ingredients:0']}, {'seasonings:0': FIRST['ingredients:0']}]:
+        with pytest.raises(ValueError):
+            _prepare(folder, invalid)
+    draft = _prepare(folder)
+    draft['items']['steps:0']['reason'] = '更改已核实的步骤'
+    with pytest.raises(ValueError):
+        corrections.save_corrections(folder, draft, provider='codex')
+    saved = _save(folder)
+    path = folder / policy.AI_REVIEW_FILE_NAME
+    for field in ('binding', 'correction', 'reason', 'evidence', 'provider', 'targets'):
+        altered = deepcopy(saved)
+        altered['ai_corrections']['ingredients:0'][field] = ''
+        atomic_write_json(path, altered, backup=False)
+        state = policy.get_review_state(folder)
+        assert set(state['ai_corrections']) == {'steps:0'} and policy.pending_item_ids(state) == ['ingredients:0']
+    atomic_write_json(path, saved, backup=False)
+    rechecked = suggestion()
+    rechecked['questions'] = saved['reading_suggestion']['content']['questions']
+    rechecked['steps'][0][1] = '中火翻炒至熟。'
+    revision = reading_review.prepare_revision(folder, rechecked, review_sha256=_sha(folder))
+    reading_review.save_revision(folder, revision, provider='codex')
+    state = policy.get_review_state(folder)
+    assert policy.pending_item_ids(state) == ['steps:0'] and set(state['ai_corrections']) == {'ingredients:0'}
+
+
+def test_batch_scopes_failures_resume_and_default_skip(tmp_path, launch_without_worker):
+    a, b, c = [_example(tmp_path, name) for name in 'abc']
+    plans = {f: _prepare(f, FIRST) for f in (a, b, c)}
+    for mix in [dict(reading=True), dict(folders=[c]), dict(cover_reviews=plans), dict(prepared_reviews=plans),
+                dict(reading_revisions=plans), dict(cooking_reviews=plans), dict(retry_failed=True)]:
+        with pytest.raises(ValueError):
+            runner.start_ai_review_batch(tmp_path, correction_reviews=plans, **mix)
+    task = runner.start_ai_review_batch(tmp_path, correction_reviews=plans, run_limit=1)
+    policy.set_ai_review_visibility(a, 'visible')
+    result = runner.run_ai_review_batch(tmp_path, task['batch_id'], task['run_token'])
+    assert result['failed'] == 1 and result['status'] == 'paused'
+    assert not policy.get_review_state(a)['ai_corrections']
+    resumed = runner.resume_ai_review_batch(tmp_path, task['batch_id'], run_limit=0)
+    result = runner.run_ai_review_batch(tmp_path, task['batch_id'], resumed['run_token'])
+    assert result['completed'] == 2 and result['failed'] == 1
+    assert result['items'][1]['corrected_items'] == ['ingredients:0']
+    assert runner.start_ai_review_batch(tmp_path, correction_reviews={b: plans[b], c: plans[c]})['total'] == 0
+    assert runner.start_ai_review_batch(tmp_path, retry_failed=True)['total'] == 0
+    task = runner.start_ai_review_batch(tmp_path, correction_reviews={b: _prepare(b, SECOND)})
+    runner.run_ai_review_batch(tmp_path, task['batch_id'], task['run_token'])
+    assert not policy.get_review_state(b)['needs_confirmation']
+    assert policy.pending_item_ids(policy.get_review_state(c)) == ['steps:0']

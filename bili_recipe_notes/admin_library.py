@@ -123,7 +123,7 @@ def _reading_sources(folder: Path, recipe: dict, state: dict, recipe_id: str):
             'kind': kind, 'text': line['text'], 'used_by': references.get(index, []),
             **({'archived': True} if 'archive_step' in line else {}),
             'start': line.get('start', line.get('start_time')), 'page': line.get('page'),
-            'url': url,
+            'url': url, **({'sha256': digest} if digest else {}),
         }, digest, path
 
 
@@ -174,6 +174,11 @@ def _summary(row: dict, root: Path) -> dict:
     recipe = row["payload"]
     folder = inside(Path(row["output_folder"]), root)
     state = row["review_state"] or get_review_state(folder)
+    attention = row
+    if state.get("ai_valid") and state["needs_confirmation"] and not row.get("review_focus"):
+        # Legacy menus have no card index yet. Only load evidence for the requested page.
+        reading = reading_document(folder, read_object(folder / "recipe.json", {}), state)
+        attention = catalog.review_attention(state, reading)
     version = row["cover_version"]
     if row["cover_image_path"] and recipe.get("cover_image_status") not in {"no_suitable", "unavailable"}:
         try:
@@ -187,8 +192,8 @@ def _summary(row: dict, root: Path) -> dict:
         "cover_verdict": row.get('cover_verdict'),
         "cooking_review": row.get('cooking_review') if not row['hidden'] else None,
         "cover_url": media_url(row["id"], "thumbnail", version) if version else None,
-        "review_status": "confirmed" if state["manual_completed"] else "needs_review" if state["needs_confirmation"] else "reviewed",
-        "review_focus": row.get("review_focus"), "review_issues": row.get("review_issues"),
+        "review_status": catalog.review_status(state), "ai_corrected_count": state.get("ai_corrected_count", 0),
+        "review_focus": attention.get("review_focus"), "review_issues": attention.get("review_issues"),
         "tags": recipe.get("tags", []), "cuisine": recipe.get("cuisine", ""),
         'quality_score': row['quality_score'] if 'quality_score' in row else browsing_quality(folder).score,
     }
@@ -231,20 +236,22 @@ def create_router(ctx: AdminContext) -> APIRouter:
                     "indexing": ctx.indexer.snapshot()}
         rows = ctx.store.list_management_cards()
         recent = sorted((row for row in rows if not row["hidden"]), key=lambda row: row["updated_at"], reverse=True)[:6]
+        have_review_states = all(row["review_state"] for row in rows)
         return {"counts": {
             "total": len(rows), "published": sum(row["published"] and not row["hidden"] for row in rows),
             "hidden": sum(row["hidden"] for row in rows),
             "cover_pending": sum(not row["hidden"] and row["payload"].get("cover_image_status") not in COVER_DECIDED
                                  and row.get("cover_verdict") != "matched" for row in rows),
-            "review_pending": (sum(row["review_state"]["needs_confirmation"] for row in rows)
-                               if all(row["review_state"] for row in rows) else None),
+            "review_pending": sum(row["review_state"]["needs_confirmation"] for row in rows) if have_review_states else None,
+            "review_corrected": (sum(bool(row["review_state"].get("ai_corrected_count")) for row in rows)
+                                 if have_review_states else None),
         }, "recent": [_summary(row, ctx.store.out_dir) for row in recent], "indexing": ctx.indexer.snapshot()}
 
     @router.get("/recipes")
     def recipes(q: str = "", category: str = "", visibility: Literal["visible", "hidden", "all"] = "visible",
                 published: Literal["all", "true", "false"] = "all", page: int = Query(1, ge=1),
                 page_size: int = Query(24, ge=1, le=100),
-                review_status: Literal['', 'pending', 'reviewed', 'confirmed', 'unconfirmed',
+                review_status: Literal['', 'pending', 'reviewed', 'corrected', 'confirmed', 'unconfirmed',
                                        'invalid', 'classification', 'missing', 'original', 'questions', 'reading',
                                        'cook_ready', 'cook_reference'] = "",
                 cover_status: Literal['', 'pending', 'reviewed', 'flagged', 'confirmed', 'unconfirmed'] = "",
@@ -285,13 +292,15 @@ def create_router(ctx: AdminContext) -> APIRouter:
                         folder = inside(Path(row['output_folder']), ctx.store.out_dir)
                         state = get_review_state(folder)
                         reading = reading_document(folder, read_object(folder / 'recipe.json'), state)
+                        row['review_state'] = state
                         row.update(catalog.review_attention(state, reading))
                 rows = [row for row in rows if row.get('review_focus') == review_status]
             elif review_status == "pending":
                 rows = [row for row in rows if row["review_state"]["needs_confirmation"]]
+            elif review_status == "corrected":
+                rows = [row for row in rows if row["review_state"].get("ai_corrected_count")]
             elif review_status == "reviewed":
-                rows = [row for row in rows if not row["review_state"]["manual_completed"]
-                        and not row["review_state"]["needs_confirmation"]]
+                rows = [row for row in rows if catalog.review_status(row["review_state"]) == "reviewed"]
             else:
                 rows = [row for row in rows if row["review_state"]["manual_completed"] == (review_status == "confirmed")]
         if quality:

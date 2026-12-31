@@ -295,6 +295,10 @@ def review_recipe(
         if isinstance(current.get('cooking_review'), dict) and current.get('input_fingerprint') == fingerprint:
             # Display rechecks the exact edition and evidence, including any new item decisions.
             payload['cooking_review'] = current['cooking_review']
+        for key in ('ai_corrections', 'ai_verifications'):
+            if isinstance(current.get(key), dict) and current.get('input_fingerprint') == fingerprint:
+                # Each correction still has to match its original check and reading.
+                payload[key] = current[key]
         if prepared and 'checked_reading_sha256' in prepared:
             payload['reading_suggestion'] = {**payload['reading_suggestion'], 'classification': payload['classification']}
         if prepared and prepared['keep_reading_gap']:

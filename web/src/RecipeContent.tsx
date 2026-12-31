@@ -49,14 +49,14 @@ export function safeSourceUrl(value?: string): string | undefined {
   catch { return undefined; }
 }
 
-export function TimeLink({ source, start }: { source?: string; start?: number | null }) {
+export function TimeLink({ source, start, precise = false }: { source?: string; start?: number | null; precise?: boolean }) {
   if (typeof start !== "number" || !Number.isFinite(start) || start < 0) return null;
   const seconds = Math.floor(start);
   const url = safeSourceUrl(source);
-  if (!url) return <small>{seconds} 秒</small>;
+  if (!url) return <small>{precise ? start : seconds} 秒</small>;
   const link = new URL(url);
   link.searchParams.set("t", String(seconds));
-  return <a href={link.href} target="_blank" rel="noreferrer">{seconds} 秒 ↗</a>;
+  return <a href={link.href} target="_blank" rel="noreferrer">{precise ? start : seconds} 秒 ↗</a>;
 }
 
 function originalLocation(item: string) {
@@ -88,7 +88,7 @@ export function ReadingNotes({ points, book, scaled, className }: {
 }) {
   if (!points?.length) return null;
   return <details open className={className}>
-    <summary>备料前对照{book ? "原书" : "原视频"}（{points.length}）</summary>
+    <summary>整理稿说明（{points.length}） · 对照{book ? "原书" : "原片"}</summary>
     {scaled && <small>这里的用量仍按原配方列出，未随份量调整。</small>}
     <ul>{points.map((point, index) => <li key={index}>{point}</li>)}</ul>
   </details>;
@@ -122,7 +122,7 @@ export function RecipeContent({ recipe, renderImage }: { recipe: Recipe; renderI
     return <>
       <section className="dishTips">
         <h2>{recipe.source_url?.startsWith("pdf:") ? "书页内容待核对" : "视频内容待核对"}</h2>
-        <p>AI 整理建议 · 暂无完整做法</p>
+        <p>AI 整理稿 · 暂无完整做法</p>
         {recipe.uncertain_points?.map((point, index) => <p key={index}>{point}</p>)}
       </section>
       {sourceLink}
@@ -133,7 +133,7 @@ export function RecipeContent({ recipe, renderImage }: { recipe: Recipe; renderI
     {!recipe.reading_suggestion && <TranscriptNotes notes={recipe.transcript_notes} source={source} className="dishTips"/>}
     {issues.all && <p className="dishTips">原稿的用料和步骤均待核对，请以{recipe.source_url?.startsWith("pdf:") ? "原书" : "原视频"}为准。</p>}
     {recipe.reading_suggestion && <section className="dishTips">
-      <strong>AI 整理建议 · 待核对</strong>
+      <strong>AI 整理稿</strong>
       <ReadingNotes key={recipe.id} points={recipe.uncertain_points} book={recipe.source_url?.startsWith("pdf:")}/>
     </section>}
     <section className="dishIntroduction" aria-labelledby="dish-introduction-heading">

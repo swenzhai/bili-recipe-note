@@ -44,6 +44,10 @@ def _recipe_card(recipe_id: str, payload: dict, review: dict | None) -> dict:
 
     checked = review_for_payload((review or {}).get('ai_review'), payload)
     cooking = cooking_review_for_payload(review, payload)
+    summary = {key: review[key] for key in ("manual_completed", "needs_confirmation")} if review else None
+    # Leave old zero-correction cards byte-identical. Evidence stays in the private review.
+    if review and review.get("ai_corrected_count"):
+        summary["ai_corrected_count"] = review["ai_corrected_count"]
     cover = payload.get("cover_image_sha256")
     if not cover and payload.get("cover_image_status") not in {"no_suitable", "unavailable"}:
         cover = next((
@@ -56,7 +60,7 @@ def _recipe_card(recipe_id: str, payload: dict, review: dict | None) -> dict:
         "payload": {key: payload[key] for key in ("tags", "cuisine", "cover_image_status") if key in payload},
         "ingredients": str(payload.get("ingredients", [])),
         "cover_version": cover, "cover_image_path": payload.get("cover_image_path") if not payload.get("cover_image_sha256") else None,
-        "review_state": {key: review[key] for key in ("manual_completed", "needs_confirmation")} if review else None,
+        "review_state": summary,
         **(catalog.review_attention(review, payload if payload.get('reading_suggestion') else None) if review else {}),
         **({'cover_verdict': checked['verdict']} if checked else {}),
         **({'cooking_review': cooking} if cooking else {}),

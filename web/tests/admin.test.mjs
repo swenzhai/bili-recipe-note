@@ -80,9 +80,10 @@ test('reading suggestions link the action to its source and distinguish incomple
   assert.match(html, /原书摘图 · PDF 第 310 页/);
 });
 const { libraryQuery } = await import(await compiledModule("LibraryPage.tsx"));
-const { RecipeCard } = await import(await compiledModule("HomePage.tsx"));
+const { RecipeCard, OverviewStats } = await import(await compiledModule("HomePage.tsx"));
 const { default: TasksPage, GenerationDishes, queueOptions, controlOptions, matchesTaskFilter, taskExecutionLabels } = await import(await compiledModule("TasksPage.tsx"));
-const { aiFrameCandidates, queueQuery, CoverAssessment, reviewItems } = await import(await compiledModule("ReviewPage.tsx"));
+const { aiFrameCandidates, queueQuery, CoverAssessment, reviewItems, itemFilter, ItemCheck, QueueStatus, reviewStatus } = await import(await compiledModule("ReviewPage.tsx"));
+const { CorrectionDetails, ReviewHistory } = await import(await compiledModule("ReviewCorrections.tsx"));
 const { CookingAssessment } = await import(await compiledModule("CookingAssessment.tsx"));
 const { ReadingSources, EvidencePanel, ReadingQuestion, questionLines } = await import(await compiledModule("ReviewEvidence.tsx"));
 
@@ -398,11 +399,12 @@ test('reading notes are visible before prep and stay at the original scale', () 
     recipe: { ...recipe, reading_suggestion: reading }, multiplier,
   }));
   const html = render(true, 2);
-  assert.match(html, /<details open=""[^>]*>.*备料前对照原视频.*未随份量调整.*合盘后焗6分钟.*准备好这些食材.*400克/);
+  assert.match(html, /<details open=""[^>]*>.*整理稿说明.*对照原片.*未随份量调整.*合盘后焗6分钟.*准备好这些食材.*400克/);
+  assert.doesNotMatch(html, /待核对|待确认/);
   assert.equal(html.match(/合盘后焗6分钟/g)?.length, 1);
   assert.doesNotMatch(render(true, 1), /未随份量调整/);
   assert.match(render(false, 1), /做之前再确认一下.*合盘后焗6分钟/);
-  assert.doesNotMatch(render(false, 1), /备料前对照/);
+  assert.doesNotMatch(render(false, 1), /整理稿说明/);
 });
 
 test('admin keeps unresolved original item numbers separate from the reading, even for repeated ingredients', () => {
@@ -489,4 +491,151 @@ test("admin keeps transcript quantities unscaled and shows only linked notes for
   assert.match(selected("steps:0"), /时长待核对.*第9行.*test\?t=3/);
   assert.doesNotMatch(selected("steps:0"), /原片提到/);
   assert.equal(selected("steps:1"), "");
+});
+
+const correction = {
+  correction: '主面团用面粉 120 克', reason: '画面字卡与后续称量一致。',
+  reviewed_at: '2026-12-30T07:04:30Z',
+  sources: ['https://example.org/recipe', 'javascript:alert(1)', 'http://example.org/insecure'],
+  evidence: [
+    { kind: 'transcript', line: 0, text: '倒入面粉', start: 0 },
+    { kind: 'caption', line: 10, text: '<b>面粉120克</b>', start: 10.5, sha256: 'current' },
+    { kind: 'observation', line: 11, text: '称量面粉', start: 11, sha256: 'stale' },
+  ]
+};
+const verification = {
+  correction: '盐 3 克', reason: '书页用量表与原稿一致。',
+  reviewed_at: '2026-12-30T07:04:30Z', sources: [],
+  evidence: [{ kind: 'page', page: 31, line: 1, text: '食盐3g', sha256: 'excerpt' }]
+};
+const correctionData = {
+  recipe: { title: '面包', source_url: 'https://example.org/video?p=2',
+    ingredients: [{name: '面粉', amount: '20克'}, {name: '面粉', stage: '主面团', amount: '100克'}],
+    seasonings: [{name: '盐', amount: '3克'}], steps: [{action: '拌入面粉'}] },
+  reading_recipe: { title: '面包', ingredients: [{name: '主面团用面粉', amount: '120克'}], steps: [{action: '和面'}] },
+  reading_sources: [{sha256: 'current', url: '/frame'}, {sha256: 'stale', url: '//example.org/frame'}],
+  step_images: [{index: 1, sha256: 'old', url: '/old'}],
+  supplemental_images: [{sha256: 'excerpt', page: 30, url: '/other-page'}, {sha256: 'excerpt', page: 31, url: '/page'}],
+};
+const correctionReview = {
+  ai_valid: true, classification: 'recipe', needs_confirmation: true,
+  ai_review: { item_checks: [
+    { id: 'ingredients:0', verdict: 'supported', reason: '酵头面粉有记录。' },
+    { id: 'ingredients:1', verdict: 'needs_review', reason: '转写未说明主面团面粉用量。' },
+    { id: 'seasonings:0', verdict: 'needs_review', reason: '字幕缺失。' },
+    { id: 'steps:0', verdict: 'needs_review', reason: '顺序不详。' },
+  ] },
+  ai_corrections: { 'ingredients:1': correction }, ai_corrected_count: 1,
+  ai_verifications: { 'seasonings:0': verification },
+};
+const reviewRowHtml = row => renderToStaticMarkup(React.createElement(ItemCheck, {
+  ...row, data: correctionData, disabled: false, save: async () => {},
+}));
+
+test('corrected queue includes partial corrections and keeps cooking and pending judgments separate', () => {
+  for (const tab of ['content', 'history']) {
+    const query = queueQuery(tab, 'corrected', '面包', 2);
+    assert.equal(query.get('review_status'), 'corrected');
+    assert.equal(query.get('visibility'), 'all');
+  }
+  assert.equal(queueQuery('cover', 'corrected', '', 1).has('cover_status'), false);
+  const recipe = { title: '面包', id: 'bread', review_status: 'needs_review', ai_corrected_count: 3,
+    review_focus: 'questions', review_issues: 1, cooking_review: {edition: 'reading', verdict: 'reference'} };
+  const status = item => renderToStaticMarkup(React.createElement(QueueStatus, {item}));
+  assert.match(status(recipe), /AI 已纠正 3 项.*待核实 1 项.*整理稿有附注.*整理稿 · 仅供参考/);
+  assert.doesNotMatch(status({...recipe, review_status: 'ai_corrected'}), /待核实|已人工确认|AI 已核实/);
+  assert.doesNotMatch(status({...recipe, review_status: 'confirmed'}), /AI 已纠正|待核实/);
+  const card = renderToStaticMarkup(React.createElement(RecipeCard, {recipe, navigate() {}}));
+  assert.match(card, /AI 已纠正 3 项 · 仍有待核实内容/);
+  const counts = review_corrected => renderToStaticMarkup(React.createElement(OverviewStats, {
+    counts: {review_corrected, review_pending: 9}, navigate() {},
+  }));
+  assert.match(counts(1), /待核实内容.*<strong>9<\/strong>.*AI 已纠正.*<strong>1<\/strong>.*含部分纠正/);
+  assert.match(counts(null), /AI 已纠正.*<strong>—<\/strong>/);
+  assert.match(counts(0), /AI 已纠正.*<strong>0<\/strong>/);
+  assert.match(reviewStatus(correctionReview, 1, 1), /AI 已纠正 1 项 · AI 已核实 1 项 · 仍有内容待核实/);
+  assert.equal(reviewStatus({manual_completed: true}, 1, 1), '已人工确认');
+});
+
+test('each original row has its own outcome even when the reading merges or moves ingredients', () => {
+  const rows = reviewItems(correctionData, correctionReview);
+  assert.deepEqual(rows.map(row => row.id), ['ingredients:0', 'ingredients:1', 'seasonings:0', 'steps:0']);
+  assert.deepEqual(rows.filter(row => row.issue).map(row => row.id), ['steps:0']);
+  assert.deepEqual(rows.filter(row => row.correction).map(row => row.id), ['ingredients:1']);
+  assert.equal(rows[1].verdict, 'needs_review');
+  assert.match(reviewRowHtml(rows[0]), />原稿有依据</);
+  assert.match(reviewRowHtml(rows[1]), />AI 已纠正<.*主面团用面粉 120 克.*画面字卡.*主面团 · 面粉 · 100克.*转写未说明.*不同意纠正，标记待核实/);
+  assert.match(reviewRowHtml(rows[2]), />AI 已核实<.*查看核实依据.*原书摘录.*不同意核实结果/);
+  assert.doesNotMatch(reviewRowHtml(rows[2]), /已纠正|人工已核实/);
+  assert.match(reviewRowHtml(rows[3]), />待核实</);
+  assert.equal(itemFilter('pending', null, 1, 1, 1), 'pending');
+  assert.equal(itemFilter('questions', null, 0, 1, 1), 'pending');
+  assert.equal(itemFilter('corrected', null, 1, 1, 1), 'corrected');
+  assert.equal(itemFilter('corrected', 'all', 1, 1, 1), 'all');
+  assert.equal(itemFilter('pending', 'verified', 1, 1, 1), 'verified');
+  assert.equal(itemFilter('pending', null, 0, 0, 0), 'all');
+});
+
+test('human decisions override both types of AI findings and expired records never become live', () => {
+  const rows = reviewItems(correctionData, { ...correctionReview, item_decisions: {
+    'ingredients:1': {verdict: 'needs_review', comment: '反对这次纠正'},
+    'seasonings:0': {verdict: 'supported', comment: '已查看原书'},
+  }});
+  assert.deepEqual(rows.filter(row => row.issue).map(row => row.id), ['ingredients:1', 'steps:0']);
+  assert.match(reviewRowHtml(rows[1]), />待核实<.*人工意见 · 反对这次纠正/);
+  assert.match(reviewRowHtml(rows[2]), />人工已核实<.*已查看原书/);
+  assert.doesNotMatch(reviewRowHtml(rows[1]) + reviewRowHtml(rows[2]), /AI 已纠正|AI 已核实/);
+  for (const review of [{...correctionReview, ai_valid: false}, {...correctionReview, manual_completed: true},
+    {ai_valid: true, record: correctionReview, ai_review: correctionReview}]) {
+    assert.equal(reviewItems(correctionData, review).some(row => row.correction || row.verification), false);
+  }
+});
+
+test('correction evidence shows original zero-based lines and fractional seconds, with digest and PDF page checks', () => {
+  const show = (correction, data = correctionData) => renderToStaticMarkup(React.createElement(CorrectionDetails, {correction, data}));
+  const html = show(correction);
+  assert.match(html, /原始字幕 · 第0行.*p=2&amp;t=0.*倒入面粉.*画面字幕 · 第10行.*p=2&amp;t=10.*10\.5 秒/);
+  assert.match(html, /&lt;b&gt;面粉120克&lt;\/b&gt;.*src="\/frame".*画面观察/);
+  assert.match(html, /href="https:\/\/example.org\/recipe".*AI 纠正时间.*2026-12-30/);
+  assert.doesNotMatch(html, /javascript:|insecure|<b>|\/old|example.org\/frame/);
+  assert.match(show(verification), /PDF 第 31 页.*食盐3g.*src="\/page"/);
+  assert.doesNotMatch(show(verification), /\/other-page|秒/);
+  assert.doesNotMatch(show(correction, { ...correctionData, reading_sources: [] }), /<img/);
+  assert.match(show({...correction, evidence: [{kind: 'transcript', archive: true, text: '档案', line: 6}]}), /同源存档.*第6行.*档案/);
+});
+
+test('history preserves before-change evidence without reusing current images or broken old fields', () => {
+  const entries = [
+    {history_id: 'one', event: 'manual_item', archived_at: '2026-12-31', review: correctionReview},
+    {history_id: 'two', event: 'ai_corrections', archived_at: '2026-12-30', review: {
+      ai_corrections: { 'ingredients:0': {...correction, evidence: [null]} },
+    }},
+    {history_id: 'three', event: 'ai_verifications', archived_at: '2026-12-29', review: {}},
+  ];
+  const html = renderToStaticMarkup(React.createElement(ReviewHistory, {entries}));
+  assert.match(html, /人工逐项核对前.*1 条 AI 纠正记录.*1 条 AI 核实记录.*原稿食材 2 · AI 已纠正.*120 克/);
+  assert.match(html, /原稿调料 1 · AI 已核实.*书页用量表.*查看完整快照/);
+  assert.match(html, /AI 纠正前.*AI 核实前/s);
+  assert.doesNotMatch(html, /<img|原稿食材 1 · AI 已纠正/);
+});
+
+test('original details do not scale incorrect quantities or project evidence onto a reordered reading', () => {
+  const show = recipe => renderToStaticMarkup(React.createElement(RecipeContents, {
+    recipe, multiplier: 2, review: correctionReview, pendingIds: ['ingredients:1', 'seasonings:0', 'steps:0'],
+  }));
+  const html = show(correctionData.recipe);
+  assert.match(html, /40克.*AI 已纠正（按原份量）.*120 克.*原稿 · 主面团 · 面粉 · 100克/);
+  assert.doesNotMatch(html, /200克/);
+  assert.equal(html.match(/待核对/g)?.length, 1);
+  const reading = show({...correctionData.reading_recipe, reading_suggestion: true});
+  assert.match(reading, /240克/);
+  assert.doesNotMatch(reading, /AI 已纠正|待核对|100克/);
+});
+
+test('an incorrect duration stays in the original step, away from cooking instructions', () => {
+  const recipe = { title: '烙饼', steps: [{ action: '烙熟', duration: '15分钟', heat: '大火' }] };
+  const review = { ai_valid: true, ai_corrections: { 'steps:0': { ...correction, correction: '烙至两面金黄' } } };
+  const html = renderToStaticMarkup(React.createElement(RecipeContents, { recipe, review }));
+  assert.match(html, /AI 已纠正.*烙至两面金黄.*<details[^>]*><summary>查看原稿步骤<\/summary><p>烙熟 · 大火 · 15分钟<\/p><\/details>/);
+  assert.doesNotMatch(html, /class="adm-badge">大火/);
 });

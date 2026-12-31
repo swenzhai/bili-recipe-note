@@ -10,3 +10,15 @@
 .adm-issue-filter { justify-content: space-between; margin-bottom: 12px; }
 .adm-check-item .adm-ai-question { color: #754410; background: #fff2df; }
 .adm-review-row span { overflow-wrap: anywhere; min-width: 0; }
+.adm-review-row .adm-corrected-label { color: #105d60; font-weight: 600; }
+.adm-review-row .adm-pending-label { color: #754410; }
+.adm-check-title .adm-badge { flex-shrink: 0; }
+.adm-issue-filter [aria-pressed="true"] { background: #31533d; color: white; }
+.adm-correction { margin-top: 10px; padding: 12px 14px; border-radius: 9px; background: #eef8f7; line-height: 1.6; overflow-wrap: anywhere; }
+.adm-correction > strong { color: #105d60; white-space: pre-wrap; }
+.adm-correction > p { margin: 6px 0; }
+.adm-correction a, .adm-correction summary { color: #105d60; font-size: 13px; }
+.adm-check-item .adm-correction details { margin: 6px 0 0; }
+.adm-review-history > details { margin-top: 12px; border-top: 1px solid #e4e8df; padding-top: 12px; }
+.adm-review-history summary, .adm-correction summary { cursor: pointer; }
+.adm-review-history section { margin-bottom: 16px; }

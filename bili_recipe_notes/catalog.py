@@ -21,6 +21,7 @@ def initialize(connection: sqlite3.Connection) -> None:
     existing = {row[1] for row in connection.execute('PRAGMA table_info(admin_recipe_cards)')}
     for name, kind in {'title': 'TEXT', 'category': 'TEXT', 'creator': 'TEXT', 'confirmed': 'INTEGER',
                        'pending': 'INTEGER', 'review_focus': 'TEXT', 'covered': 'INTEGER', 'cover_verdict': 'TEXT',
+                       'ai_corrected_count': 'INTEGER NOT NULL DEFAULT 0',
                        'score': 'INTEGER', 'minutes': 'INTEGER', 'cooking_verdict': 'TEXT',
                        'search_text': 'TEXT', 'updated': 'TEXT', 'published': 'INTEGER', 'source_hash': 'TEXT'}.items():
         if name not in existing:
@@ -31,6 +32,7 @@ def initialize(connection: sqlite3.Connection) -> None:
         CREATE INDEX IF NOT EXISTS cards_recent ON admin_recipe_cards(hidden,updated DESC,id);
         CREATE INDEX IF NOT EXISTS cards_review ON admin_recipe_cards(hidden,confirmed,title,id);
         CREATE INDEX IF NOT EXISTS cards_pending ON admin_recipe_cards(pending,title,id);
+        CREATE INDEX IF NOT EXISTS cards_corrected ON admin_recipe_cards(title,id) WHERE ai_corrected_count>0;
         CREATE INDEX IF NOT EXISTS cards_review_focus ON admin_recipe_cards(review_focus,title,id);
         CREATE INDEX IF NOT EXISTS cards_cooking ON admin_recipe_cards(cooking_verdict,hidden,title,id);
         CREATE INDEX IF NOT EXISTS cards_coverage ON admin_recipe_cards(hidden,covered,published,pending);
@@ -107,6 +109,15 @@ def _index_text(connection, identity, text):
                        (' '.join(sorted(_tokens(text))), identity))
 
 
+def review_status(state: dict) -> str:
+    """One primary status per card. The corrected filter also includes pending cards."""
+    if state['manual_completed']:
+        return 'confirmed'
+    if state['needs_confirmation']:
+        return 'needs_review'
+    return 'ai_corrected' if state.get('ai_corrected_count') else 'reviewed'
+
+
 def review_attention(state: dict, reading: dict | None) -> dict:
     """Partition the pending queue without changing any AI or human verdict."""
     if not state['needs_confirmation']:
@@ -139,18 +150,20 @@ def update_card(connection, identity, folder, hidden, document, payload, score, 
                                *sorted(ingredients), *steps]))
     connection.execute('''
         INSERT INTO admin_recipe_cards(id,output_folder,hidden,card_json,title,category,creator,confirmed,
-            pending,review_focus,covered,cover_verdict,cooking_verdict,score,minutes,search_text,source_hash,updated,published)
-        VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,COALESCE((SELECT updated_at FROM recipes WHERE id=?),''),
+            pending,review_focus,ai_corrected_count,covered,cover_verdict,cooking_verdict,score,minutes,
+            search_text,source_hash,updated,published)
+        VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,COALESCE((SELECT updated_at FROM recipes WHERE id=?),''),
             COALESCE((SELECT published FROM recipes WHERE id=?),1))
         ON CONFLICT(id) DO UPDATE SET output_folder=excluded.output_folder,hidden=excluded.hidden,
             card_json=excluded.card_json,title=excluded.title,category=excluded.category,creator=excluded.creator,
             confirmed=excluded.confirmed,pending=excluded.pending,review_focus=excluded.review_focus,
-            covered=excluded.covered,score=excluded.score,
+            ai_corrected_count=excluded.ai_corrected_count,covered=excluded.covered,score=excluded.score,
             cover_verdict=excluded.cover_verdict,cooking_verdict=excluded.cooking_verdict,
             minutes=excluded.minutes,search_text=excluded.search_text,source_hash=excluded.source_hash,
             updated=excluded.updated,published=excluded.published
     ''', (identity, folder, hidden, document, card['title'], card['category'], card['creator_name'],
           review.get('manual_completed'), review.get('needs_confirmation'), card.get('review_focus'),
+          review.get('ai_corrected_count', 0),
           card['payload'].get('cover_image_status') in COVER_DECIDED, card.get('cover_verdict'),
           (card.get('cooking_review') or {}).get('verdict'), score, _minutes(payload.get('total_time')),
           text, content_hash, identity, identity))
@@ -187,6 +200,7 @@ def overview(store):
         counts = connection.execute('''SELECT count(*) AS total,sum(hidden) AS hidden,
             sum(published AND NOT hidden) AS published,
             sum(NOT hidden AND NOT covered AND cover_verdict IS NOT 'matched') AS cover_pending,
+            CASE WHEN count(pending)=count(*) THEN sum(ai_corrected_count>0) END AS review_corrected,
             CASE WHEN count(pending)=count(*) THEN sum(pending) END AS review_pending FROM admin_recipe_cards''').fetchone()
         return dict(counts), _rows(connection, 'card.hidden=0', [], 'card.updated DESC,card.id', 6)
 
@@ -200,6 +214,10 @@ def browse(store, query, category, visibility, published, page, page_size, revie
         if review_status in COOKING_STATUS:
             clauses.append('card.cooking_verdict=? AND card.hidden=0')
             params.append(COOKING_STATUS[review_status])
+        if review_status == 'corrected':
+            clauses.append('card.ai_corrected_count>0')
+        elif review_status == 'reviewed':
+            clauses.append('card.ai_corrected_count=0')
         if review_status in REVIEW_FOCUS:
             if connection.execute("SELECT 1 FROM admin_recipe_cards WHERE pending=1 AND review_focus IS NULL LIMIT 1").fetchone():
                 return None  # Pre-upgrade cards awaiting the first full index.

@@ -8,6 +8,50 @@ export type CookingReview = {
   reason: string;
 };
 
+export type CorrectionEvidence = {
+  kind: "transcript" | "caption" | "observation" | "page";
+  text: string;
+  start?: number | null;
+  line: number;
+  page?: number | null;
+  sha256?: string;
+  archive?: boolean;
+};
+
+export type AiCorrection = {
+  correction: string;
+  reason: string;
+  evidence: CorrectionEvidence[];
+  sources: string[];
+  reviewed_at: string;
+};
+
+export type ReviewState = {
+  ai_valid?: boolean;
+  ai_invalid_reason?: string;
+  ai_corrected_count?: number;
+  ai_corrections?: Record<string, AiCorrection>;
+  ai_verifications?: Record<string, AiCorrection>;
+  item_decisions?: Record<string, {
+    verdict: "supported" | "needs_review";
+    comment?: string;
+    evidence?: { text: string; start?: number }[];
+  }>;
+  manual_completed?: boolean;
+  needs_confirmation?: boolean;
+  classification?: string;
+  content_fingerprint?: string;
+  ai_review?: {
+    classification?: string;
+    reason?: string;
+    confidence?: number;
+    evidence?: { text: string; start?: number }[];
+    item_checks?: { id: string; verdict: string; reason: string }[];
+  };
+  cover_review?: { verdict: "matched" | "needs_review"; source_kind: string; reason: string; title: string } | null;
+  record?: { visibility_override?: string; classification_override?: string };
+};
+
 export type RecipeSummary = {
   cooking_review?: CookingReview | null;
   quality_score?: number;
@@ -22,6 +66,7 @@ export type RecipeSummary = {
   cover_url?: string | null;
   updated_at?: string;
   review_status?: string;
+  ai_corrected_count?: number;
   review_focus?: string | null;
   review_issues?: number | null;
 };
@@ -109,6 +154,7 @@ export type RecipeDetail = {
   reading_sources?: {
     kind: 'frame' | 'observation' | 'page' | 'archive';
     archived?: boolean;
+    sha256?: string;
     text: string;
     used_by: string[];
     start?: number | null;
@@ -116,7 +162,7 @@ export type RecipeDetail = {
     url?: string | null;
   }[];
   revision: string;
-  review?: Record<string, unknown> | null;
+  review?: ReviewState | null;
   visibility?: { hidden?: boolean; published?: boolean; reason?: string; [key: string]: unknown };
   note?: string;
   source?: Record<string, unknown>;

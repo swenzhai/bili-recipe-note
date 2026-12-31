@@ -14,7 +14,8 @@ from .ai_review_runner import (
     start_ai_review_batch,
 )
 from .config import UIConfig
-from .ai_review_workbench import render_review_workbench
+from .ai_review_workbench import item_review_label, render_review_workbench
+from .catalog import review_status
 from .ai_review_dashboard import (
     STATUS_LABELS, preferred_review_batch, render_ai_review_dashboard, render_batch_status as _render_batch_status,
 )
@@ -97,7 +98,7 @@ def _render_review_history(st, folder: Path) -> None:
         events = {
             "ai_rereview": "AI 复审", "manual_visibility": "人工展示决定",
             "manual_classification": "人工分类", "manual_item": "逐项人工核对",
-            "manual_complete": "完成人工确认",
+            "manual_complete": "完成人工确认", "ai_corrections": "AI 逐项核实与纠正",
         }
         st.caption("这里保存的是每次变更前的记录，仅供核对和下载。")
         by_id = {item["history_id"]: item for item in snapshots}
@@ -137,11 +138,13 @@ def render_ai_review_page(st, config: UIConfig) -> None:
         return
     active = bool(latest and latest.get("active"))
     reviewed = [item for item in records if item["review"]]
-    metrics = st.columns(4)
+    metrics = st.columns(5)
     metrics[0].metric("生成版菜谱", len(records))
     metrics[1].metric("已有有效审核", len(reviewed))
     metrics[2].metric("待人工确认", sum(bool(item["review_state"].get("needs_confirmation")) for item in records))
     metrics[3].metric("已隐藏", sum(item["hidden"] for item in records))
+    metrics[4].metric("AI 已纠正", sum(bool(item["review_state"].get("ai_corrected_count")) for item in records),
+                      help="按菜谱计数，包含仍有待核项的菜谱。")
     st.caption("后台逐项保存进度，关闭浏览器后继续运行。可刷新查看最新结果，暂停后可继续未完成项。")
 
     scope_folders = st.session_state.get("_ai_review_scope_folders", [])
@@ -222,7 +225,7 @@ def render_ai_review_page(st, config: UIConfig) -> None:
     if next_filter:
         st.session_state["ai_review_result_filter"] = next_filter
     status_filter = st.radio(
-        "结果范围", ["全部", "待审核", "待人工确认", "已人工确认", "已隐藏", "菜谱", "烹饪技巧", "非菜谱"],
+        "结果范围", ["全部", "待审核", "待人工确认", "AI 已纠正", "AI 已核实", "已人工确认", "已隐藏", "菜谱", "烹饪技巧", "非菜谱"],
         horizontal=True, key="ai_review_result_filter",
     )
     if st.session_state.pop("_ai_review_clear_search", False):
@@ -234,6 +237,10 @@ def render_ai_review_page(st, config: UIConfig) -> None:
         if status_filter == "待审核" and review:
             continue
         if status_filter == "待人工确认" and not item["review_state"].get("needs_confirmation"):
+            continue
+        if status_filter == "AI 已纠正" and not item["review_state"].get("ai_corrected_count"):
+            continue
+        if status_filter == "AI 已核实" and (not review or review_status(item["review_state"]) != "reviewed"):
             continue
         if status_filter == "已人工确认" and not item["review_state"].get("manual_completed"):
             continue
@@ -296,7 +303,7 @@ def render_ai_review_page(st, config: UIConfig) -> None:
     if visibility.get("published") is False:
         st.info("手机菜单仍处于手动下架状态；恢复内容展示后，可到“手机客户端”页面重新上架。")
     if review:
-        st.caption(f"AI 判断：{CLASSIFICATION_LABELS.get(review['classification'], review['classification'])} · 置信度：{review['confidence']:.0%}")
+        st.caption(f"原稿初审 · {CLASSIFICATION_LABELS.get(review['classification'], review['classification'])} · 置信度 {review['confidence']:.0%}")
         st.write(review.get("reason", ""))
         st.caption("标签：" + "、".join(review.get("tags") or []))
         for evidence in review.get("evidence", []):
@@ -305,7 +312,9 @@ def render_ai_review_page(st, config: UIConfig) -> None:
         checks = review.get("item_checks") or []
         if checks:
             st.dataframe([
-                {"审核项": check.get("id"), "结论": "有依据" if check.get("verdict") == "supported" else "待确认", "说明": check.get("reason")}
+                {"审核项": check["id"], "当前结论": item_review_label(state, check["id"], check),
+                 "整理稿纠正内容": state.get("ai_corrections", {}).get(check["id"], {}).get("correction", ""),
+                 "原稿初审说明": check.get("reason")}
                 for check in checks
             ], hide_index=True, width="stretch")
     else:

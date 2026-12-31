@@ -12,6 +12,7 @@ from .file_cache import read_json_cached
 from .legacy_access import require_legacy_admin_session
 from .review_policy import (
     complete_manual_ai_review,
+    pending_item_ids,
     set_ai_review_classification,
     set_ai_review_item_decision,
 )
@@ -48,13 +49,50 @@ def review_items(recipe: dict[str, Any]) -> list[dict[str, Any]]:
         if not isinstance(values, list):
             continue
         for index, value in enumerate(values):
-            if not isinstance(value, dict):
+            if isinstance(value, dict):
+                name = value.get("name") or value.get("title") or value.get("action")
+            elif isinstance(value, str):
+                name = value
+            else:
                 continue
             result.append({
                 "id": f"{section}:{index}", "value": value,
-                "label": f"{SECTION_LABELS[section]} {index + 1} · {value.get('name') or value.get('title') or value.get('action') or '未命名'}",
+                "label": f"{SECTION_LABELS[section]} {index + 1} · {name or '未命名'}",
             })
     return result
+
+
+def item_review_label(state: dict, item_id: str, check: dict) -> str:
+    decision = state.get("item_decisions", {}).get(item_id)
+    if decision:
+        return "已人工确认" if decision["verdict"] == "supported" else "人工标记待核实"
+    if item_id in state.get("ai_corrections", {}):
+        return "AI 已纠正"
+    if item_id in state.get("ai_verifications", {}):
+        return "AI 已核实"
+    if not check:
+        return "尚未审核"
+    return "原稿有依据" if check["verdict"] == "supported" else "待核实"
+
+
+def _render_ai_finding(st, finding: dict) -> None:
+    st.text(finding["correction"])
+    st.caption("核对依据")
+    st.text(finding["reason"])
+    kinds = {"transcript": "转写", "caption": "画面字幕", "observation": "画面观察", "page": "原书"}
+    for evidence in finding["evidence"]:
+        location = ["同源存档" if evidence.get("archive") else "", kinds[evidence["kind"]], f"行号 {evidence['line']}"]
+        if "start" in evidence:
+            location.append(f"{evidence['start']:g} 秒")
+        if "page" in evidence:
+            location.append(f"第 {evidence['page']} 页")
+        st.caption(" · ".join(filter(None, location)))
+        st.text(evidence["text"])
+        if evidence.get("sha256"):
+            st.code(evidence["sha256"], language=None)
+    for source in finding["sources"]:
+        st.text(source)
+    st.caption(f"核对时间 {finding['reviewed_at']}")
 
 
 def _transcript(folder: Path) -> tuple[list[dict[str, Any]], str | None]:
@@ -85,6 +123,10 @@ def render_review_workbench(st, selected: dict[str, Any], *, next_folder: str | 
         st.success("当前内容已完成人工确认。")
     elif state.get("needs_confirmation"):
         st.info("仍有内容需要人工核对。")
+    if state.get("ai_corrected_count"):
+        st.caption(f"AI 已纠正 {state['ai_corrected_count']} 项，原稿初审意见保留供核对。")
+    if state.get("ai_verifications"):
+        st.caption(f"AI 已用补充证据核实原稿 {len(state['ai_verifications'])} 项。")
 
     source_url = str(recipe.get("source_url") or "")
     video_url = video_evidence_url(source_url)
@@ -129,7 +171,9 @@ def render_review_workbench(st, selected: dict[str, Any], *, next_folder: str | 
     if items:
         by_id = {item["id"]: item for item in items}
         item_ids = list(by_id)
+        pending = set(pending_item_ids(state))
         unresolved = [key for key in item_ids if decisions.get(key, {}).get("verdict") != "supported"]
+        unresolved.sort(key=lambda key: key not in pending)
         preferred = st.session_state.pop(f"{prefix}_next_item", None)
         item_key = f"{prefix}_item"
         if preferred in by_id:
@@ -138,17 +182,21 @@ def render_review_workbench(st, selected: dict[str, Any], *, next_folder: str | 
             st.session_state[item_key] = (unresolved or item_ids)[0]
         item_id = st.selectbox(
             "核对用料或步骤", item_ids, key=item_key,
-            format_func=lambda key: f"{'已确认' if decisions.get(key, {}).get('verdict') == 'supported' else '待确认'} · {by_id[key]['label']}",
+            format_func=lambda key: f"{item_review_label(state, key, checks.get(key, {}))} · {by_id[key]['label']}",
         )
         current = by_id[item_id]
         check = checks.get(item_id, {})
         decision = decisions.get(item_id, {})
+        finding = state.get("ai_corrections", {}).get(item_id) or state.get("ai_verifications", {}).get(item_id)
         saved_evidence = decision.get("evidence") or []
         saved_quote = str(saved_evidence[0].get("text") or "") if saved_evidence and isinstance(saved_evidence[0], dict) else ""
         columns = st.columns([1, 1.3, 1])
         with columns[0]:
             st.markdown("**生成版原文**")
-            st.json(current["value"])
+            if isinstance(current["value"], str):
+                st.text(current["value"])
+            else:
+                st.json(current["value"])
         with columns[1]:
             st.markdown("**字幕证据**")
             query = st.text_input("检索字幕", key=f"{prefix}_{item_id}_query", placeholder="食材、火候或操作关键词")
@@ -168,12 +216,14 @@ def render_review_workbench(st, selected: dict[str, Any], *, next_folder: str | 
             if not found:
                 st.caption("没有匹配字幕；不能凭经验补齐未说明的信息。")
         with columns[2]:
-            st.markdown("**审核意见**")
-            st.write(check.get("reason") or "此项尚无当前版本的 AI 审核意见。")
-            if check:
-                st.caption("AI：有字幕依据" if check.get("verdict") == "supported" else "AI：待核对")
+            st.markdown(f"**{item_review_label(state, item_id, check)}**")
             if decision:
-                st.write("人工备注：" + str(decision.get("comment") or "无"))
+                st.text(decision.get("comment") or "无人工备注")
+            elif finding:
+                _render_ai_finding(st, finding)
+            if check:
+                st.caption("原稿初审说明")
+                st.text(check["reason"])
 
         def save_item():
             require_legacy_admin_session(st)
@@ -198,13 +248,13 @@ def render_review_workbench(st, selected: dict[str, Any], *, next_folder: str | 
             st.radio(
                 "人工核对结论", verdicts,
                 index=verdicts.index(decision.get("verdict")) if decision.get("verdict") in verdicts else 1,
-                format_func={"supported": "已核实，有依据", "needs_review": "仍有疑问"}.get,
+                format_func={"supported": "确认原稿有依据", "needs_review": "仍有疑问"}.get,
                 horizontal=True, key=f"{prefix}_{item_id}_verdict",
             )
             st.text_area("核对说明", value=str(decision.get("comment") or ""), key=f"{prefix}_{item_id}_comment")
             st.text_area("引用字幕原文（可选）", value=saved_quote, key=f"{prefix}_{item_id}_quote", help="如填写，将核对是否存在于字幕。通过视频核对时，请在说明中记录依据。")
             st.form_submit_button("保存并核对下一项", on_click=save_item)
-        st.caption(f"已确认 {len(item_ids) - len(unresolved)} / {len(item_ids)} 项")
+        st.caption(f"已人工确认 {len(item_ids) - len(unresolved)} / {len(item_ids)} 项")
     else:
         st.caption("这条内容没有用料或步骤，可先核实内容分类。")
 
