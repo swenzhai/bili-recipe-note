@@ -128,6 +128,68 @@ def test_caption_keeps_measure_and_named_ingredient_together():
             prepare(name, value)
 
 
+def test_spoken_addition_needs_both_the_original_ingredient_and_entire_caption():
+    raw = '糖在加时刻'
+    cues = [{'start': 15.6, 'end': 16.6, 'text': raw}]
+    inputs = {'source': {**SOURCE, 'source_url': URL, 'duration': 200}, 'transcript': cues,
+              'recipe': {'source_url': URL, 'seasonings': [{'name': '糖'}]}}
+    entry = {**SOURCE, 'section': 'steps', 'row': 0, 'line': 0, 'offset': 0, 'heard': raw,
+             'phrase': '糖再加十克', 'quote': '糖再加十克', 'url': URL + '?t=16'}
+
+    def check(**change):
+        unit = {**entry, **change}
+        content = {'steps': [['调味', '师傅建议' + unit['phrase'], [0]]]}
+        return reading_units.checked_units([unit], inputs, content, cues, saved=False)
+
+    assert check()
+    for wrong in ('糖再加二十克', '盐再加十克', '糖再加十勺', '再加十克'):
+        with pytest.raises(ValueError):
+            check(quote=wrong, phrase=wrong)
+    for change in ({'url': URL + '?t=17'}, {'quote': '糖再加十克左右'}, {'phrase': '再加十克'}):
+        with pytest.raises(ValueError):
+            check(**change)
+    inputs['recipe']['seasonings'][0]['name'] = '糖浆'
+    with pytest.raises(ValueError):
+        check()
+
+
+def test_combined_caption_after_speech_requires_both_lines_and_a_gap():
+    cues = [{'start': 20, 'end': 23, 'text': '一盛若二两酒'},
+            {'start': 23, 'end': 26, 'text': '越好的酒颜出的味道越是好'},
+            {'start': 30, 'end': 32, 'text': '接下来'}]
+    inputs = {'source': {**SOURCE, 'source_url': URL, 'duration': 200},
+              'transcript': cues, 'recipe': {'source_url': URL, 'ingredients': [{'name': '猪肉'}]}}
+    entry = {**SOURCE, 'section': 'steps', 'row': 0, 'line': 0, 'offset': 0, 'heard': cues[0]['text'],
+             'following': [cues[1]['text']], 'phrase': '十斤肉二两酒', 'url': URL + '?t=28',
+             'quote': '十斤肉二两酒越是好的酒腌出来的味道越好'}
+    dish = {'steps': [['腌制', '片中说十斤肉二两酒。', [0, 1]]]}
+
+    def check(**change):
+        return reading_units.checked_units([{**entry, **change}], inputs, dish, cues, saved=False)
+
+    result = check()
+    assert reading_units.checked_units(result, inputs, dish, cues, saved=True) == result
+    for bad in ({'url': URL + '?t=29'}, {'quote': '十斤肉二两酒'}, {'offset': 2},
+                {'quote': '味道越好十斤肉二两酒'}, {'phrase': '十斤肉'}):
+        with pytest.raises(ValueError):
+            check(**bad)
+    for other in ('一盛若三两酒', '二十斤肉二两酒', '一盛若二两糖', '二两'):
+        cues[0]['text'] = other
+        with pytest.raises(ValueError):
+            check(heard=other)
+    cues[0]['text'] = entry['heard']
+    inputs['recipe']['ingredients'][0]['name'] = '鱼片'
+    with pytest.raises(ValueError):
+        check()
+    inputs['recipe']['ingredients'][0]['name'] = '猪肉'
+    cues[2]['start'] = 28
+    with pytest.raises(ValueError):
+        check()
+    cues.pop()
+    with pytest.raises(ValueError):
+        check()
+
+
 def test_adjacent_measurement_can_verify_only_the_matching_original_item(tmp_path):
     folder = write_recipe(tmp_path)
     recipe = json.loads((folder / 'recipe.json').read_text())

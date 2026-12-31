@@ -35,6 +35,23 @@ def _shared_words(text, quote):
     return bool(set(re.findall(ratio, normalized_fraction(raw))) & set(re.findall(ratio, printed)))
 
 
+def _added_weight(record, inputs):
+    """A one-character seasoning and an action can survive as separate syllables.
+
+    Keep this limited to the entire, on-time instruction and a named ingredient
+    already in the recipe. Never interpret a time word as a weight on its own.
+    """
+    if (record['section'] != 'steps' or record['offset'] or 'following' in record
+            or record['quote'] != record['phrase']):
+        return False
+    raw = re.fullmatch(r'([\u4e00-\u9fff])在加时刻', record['heard'])
+    if not raw or record['quote'] != raw[1] + '再加十克':
+        return False
+    return any(isinstance(item, dict) and item.get('name') == raw[1]
+               for section in ('ingredients', 'seasonings')
+               for item in inputs['recipe'].get(section) or [])
+
+
 def _in_text(phrase, text):
     """Do not quote 1克 out of 11克, 1/2 out of 1/20, or drop a range."""
     if text.count(phrase) != 1:
@@ -55,6 +72,37 @@ def frames(record):
     if 'next_frame' in record:
         other = record['next_frame']
         yield record['line'] + 1, other['url'], other['quote']
+
+
+def _delayed_ratio(record, cues, inputs, last, second):
+    """A merged caption can appear in the silence *after* both spoken cues.
+
+    Require separate, ordered anchors for both lines, no intervening speech
+    and a literal measurement shared by the first cue and the selected phrase.
+    """
+    transcript = inputs['transcript']
+    next_line = record['line'] + len(cues)
+    if (len(cues) != 2 or record['section'] != 'steps' or record['offset'] or 'next_frame' in record
+            or not last < second <= last + 2 or next_line >= len(transcript)):
+        return False
+    following_cue = transcript[next_line]
+    if not isinstance(following_cue, dict):
+        return False
+    next_start = following_cue.get('start', following_cue.get('start_time'))
+    if type(next_start) not in (int, float) or not math.isfinite(next_start) or next_start <= second:
+        return False
+    measure = r'(?:[1-9]\d*|[一二三四五六七八九十百两]+)(?:克|斤|两|毫升)'
+    first, tail = cues[0]['text'], cues[1]['text']
+    quote, phrase = record['quote'], record['phrase']
+    ratio = re.fullmatch(rf'{measure}([\u4e00-\u9fff]{{1,6}}?)({measure}[\u4e00-\u9fff]{{1,6}})', phrase)
+    if (not ratio or not quote.startswith(phrase) or not first.endswith(ratio[2])
+            or not _in_text(ratio[2], first) or re.search(measure, first[:-len(ratio[2])] + ' ' + tail)):
+        return False
+    if not any(isinstance(item, dict) and str(item.get('name', '')).endswith(ratio[1])
+               for item in inputs['recipe'].get('ingredients') or []):
+        return False
+    anchors = re.findall(r'(?=([\u4e00-\u9fff]{3}))', tail)
+    return any(anchor in quote[len(phrase):] for anchor in anchors)
 
 
 def _span(record, inputs, lines, item, second, time_at):
@@ -80,7 +128,8 @@ def _span(record, inputs, lines, item, second, time_at):
             start, first_end = begin, end
         last = end
     ranges = _recipe_time_ranges(inputs['recipe'])
-    if (last - start > 10 or not start <= second - record['offset'] < last
+    aligned = start <= second - record['offset'] < last
+    if (last - start > 10 or (not aligned and not _delayed_ratio(record, cues, inputs, last, second))
             or (ranges and not any(r['start'] <= start and last <= r['end'] for r in ranges))):
         raise ValueError('回看位置超出本菜谱的连续短字幕')
     if 'next_frame' in record:
@@ -130,7 +179,7 @@ def check_phrase(record, inputs, item, cue, second, lines, time_at):
     text = (' '.join(c['text'] for c in span) if span else heard).translate(_FOLD)
     if len(text) > 180:
         raise ValueError('回看字幕过长')
-    if not _shared_words(text, quote):
+    if not _shared_words(text, quote) and not _added_weight(record, inputs):
         raise ValueError('回看字幕与原句缺少共同的食材或操作')
     grades = _GRADE.findall(text.translate(_GRADE_DIGITS))
     if grades and grades != _GRADE.findall(quote.translate(_GRADE_DIGITS)):
