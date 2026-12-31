@@ -29,11 +29,19 @@ export function CorrectionDetails({ correction, data, verified = false }: {
 }) {
   const action = verified ? '核实' : '纠正';
   const links = correction.sources.map(safeUrl).filter(url => url?.startsWith('https://'));
+  const author = correction.author;
+  const showAuthor = author && typeof author.quote === 'string' && typeof author.uploader === 'string'
+    && typeof author.bvid === 'string' && typeof author.url === 'string' && links.includes(author.url);
   return <div className="adm-correction">
     <strong>{correction.correction}</strong>
     <p>{correction.reason}</p>
     <details>
-      <summary>查看{action}依据（{correction.evidence.length}）</summary>
+      <summary>查看{action}依据（{correction.evidence.length + (showAuthor ? 1 : 0)}）</summary>
+      {showAuthor && <div className="adm-transcript-line">
+        <small>同版作者说明 · {author.uploader} · 原片 {author.bvid}</small>
+        <p>{author.quote}</p>
+        <a href={author.url} target="_blank" rel="noreferrer">查看同版原文 ↗</a>
+      </div>}
       {correction.evidence.map((cue, i) => {
         const image = imageFor(data, cue);
         return <div className="adm-transcript-line" key={i}>
@@ -45,7 +53,8 @@ export function CorrectionDetails({ correction, data, verified = false }: {
           </a>}
         </div>;
       })}
-      {links.map((url, i) => <p key={i}><a href={url} target="_blank" rel="noreferrer">参考来源 {i + 1} · {url} ↗</a></p>)}
+      {links.filter(url => !showAuthor || url !== author.url).map((url, i) =>
+        <p key={i}><a href={url} target="_blank" rel="noreferrer">参考来源 {i + 1} · {url} ↗</a></p>)}
       <small>AI {action}时间 <time dateTime={correction.reviewed_at}>{correction.reviewed_at}</time></small>
     </details>
   </div>;

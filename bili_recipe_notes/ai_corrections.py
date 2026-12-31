@@ -1,14 +1,15 @@
 """Explicit item corrections. The generated recipe and its original verdict stay immutable."""
 from __future__ import annotations
 
+import hashlib
 import math
 import re
 from pathlib import Path
 
 from .file_cache import file_sha256
-from .reading_review import load_reading
+from .reading_review import load_reading, parameters_supported
 from .review_policy import (AI_REVIEW_FILE_NAME, _now, archive_review, fingerprint_review_content,
-                            get_review_state)
+                            get_review_state, read_review_inputs)
 from .storage import atomic_write_json, file_lock
 
 _TARGET = re.compile(r'(ingredients|seasonings|steps):(0|[1-9]\d*)')
@@ -16,6 +17,59 @@ _LINK = re.compile(r"https://[A-Za-z0-9.-]+/[A-Za-z0-9/?&=%#_~+.,:-]*")
 _OPTIONAL = {'lines', 'notes', 'omit', 'verify'}
 _PLAN = {'targets', 'reason'} | _OPTIONAL
 _METADATA = {'provider', 'reviewed_at'}
+_AUTHOR_URL = re.compile(r'https://www\.youtube\.com/watch\?v=[A-Za-z0-9_-]{11}')
+_COUNT_DIGITS = dict(zip('一二三四五六七八九两兩', '12345678922'))
+_COUNT = re.compile(r'(?<![零一二三四五六七八九十百千万两兩点分之\d.])[一二三四五六七八九两兩](?=个|個|颗|顆|只|隻|根|片|块|塊)')
+
+
+def _author_excerpt(folder: Path, source_text: dict) -> dict:
+    """Keep a short, verbatim excerpt of a reviewer-checked same-edition description.
+
+    Source identity and whether the quote supports *this* item must be reviewed
+    before submission. Never fetch a URL embedded in a recipe or in a review.
+    """
+    if not isinstance(source_text, dict) or set(source_text) != {'url', 'description', 'quote'}:
+        raise ValueError('请提供同版链接、作者说明原文和短引文')
+    description, quote = source_text['description'], source_text['quote']
+    if (not isinstance(description, str) or not isinstance(quote, str) or not quote
+            or description.count(quote) != 1):
+        raise ValueError('请在同版作者说明中逐字选取唯一的短引文')
+    source = read_review_inputs(folder)['source']
+    return {'url': source_text['url'], 'quote': quote, 'uploader': source.get('uploader'), 'bvid': source.get('bvid'),
+            'description_sha256': hashlib.sha256(description.encode()).hexdigest()}
+
+
+def _check_author(folder, key, author, evidence, notes, targets):
+    inputs = read_review_inputs(folder)
+    source = inputs['source']
+    if (not isinstance(author, dict) or set(author) != {'url', 'quote', 'uploader', 'bvid', 'description_sha256'}
+            or not all(isinstance(v, str) and v and v == v.strip() for v in author.values())
+            or not _AUTHOR_URL.fullmatch(author['url']) or not re.fullmatch(r'BV[A-Za-z0-9]{10}', author['bvid'])
+            or any(author[k] != source.get(k) for k in ('bvid', 'uploader'))
+            or not re.fullmatch('[0-9a-f]{64}', author['description_sha256'])
+            or not 4 <= len(author['quote']) <= 60 or '://' in author['quote'] or '\n' in author['quote']
+            or not any(author['url'] in _LINK.findall(text) for text in notes)
+            or not any(q['kind'] == 'transcript' and 'start' in q for q in evidence)):
+        raise ValueError('同版核实须对应当前作者、视频、带时间的原片字幕和已引用该出处的整理稿附注')
+    # Matching quantities is a necessary check only. It cannot determine which
+    # ingredient a count refers to or establish the identity of a re-upload.
+    section, index = key.split(':')
+    original = inputs['recipe'][section][int(index)]
+    if isinstance(original, dict):
+        fields = ('action', 'heat', 'duration') if section == 'steps' else ('amount',)
+        claim = ' '.join(str(original.get(k) or '') for k in fields)
+
+        def counts(text):
+            return _COUNT.sub(lambda m: _COUNT_DIGITS[m[0]], text).replace('隻', '只')
+
+        if not all(parameters_supported(counts(claim), counts(text))
+                   for text in (author['quote'], ' '.join(targets))):
+            raise ValueError('同版引文和整理稿须同时支持原项的数量、火力和时长')
+
+
+def _plan(item):
+    # Preserve the exact bindings of pre-existing corrections and queue entries.
+    return {k: v for k, v in item.items() if k in _PLAN or k == 'author'}
 
 
 def _indices(values, source):
@@ -52,9 +106,9 @@ def _quote(index, line, suggestion):
     return quote
 
 
-def _item(review, reading, check, plan):
+def _item(folder, review, reading, check, plan):
     """Use the exact text and citations from the rows the reviewer selected."""
-    if (not isinstance(plan, dict) or not {'targets', 'reason'} <= set(plan) <= _PLAN
+    if (not isinstance(plan, dict) or not {'targets', 'reason'} <= set(plan) <= _PLAN | {'author'}
             or not isinstance(plan['reason'], str) or not 4 <= len(plan['reason'].strip()) <= 500
             or type(plan.get('omit', False)) is not bool or type(plan.get('verify', False)) is not bool):
         raise ValueError('纠正须指定整理稿条目和具体理由')
@@ -88,9 +142,14 @@ def _item(review, reading, check, plan):
         texts[0] = '去掉原项，按以下内容操作。' + texts[0]
     suggestion = review['reading_suggestion']
     evidence = [_quote(i, reading['lines'][i], suggestion) for i in sorted(refs)]
-    if verify and (omit or not any(q['kind'] in ('page', 'caption') or q.get('archive') for q in evidence)):
-        raise ValueError('原稿原样核实须有相符的原书、画面字幕或同源存档依据，不能同时删项')
     explanations = [reading['questions'][i] for i in notes]
+    if 'author' in plan:
+        if not verify:
+            raise ValueError('同版作者补充核实只适用于正确的原项')
+        _check_author(folder, check['id'], plan['author'], evidence, explanations, texts)
+    if verify and (omit or ('author' not in plan and not any(
+            q['kind'] in ('page', 'caption') or q.get('archive') for q in evidence))):
+        raise ValueError('原稿原样核实须有原书、画面字幕、同源存档或已核对的作者说明，不能同时删项')
     units = [u for u in reading.get('checked_units', [])
              if f"{u['section']}:{u['row']}" in targets]
     links = [u['url'] for u in units]
@@ -101,6 +160,8 @@ def _item(review, reading, check, plan):
     item = {'targets': targets, 'lines': lines, 'notes': notes, 'omit': omit, 'verify': verify,
             'reason': plan['reason'].strip(), 'correction': '\n'.join(filter(None, texts)),
             'evidence': evidence, 'sources': list(dict.fromkeys(links))}
+    if 'author' in plan:
+        item['author'] = plan['author']
     # Bind the original finding and the actual replacement. Unrelated formatting,
     # display order of pictures, ratings and edits to other rows do not revoke it.
     item['binding'] = fingerprint_review_content({
@@ -136,7 +197,7 @@ def active_corrections(folder: Path, state: dict) -> tuple[dict, dict]:
                 or not all(isinstance(item.get(k), str) and item[k].strip() for k in _METADATA)):
             continue
         try:
-            rebuilt = _item(review, reading, check, {k: item[k] for k in _PLAN})
+            rebuilt = _item(folder, review, reading, check, _plan(item))
             if rebuilt == {k: v for k, v in item.items() if k not in _METADATA}:
                 (verified if key in matches else corrected)[key] = item
         except (ValueError, TypeError, KeyError, IndexError, StopIteration, OverflowError):
@@ -157,7 +218,7 @@ def _build(folder, state, items):
     reading = load_reading(folder, state)
     if not reading:
         raise ValueError('需要有可核实来源和引用的有效整理稿')
-    return {key: _item(review, reading, checks[key], plan) for key, plan in items.items()}
+    return {key: _item(folder, review, reading, checks[key], plan) for key, plan in items.items()}
 
 
 def _target(folder):
@@ -172,9 +233,14 @@ def prepare_corrections(folder: Path, *, review_sha256: str, items: dict) -> dic
     target = _target(folder)
     if file_sha256(target) != review_sha256:
         raise ValueError('审核记录已改变，请重新核对')
+    # The queue and history store only the selected excerpt and a digest, never
+    # the full description. A supplied digest cannot replace a fresh check.
+    if isinstance(items, dict):
+        items = {key: {**plan, 'author': _author_excerpt(folder, plan['author'])}
+                 if isinstance(plan, dict) and 'author' in plan else plan for key, plan in items.items()}
     checked = _build(folder, get_review_state(folder), items)
     return {'review_sha256': review_sha256,
-            'items': {key: {k: item[k] for k in _PLAN} for key, item in checked.items()},
+            'items': {key: _plan(item) for key, item in checked.items()},
             'bindings': {key: item['binding'] for key, item in checked.items()}}
 
 

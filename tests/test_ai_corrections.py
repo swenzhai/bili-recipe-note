@@ -1,4 +1,5 @@
 """A corrected reading never certifies a wrong original or a manual decision."""
+import hashlib
 import json
 from copy import deepcopy
 
@@ -174,6 +175,76 @@ def test_original_confirmed_by_frame_is_not_counted_as_a_correction(tmp_path):
     audit['item_checks'][0]['reason'] = '需要核实另一处原始资料'
     ai_review.review_recipe(folder, only_pending=False, prepared=ai_review.prepare_review(folder, audit))
     assert policy.pending_item_ids(policy.get_review_state(folder)) == ['ingredients:0']
+
+
+def test_author_quote_needs_the_same_video_note_and_timestamp_and_keeps_only_excerpt(tmp_path):
+    folder = write_recipe(tmp_path, 'same-edition')
+    url = 'https://www.youtube.com/watch?v=abcdefghijk'
+    source = {'bvid': 'BV1abcdefghJ', 'uploader': '示范厨房'}
+    atomic_write_json(folder / 'source.json', source, backup=False)
+    audit = answer()
+    audit['item_checks'][0].update(verdict='needs_review', reason='字幕中用量归属不清。')
+    ai_review.review_recipe(folder, prepared=ai_review.prepare_review(folder, audit))
+    content = suggestion()
+    content['questions'] = ['作者同版说明列两个鸡蛋。' + url, '没有可核查的出处。']
+    revision = reading_review.prepare_revision(folder, content, review_sha256=_sha(folder))
+    reading_review.save_revision(folder, revision, provider='codex')
+    description = '完整说明开头。食材用两个鸡蛋。说明其余内容。'
+    author = {'url': url, 'quote': '食材用两个鸡蛋', 'description': description}
+    match = {'verify': True, 'targets': ['ingredients:0'], 'reason': '原料表与原稿的名称、个数一致。',
+             'author': author, 'notes': [0]}
+    key = 'ingredients:0'
+    before = _sha(folder)
+    for change in ({'verify': False}, {'omit': True}, {'notes': [1]}, {'notes': []},
+                   {'author': {**author, 'quote': '食材用十二个鸡蛋', 'description': '食材用十二个鸡蛋。'}},
+                   {'author': {**author, 'quote': '食材用12个鸡蛋', 'description': '食材用12个鸡蛋。'}},
+                   {'author': {**author, 'url': url + 'x'}}, {'author': {**author, 'quote': '原文中不存在'}},
+                   {'author': {**author, 'description': description * 2}},
+                   {'author': {**author, 'url': 'https://www.youtube.com.example.org/watch?v=abcdefghijk'}},
+                   {'author': {**author, 'quote': '食材'}}):
+        with pytest.raises(ValueError):
+            _prepare(folder, {key: {**match, **change}})
+    assert _sha(folder) == before
+    plan = _prepare(folder, {key: match})
+    assert '完整说明开头' not in json.dumps(plan, ensure_ascii=False)
+    signed = plan['items'][key]['author']
+    assert signed == {**source, 'quote': author['quote'], 'url': url,
+                      'description_sha256': hashlib.sha256(description.encode()).hexdigest()}
+    with pytest.raises(ValueError):
+        _prepare(folder, plan['items'])
+    for name in ('bvid', 'uploader', 'quote', 'description_sha256'):
+        stale = deepcopy(plan)
+        stale['items'][key]['author'][name] += 'x'
+        with pytest.raises(ValueError):
+            corrections.save_corrections(folder, stale, provider='codex')
+    saved = corrections.save_corrections(folder, plan, provider='codex')
+    state = policy.get_review_state(folder)
+    assert not state['needs_confirmation'] and not state['ai_corrections'] and not state['manual_completed']
+    assert state['ai_verifications'][key]['author'] == signed
+    assert state['ai_verifications'][key]['evidence'][0]['start'] == 0
+    assert saved['item_checks'] == audit['item_checks'] and '说明其余内容' not in str(saved)
+    invalid = deepcopy(saved)
+    invalid['ai_verifications'][key]['author']['quote'] = '三个鸡蛋。'
+    atomic_write_json(folder / policy.AI_REVIEW_FILE_NAME, invalid, backup=False)
+    assert policy.pending_item_ids(policy.get_review_state(folder)) == [key]
+    atomic_write_json(folder / policy.AI_REVIEW_FILE_NAME, saved, backup=False)
+    policy.set_ai_review_item_decision(folder, key, 'needs_review', comment='视频版本存疑')
+    assert not policy.get_review_state(folder)['ai_verifications']
+    with pytest.raises(ValueError, match='人工'):
+        _prepare(folder, {key: match})
+    atomic_write_json(folder / policy.AI_REVIEW_FILE_NAME, saved, backup=False)
+    content['questions'][0] = '来源已改变。'
+    reading_review.save_revision(folder, reading_review.prepare_revision(
+        folder, content, review_sha256=_sha(folder)), provider='codex')
+    assert policy.pending_item_ids(policy.get_review_state(folder)) == [key]
+
+
+def test_no_author_verification_when_recipe_has_no_video_identity(tmp_path):
+    folder = _example(tmp_path)
+    author = {'url': 'https://www.youtube.com/watch?v=abcdefghijk',
+              'quote': '这里有两个鸡蛋', 'description': '这里有两个鸡蛋。'}
+    with pytest.raises(ValueError, match='同版核实'):
+        _prepare(folder, {'ingredients:0': {**FIRST['ingredients:0'], 'author': author, 'verify': True}})
 
 
 def test_corrections_require_current_evidence_and_expire_individually(tmp_path):

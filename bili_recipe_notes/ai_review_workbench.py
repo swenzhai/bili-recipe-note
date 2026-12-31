@@ -79,6 +79,9 @@ def _render_ai_finding(st, finding: dict) -> None:
     st.text(finding["correction"])
     st.caption("核对依据")
     st.text(finding["reason"])
+    if author := finding.get("author"):
+        st.caption(f"同版作者说明 · {author['uploader']} · {author['bvid']}")
+        st.text(author["quote"])
     kinds = {"transcript": "转写", "caption": "画面字幕", "observation": "画面观察", "page": "原书"}
     for evidence in finding["evidence"]:
         location = ["同源存档" if evidence.get("archive") else "", kinds[evidence["kind"]], f"行号 {evidence['line']}"]

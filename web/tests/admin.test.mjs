@@ -604,6 +604,19 @@ test('correction evidence shows original zero-based lines and fractional seconds
   assert.match(show({...correction, evidence: [{kind: 'transcript', archive: true, text: '档案', line: 6}]}), /同源存档.*第6行.*档案/);
 });
 
+test('author excerpts use a separate label and only link to matching safe sources', () => {
+  const author = { uploader: '原作者', bvid: 'BV1abcdefghJ', url: 'https://www.youtube.com/watch?v=abcdefghijk',
+    quote: '材料<鸡蛋>两个', description_sha256: 'a'.repeat(64) };
+  const show = (source, sources) => renderToStaticMarkup(React.createElement(CorrectionDetails,
+    { verified: true, correction: {...verification, author: source, sources} }));
+  const html = show(author, [author.url]);
+  assert.match(html, /查看核实依据（2）.*同版作者说明 · 原作者 · 原片 BV1abcdefghJ.*材料&lt;鸡蛋&gt;两个.*查看同版原文/);
+  assert.equal(html.split(author.url).length, 2);
+  assert.doesNotMatch(show(author, []), /同版作者说明|查看同版原文/);
+  assert.doesNotMatch(show({...author, url: 'javascript:bad'}, ['javascript:bad']), /javascript:|查看同版原文/);
+  assert.doesNotMatch(show({...author, quote: {}}, [author.url]), /同版作者说明/);
+});
+
 test('history preserves before-change evidence without reusing current images or broken old fields', () => {
   const entries = [
     {history_id: 'one', event: 'manual_item', archived_at: '2026-12-31', review: correctionReview},

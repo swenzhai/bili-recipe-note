@@ -21,6 +21,7 @@ export type CorrectionEvidence = {
 export type AiCorrection = {
   correction: string;
   reason: string;
+  author?: { uploader: string; bvid: string; url: string; quote: string; description_sha256: string };
   evidence: CorrectionEvidence[];
   sources: string[];
   reviewed_at: string;
