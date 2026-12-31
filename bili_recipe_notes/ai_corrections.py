@@ -6,6 +6,7 @@ import math
 import re
 from pathlib import Path
 
+from . import playback_evidence
 from .file_cache import file_sha256
 from .reading_review import load_reading, parameters_supported
 from .reading_units import playback_time
@@ -66,6 +67,48 @@ def _check_author(folder, key, author, evidence, notes, targets):
         if not all(parameters_supported(counts(claim), counts(text))
                    for text in (author['quote'], ' '.join(targets))):
             raise ValueError('同版引文和整理稿须同时支持原项的数量、火力和时长')
+
+
+def _playback_match(folder, key, units, texts):
+    """Permit corroboration only for claims already in the original item.
+
+    The reviewer checks meaning and attribution. A matching time or a caption
+    for a different ingredient in the same step is insufficient on its own.
+    """
+    selected = [u for u in units if 'phrase' in u]
+    if not selected:
+        return False
+    section, index = key.split(':')
+    original = read_review_inputs(folder)['recipe'][section][int(index)]
+    if not isinstance(original, dict):
+        return False
+
+    def counted(value):
+        value = re.sub(r'(?<![\d一二三四五六七八九十百千万零两点分之])([一二三四五六七八九两])(?=克|斤)',
+                       lambda m: _COUNT_DIGITS[m[1]], value)
+        return re.sub(r'(\d+)(?=[到至]\d+克)', r'\1克', value)
+
+    if section == 'steps':
+        action = original.get('action') or ''
+        claim = ' '.join(str(original.get(k) or '') for k in ('action', 'heat', 'duration'))
+        steps = ' '.join(texts)
+        return bool(action and parameters_supported(counted(claim), counted(steps)) and any(
+            counted(u['phrase']) in counted(action) for u in selected))
+    name, amount = original.get('name'), original.get('amount') or ''
+    if not name or not isinstance(amount, str):
+        return False
+    for u in selected:
+        if u['section'] == 'steps':
+            continue
+        phrase = counted(u['phrase'])
+        # Require one matched name and its own quantity, not values pooled
+        # from multiple captions. Preserve approximation language.
+        quantity = counted(amount.removeprefix('约'))
+        if amount.startswith('约') and not re.search('约|大概|左右', u['quote']):
+            continue
+        if phrase in (name + quantity, quantity + name, quantity + '的' + name):
+            return True
+    return False
 
 
 def _plan(item):
@@ -148,18 +191,21 @@ def _item(folder, review, reading, check, plan):
         if not verify:
             raise ValueError('同版作者补充核实只适用于正确的原项')
         _check_author(folder, check['id'], plan['author'], evidence, explanations, texts)
-    if verify and (omit or ('author' not in plan and not any(
-            q['kind'] in ('page', 'caption') or q.get('archive') for q in evidence))):
-        raise ValueError('原稿原样核实须有原书、画面字幕、同源存档或已核对的作者说明，不能同时删项')
     units = [u for u in reading.get('checked_units', [])
              if f"{u['section']}:{u['row']}" in targets]
+    if verify and (omit or ('author' not in plan and not any(
+            q['kind'] in ('page', 'caption') or q.get('archive') for q in evidence)
+            and not _playback_match(folder, check['id'], units, texts))):
+        raise ValueError('原稿原样核实须有原书、画面字幕、同源存档或已核对的作者说明，不能同时删项')
+    links = []
     for unit in units:
-        second = playback_time(unit['url'])
-        if second is not None:
-            cue = {'line': unit['line'], 'kind': 'playback', 'start': second, 'text': unit['quote']}
-            if cue not in evidence:
-                evidence.append(cue)
-    links = [u['url'] for u in units]
+        for line, url, quote in playback_evidence.frames(unit):
+            links.append(url)
+            second = playback_time(url)
+            if second is not None:
+                cue = {'line': line, 'kind': 'playback', 'start': second, 'text': quote}
+                if cue not in evidence:
+                    evidence.append(cue)
     for entry in [*explanations, check['reason'], review['reason']]:
         links.extend(url.rstrip('.,:') for url in _LINK.findall(entry))
     for entry in explanations:

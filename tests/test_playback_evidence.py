@@ -126,3 +126,91 @@ def test_caption_keeps_measure_and_named_ingredient_together():
     for name, value in [('牛油', '少许'), ('明油', '1勺'), ('明油', ''), ('明油', '少')]:
         with pytest.raises(ValueError):
             prepare(name, value)
+
+
+def test_adjacent_measurement_can_verify_only_the_matching_original_item(tmp_path):
+    folder = write_recipe(tmp_path)
+    recipe = json.loads((folder / 'recipe.json').read_text())
+    recipe.update(source_url=URL, seasonings=[{'name': '白糖', 'amount': '50克'}])
+    cues = json.loads((folder / 'transcript.json').read_text())
+    cues.extend([{'start': 138, 'end': 140, 'text': '白糖'},
+                 {'start': 140, 'end': 141, 'text': '5克'},
+                 {'start': 141, 'end': 143, 'text': '玉米淀粉50克'}])
+    atomic_write_json(folder / 'source.json', {**SOURCE, 'source_url': URL, 'duration': 150}, backup=False)
+    atomic_write_json(folder / 'recipe.json', recipe, backup=False)
+    atomic_write_json(folder / 'transcript.json', cues, backup=False)
+    before = {f: f.read_bytes() for f in folder.iterdir() if f.is_file()}
+    report = answer()
+    for row in report['item_checks']:
+        row.update(verdict='needs_review', reason='需核对画面')
+    ai_review.review_recipe(folder, prepared=ai_review.prepare_review(folder, report))
+
+    def sha():
+        return file_sha256(folder / review_policy.AI_REVIEW_FILE_NAME)
+
+    entry = {**SOURCE, 'line': 3, 'section': 'seasonings', 'row': 0, 'offset': 1,
+             'heard': '白糖', 'quote': '白糖', 'following': ['5克'], 'phrase': '白糖50克',
+             'url': URL + '?t=139', 'next_frame': {'url': URL + '?t=141', 'quote': '50克'}}
+    dish = {**suggestion(), 'seasonings': [['白糖（调馅）', '50克', [3, 4]]],
+            'steps': [['调馅', '加白糖50克。', [3, 4]]]}
+
+    def prepare(record=entry, content=dish):
+        return reading_review.prepare_revision(folder, content, review_sha256=sha(),
+                                               checked_units=[record, {**record, 'section': 'steps'}])
+
+    for diff in ({'following': ['50克']}, {'following': []}, {'following': ['5克', '玉米淀粉50克']},
+                 {'quote': '玉米淀粉'}, {'url': URL + '?t=141'}, {'offset': 0},
+                 {'next_frame': {'url': URL + '?t=142', 'quote': '50克'}},
+                 {'next_frame': {'url': URL + '?t=141', 'quote': '50克糖粉'}},
+                 {'next_frame': {'url': URL + '?t=141', 'quote': '150克'}},
+                 {'next_frame': {'url': URL.replace('abc', 'xyz') + '?t=141', 'quote': '50克'}}):
+        with pytest.raises(ValueError):
+            prepare({**entry, **diff})
+    for row in (['调馅', '先加白糖50克，再加5克。', [3, 4]], ['调馅', '加白糖50克。', [3]]):
+        with pytest.raises(ValueError):
+            prepare(content={**dish, 'steps': [row]})
+    revision = prepare()
+    reading_review.save_revision(folder, revision, provider='codex')
+    plan = {'targets': ['seasonings:0', 'steps:0'], 'reason': '白糖和用量连续两张字卡，对应同一批馅。', 'verify': True}
+    for key in ('ingredients:0', 'steps:0'):
+        with pytest.raises(ValueError, match='原稿原样核实'):
+            ai_corrections.prepare_corrections(folder, review_sha256=sha(), items={key: plan})
+    check = ai_corrections.prepare_corrections(folder, review_sha256=sha(), items={'seasonings:0': plan})
+    ai_corrections.save_corrections(folder, check, provider='codex')
+    state = review_policy.get_review_state(folder)
+    assert state['needs_confirmation'] and not state['manual_completed'] and not state['ai_corrections']
+    result = state['ai_verifications']['seasonings:0']
+    assert [(x['text'], x['start']) for x in result['evidence']] == [
+        ('白糖', 138), ('5克', 140), ('白糖', 139), ('50克', 141)]
+    assert result['sources'] == [entry['url'], entry['next_frame']['url']]
+    doc = reading_review.reading_document(folder, recipe, state)
+    assert all(url in doc['seasonings'][0]['evidence'] for url in result['sources'])
+    assert all(f.read_bytes() == data for f, data in before.items())
+    damaged = deepcopy(state)
+    damaged['ai_review']['reading_suggestion']['checked_units'][0]['next_frame']['url'] = URL + '?t=142'
+    assert ai_corrections.active_corrections(folder, damaged) == ({}, {})
+
+
+def test_ingredient_card_covers_consecutive_short_cues_in_this_recipe_only():
+    text = ['干辣椒', '熬果', '甘迷', '豆蔻']
+    cues = [{'start': i + 10, 'end': i + 11, 'text': t} for i, t in enumerate(text)]
+    inputs = {'source': {**SOURCE, 'source_url': URL, 'duration': 160},
+              'transcript': cues, 'recipe': {'source_url': URL}}
+    dish = {'seasonings': [['草果', '', [0, 1, 2, 3]]]}
+    entry = {**SOURCE, 'line': 0, 'section': 'seasonings', 'row': 0, 'offset': 0, 'heard': text[0],
+             'following': text[1:], 'phrase': '草果', 'quote': '干辣椒 草果 陈皮 豆蔻', 'url': URL + '?t=12'}
+
+    def check(**change):
+        return reading_units.checked_units([{**entry, **change}], inputs, dish, cues, saved=False)
+
+    assert check()
+    for bad in ({'following': text[2:]}, {'offset': 1}, {'quote': '其他用料 草果'}, {'url': URL + '?t=14'}):
+        with pytest.raises(ValueError):
+            check(**bad)
+    inputs['recipe']['source_time_ranges'] = [{'start': 12, 'end': 15}]
+    with pytest.raises(ValueError):
+        check()
+    del inputs['recipe']['source_time_ranges']
+    cues[-1].update(start=18, end=19)
+    with pytest.raises(ValueError):
+        check()

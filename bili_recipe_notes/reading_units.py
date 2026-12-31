@@ -347,7 +347,7 @@ def playback_time(url: str) -> int | None:
     return int(match[2]) if match else None
 
 
-def _check_playback(record, inputs, item, cue, start, second):
+def _check_playback(record, inputs, item, cue, start, second, lines):
     """A short caption read in the original player, not a locally stored frame.
 
     The reviewer checks the picture. Offline validation restricts a reading to
@@ -363,14 +363,15 @@ def _check_playback(record, inputs, item, cue, start, second):
             or inputs['recipe'].get('source_url') not in (expected, expected + '/')
             or any(type(v) not in (float, int) or not math.isfinite(v) for v in (end, duration))
             or type(offset) is not int or abs(offset) > 4
-            or not start <= second - offset < end or not second < duration or end - start > 12):
+            or ('following' not in record and not start <= second - offset < end)
+            or not second < duration or end - start > 12):
         raise ValueError('原片回看必须定位到当前视频的同一条带时间字幕')
     heard, quote = record['heard'], record['quote']
-    if (not 4 <= len(quote) <= 60 or '://' in quote or '\n' in quote
+    if (not (2 if 'next_frame' in record else 4) <= len(quote) <= 60 or '://' in quote or '\n' in quote
             or not isinstance(item[1], str) or cue['text'].count(heard) != 1):
         raise ValueError('需要原片画面短引文和唯一对应的原始转写')
     if 'phrase' in record:
-        return playback_evidence.check_phrase(record, inputs, item, cue, second)
+        return playback_evidence.check_phrase(record, inputs, item, cue, second, lines, playback_time)
     amount = record['amount']
     # A valid spoken grade conflicting with the caption needs separate review.
     # In particular a caption with the same number elsewhere in the video
@@ -416,7 +417,7 @@ def _verify_unit(record, inputs, content, lines):
             or type(when) not in (float, int) or not math.isfinite(when) or when < 0):
         raise ValueError('校读单位须直接引用带时间的原始字幕')
     if second is not None:
-        return _check_playback(record, inputs, item, cue, when, second)
+        return _check_playback(record, inputs, item, cue, when, second, lines)
     quote = record['quote'].translate(_CHINESE)
     quote = re.sub(r'(?<=\d)g(?=盐|蜂蜜|泡打粉)', '克', quote)
     weighed = _weighed_seasoning(record, item, inputs['transcript'], quote)
@@ -468,9 +469,11 @@ def checked_units(records, inputs, content, lines, *, saved=True):
     result = []
     for entry in records:
         fields = _CAPTION_FIELDS if isinstance(entry, dict) and 'phrase' in entry else _FIELDS
+        if fields == _CAPTION_FIELDS and 'following' in entry:
+            fields = fields | {'following'} | ({'next_frame'} if 'next_frame' in entry else set())
         if (not isinstance(entry, dict) or set(entry) != (fields | {'sha256'} if saved else fields)
                 or any(not isinstance(entry[k], str) or not entry[k].strip()
-                       for k in fields - {'row', 'line', 'offset'})):
+                       for k in fields - {'row', 'line', 'offset', 'following', 'next_frame'})):
             raise ValueError('校读单位字段无效')
         record = {key: entry[key] for key in fields}
         binding = _verify_unit(record, inputs, content, lines)

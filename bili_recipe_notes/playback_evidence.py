@@ -5,6 +5,7 @@ substitution runs when a reading is submitted, displayed or revalidated.
 """
 from __future__ import annotations
 
+import math
 import re
 
 from .review_policy import fingerprint_review_content
@@ -31,20 +32,87 @@ def _in_text(phrase, text):
     return True
 
 
-def check_phrase(record, inputs, item, cue, second):
+def frames(record):
+    """Return the actual captions separately, even for a split measurement."""
+    yield record['line'], record['url'], record['quote']
+    if 'next_frame' in record:
+        other = record['next_frame']
+        yield record['line'] + 1, other['url'], other['quote']
+
+
+def _span(record, inputs, lines, item, second, time_at):
+    """A card may cover several consecutive short transcription segments."""
+    from .frame_selection_service import _recipe_time_ranges
+
+    following = record['following']
+    if not isinstance(following, list) or not 1 <= len(following) <= 5:
+        raise ValueError('画面引文需要连续的短字幕')
+    first = record['line']
+    cues = inputs['transcript'][first:first + 1 + len(following)]
+    if len(cues) != len(following) + 1:
+        raise ValueError('缺少后续原句')
+    start = last = None
+    for i, (expected, cue) in enumerate(zip([record['heard'], *following], cues), first):
+        begin, end = cue.get('start', cue.get('start_time')), cue.get('end', cue.get('end_time'))
+        if (i not in item[2] or i >= len(lines) or lines[i] != cue
+                or not isinstance(expected, str) or not expected.strip() or cue['text'] != expected
+                or any(type(v) not in (float, int) or not math.isfinite(v) for v in (begin, end))
+                or not 0 <= begin < end or (last is not None and not last <= begin <= last + 1)):
+            raise ValueError('须逐行引用相邻、按时间排序的完整转写')
+        if start is None:
+            start, first_end = begin, end
+        last = end
+    ranges = _recipe_time_ranges(inputs['recipe'])
+    if (last - start > 10 or not start <= second - record['offset'] < last
+            or (ranges and not any(r['start'] <= start and last <= r['end'] for r in ranges))):
+        raise ValueError('回看位置超出本菜谱的连续短字幕')
+    if 'next_frame' in record:
+        other = record['next_frame']
+        if (not isinstance(other, dict) or set(other) != {'quote', 'url'} or len(following) != 1
+                or not all(isinstance(v, str) for v in other.values())):
+            raise ValueError('需核对紧接用料名称的一帧报量字幕')
+        at = time_at(other['url'])
+        if (at is None or other['url'] != record['url'].split('?')[0] + f'?t={at}'
+                or not second < at <= second + 4 or at >= inputs['source']['duration']
+                or not second - record['offset'] < first_end
+                or not begin <= at - record['offset'] < last
+                or (ranges and not any(r['start'] <= second < at < r['end'] for r in ranges))):
+            raise ValueError('报量画面必须在同一原片紧接的下一句中')
+    elif record['offset']:
+        raise ValueError('跨行画面不能单独平移')
+    return cues
+
+
+def _split_measure(record):
+    """Only the ingredient at the end of the first card can own the next weight."""
+    match = re.fullmatch(r'(?:放|加)?(\d{1,4}(?:\.\d{1,2})?克)(?:就可以了)?', record['next_frame']['quote'])
+    name = record['phrase'].removesuffix(match[1]) if match else ''
+    if (not match or name == record['phrase'] or not re.fullmatch(r'[\u4e00-\u9fff]{2,10}', name)
+            or not record['quote'].endswith(name) or record['quote'].count(name) != 1
+            or not re.fullmatch(r'(?:放|加)?\d+(?:\.\d+)?克(?:就可以了)?', record['following'][0])):
+        raise ValueError('两帧报量只允许上一帧末尾的用料与下一帧独立的克数')
+    return name + match[1]
+
+
+def check_phrase(record, inputs, item, cue, second, lines, time_at):
     from .frame_selection_service import _in_ranges, _recipe_time_ranges
 
     heard, quote, phrase = record['heard'], record['quote'], record['phrase']
+    span = _span(record, inputs, lines, item, second, time_at) if 'following' in record else None
+    selected = _split_measure(record) if 'next_frame' in record else quote
     if (not _in_ranges(second, _recipe_time_ranges(inputs['recipe']))
             or heard != cue['text'] or len(heard) > 180
-            or not 3 <= len(phrase) <= len(quote) or not _in_text(phrase, quote)
+            or not 2 <= len(phrase) <= len(selected) or not _in_text(phrase, selected)
+            or (len(phrase) == 2 and record['section'] == 'steps')
             or not re.search(r'[\u4e00-\u9fff]{2}', phrase)
             or quote != quote.strip() or phrase != phrase.strip()
             or any(c in quote for c in '\r\t<>')):
         raise ValueError('原片字幕须保留整条转写，逐字选取同一菜谱的画面短句')
     # Even if a seasoning itself was misheard, there has to be a common
     # ingredient or action in the verbatim caption and the raw cue.
-    text = heard.translate(_FOLD)
+    text = (' '.join(c['text'] for c in span) if span else heard).translate(_FOLD)
+    if len(text) > 180:
+        raise ValueError('回看字幕过长')
     if not any(text[i:i + 2] in quote and re.fullmatch(r'[\u4e00-\u9fff]{2}', text[i:i + 2])
                for i in range(len(text) - 1)):
         raise ValueError('回看字幕与原句缺少共同的食材或操作')
@@ -70,7 +138,7 @@ def check_phrase(record, inputs, item, cue, second):
             raise ValueError('须在同一句画面字幕中核对完整用料名和用量')
         if value.endswith('克') and re.search(re.escape(name) + r'\d+(?:\.\d+)?克', text) and name + value not in text:
             raise ValueError('不能覆盖同一用料已明确且冲突的克数')
-    return fingerprint_review_content({'item': item, 'cue': cue, 'caption': record})
+    return fingerprint_review_content({'item': item, 'cue': span or cue, 'caption': record})
 
 
 def check_alignment(records, time_at):
@@ -79,10 +147,10 @@ def check_alignment(records, time_at):
     for rec in records:
         if 'phrase' not in rec:
             continue
-        line = rec['line']
-        sample = (time_at(rec['url']), rec['quote'], rec['offset'])
-        if cues.setdefault(line, sample) != sample:
-            raise ValueError('同一转写行的回看时间与画面引文不一致')
+        for line, url, quote in frames(rec):
+            sample = (time_at(url), quote, rec['offset'])
+            if cues.setdefault(line, sample) != sample:
+                raise ValueError('同一转写行的回看时间与画面引文不一致')
     for line, (second, quote, offset) in cues.items():
         if not offset:
             continue

@@ -12,7 +12,7 @@ from .file_cache import file_sha256, read_json_cached
 from .llm import complete_markdown_prompt, get_last_llm_error
 from .reading_units import checked_units as validate_units
 from .reading_units import playback_time
-from . import selected_evidence
+from . import playback_evidence, selected_evidence
 from .review_policy import (
     AI_REVIEW_FILE_NAME, _now, archive_review, fingerprint_review_content, fingerprint_review_inputs,
     get_review_state, read_review_inputs,
@@ -230,7 +230,14 @@ def _validate(data: dict, lines: list[dict], *, units=()) -> dict:
             local = [u for u in units if (section, pos) == (u['section'], u['row'])]
             # A misheard number stays visible in the evidence, but may no longer
             # justify a parameter in the corrected version of this row.
-            phrases = {u['line']: u['phrase'] for u in local if 'phrase' in u}
+            phrases = {}
+            for unit in local:
+                if 'phrase' in unit:
+                    for n in range(1 + len(unit.get('following', []))):
+                        line = unit['line'] + n
+                        if line in phrases:
+                            raise ValueError('同一整理条目不能重叠校读原句')
+                        phrases[line] = unit['phrase'] if not n else ''
             evidence = ' '.join(phrases.get(index, lines[index]['text']) for index in textual)
             for check in local:
                 if 'amount' in check:
@@ -667,11 +674,14 @@ def _reading_document(recipe, reading, tags):
         for check in reading.get('checked_units', []):
             if (section, row) == (check['section'], check['row']):
                 when = _time(lines[check['line']], 'start')
-                second = playback_time(check['url'])
-                source = '同版说明' if second is None else f'原片回看字幕（{second}秒）'
                 value = check['phrase'] if 'phrase' in check else check['amount']
-                parts.append(f"AI 校读（{when:g}秒）“{check['heard']}”为“{value}”，"
-                             f"{source}“{check['quote']}” {check['url']}")
+                heard = ' / '.join([check['heard'], *check.get('following', [])])
+                citations = []
+                for _, url, quote in playback_evidence.frames(check):
+                    second = playback_time(url)
+                    source = '同版说明' if second is None else f'原片回看字幕（{second}秒）'
+                    citations.append(f'{source}“{quote}” {url}')
+                parts.append(f"AI 校读（{when:g}秒）“{heard}”为“{value}”，" + '，'.join(citations))
         return ' / '.join(parts)
 
     result = {**recipe, 'title': reading['title'], 'reading_suggestion': True, 'steps': [],
