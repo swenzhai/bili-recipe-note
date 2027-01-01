@@ -1,4 +1,5 @@
 import type { ReactNode } from "react";
+import { ingredientIcon } from "./ingredients";
 import { scaled } from "./kitchen";
 import { seasoningTray, type SeasoningPart } from "./seasonings";
 import type { Recipe } from "./sync";
@@ -43,14 +44,19 @@ export function RecipeSupplies({ recipe, multiplier = 1, pending, editAmount }: 
   }
   return <div className="recipeSupplies">
     {!!recipe.ingredients?.length && <div className="mainIngredients">
-      <h3>主要食材</h3>
+      <h3 aria-label="主要食材">食材</h3>
       <ul>{recipe.ingredients.map((item, index) => {
         const name = item.name || "未命名用料";
+        const icon = ingredientIcon(name);
         return <li key={index}>
           {editable("ingredientPortion", "ingredients", index, <>
+            {icon && <svg className="ingredientIcon" width="22" height="22" viewBox="0 0 48 48" aria-hidden="true" focusable="false">
+              <use href={icon}/>
+            </svg>}
             <span>{name}{check(`ingredients:${index}`)}
               {item.stage && <small className="ingredientNote">{item.stage}</small>}
-            </span>{measure(item.amount)}
+              {measure(item.amount)}
+            </span>
           </>)}
         </li>;
       })}</ul>

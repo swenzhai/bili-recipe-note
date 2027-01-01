@@ -64,8 +64,13 @@ export const illustrations = {
   hotpot: "火锅底料 牛油火锅底料 麻辣火锅底料 麻辣底料",
   ribsauce: "排骨酱", sea: "海鲜酱", chuhou: "柱侯酱",
 };
-const symbols = new Map(Object.entries(illustrations).flatMap(([icon, words]) =>
-  words.split(" ").map(word => [word, icon] as const)));
+
+export function indexIllustrations(names: Record<string, string>): ReadonlyMap<string, string> {
+  return new Map(Object.entries(names).flatMap(([icon, words]) =>
+    words.split(" ").map(word => [word, icon] as const)));
+}
+
+export const seasoningSymbols = indexIllustrations(illustrations);
 
 type Item = NonNullable<Recipe["seasonings"]>[number];
 export type SeasoningPart = { item: Item; index: number; label: string };
@@ -81,7 +86,7 @@ export function seasoningTray(items: Item[]): Seasoning[] {
     const label = [...new Set([match?.[2].trim(), item.stage?.trim()].filter(Boolean))].join(" · ");
     const key = name || index;
     const group: Seasoning = groups.get(key) || {
-      name: name || "未命名调料", icon: symbols.get(name) || "other", parts: [],
+      name: name || "未命名调料", icon: seasoningSymbols.get(name) || "other", parts: [],
     };
     group.parts.push({ item, index, label });
     groups.set(key, group);

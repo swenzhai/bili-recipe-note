@@ -5,12 +5,12 @@
   container:recipe-supplies / inline-size;
   min-width:0;color:var(--supply-ink);font-variant-numeric:tabular-nums;
 }
-.recipeSupplies h3,.recipeDialog .recipeSupplies h3{
+.recipeSupplies h3,:is(.recipeDialog,.stageContent) .recipeSupplies h3{
   margin:0 0 9px;color:var(--supply-green);font-size:17px;font-weight:650;line-height:1.4;
 }
 .recipeSupplies h3 small{font-size:13px;color:var(--supply-muted);font-weight:450;margin-left:3px}
-.recipeSupplies ul,.recipeDialog .recipeSupplies ul{list-style:none;margin:0;padding:0}
-.recipeSupplies li,.recipeDialog .recipeSupplies li{
+.recipeSupplies ul,:is(.recipeDialog,.stageContent) .recipeSupplies ul{list-style:none;margin:0;padding:0}
+.recipeSupplies li,:is(.recipeDialog,.stageContent) .recipeSupplies li{
   min-width:0;max-width:100%;margin:0;padding:0;font-size:15px;line-height:1.5;overflow-wrap:anywhere;
 }
 .recipeSupplies button[class]{
@@ -18,11 +18,17 @@
 }
 .recipeSupplies b{font-weight:500;color:var(--supply-green)}
 .recipeSupplies b small{color:var(--supply-muted);font-size:12px}
-.recipeSupplies .mainIngredients{display:flex;align-items:baseline;gap:5px 14px;flex-wrap:wrap}
-.recipeSupplies .mainIngredients h3{flex:none;margin:0;font-size:16px}
-.recipeSupplies .mainIngredients ul{display:flex;align-items:baseline;flex-wrap:wrap;gap:3px 14px;flex:1 1 12em}
-.recipeSupplies .ingredientPortion{display:inline-flex;align-items:baseline;gap:6px;max-width:100%;flex-wrap:wrap}
-.recipeSupplies button.ingredientPortion{padding:5px 0}
+.mealDish>.stageContent{min-width:0;margin-top:0}
+.stageContent .recipeSupplies{margin-top:8px}
+.stageContent .recipeSupplies small{display:inline}
+.recipeSupplies .mainIngredients{display:flex;align-items:baseline;gap:5px 10px;flex-wrap:wrap}
+.recipeSupplies .mainIngredients h3{flex:none;margin:0;font-size:15px}
+.recipeSupplies .mainIngredients ul{display:flex;align-items:baseline;flex-wrap:wrap;gap:3px 10px;flex:1 1 12em}
+.recipeSupplies .ingredientPortion{display:flex;align-items:baseline;gap:4px;max-width:100%;text-align:left;padding:2px 0}
+.recipeSupplies button.ingredientPortion{padding:5px 0;text-align:left}
+.recipeSupplies .ingredientIcon{flex:none;align-self:start;stroke-linejoin:round;stroke-linecap:round}
+.recipeSupplies .ingredientPortion>span{min-width:0}
+.recipeSupplies .ingredientPortion b{display:inline-block;max-width:calc(100% - 4px);margin-left:4px;font-size:14px}
 .recipeSupplies .ingredientNote{color:var(--supply-muted);font-size:13px;margin-left:5px}
 .recipeSupplies .mainIngredients+.seasoningTray{border-top:1px solid var(--line,#dedfd5);padding-top:13px;margin-top:10px}
 .recipeSupplies .seasoningTray ul{
@@ -53,6 +59,16 @@
 @media(hover:hover){.recipeSupplies button[class]:hover{background:#e9f0e6}}
 @container recipe-supplies (min-width:29rem){.recipeSupplies .seasoningTray ul{grid-template-columns:repeat(7,minmax(0,1fr))}}
 @container recipe-supplies (min-width:35rem){.recipeSupplies .seasoningTray ul{grid-template-columns:repeat(8,minmax(0,1fr))}}
-@container recipe-supplies (max-width:21rem){.recipeSupplies .seasoningPortion,.recipeSupplies button.seasoningPortion{font-size:12px}}
+@container recipe-supplies (max-width:21rem){
+  .recipeSupplies .seasoningPortion,.recipeSupplies button.seasoningPortion{font-size:12px}
+  .recipeSupplies .mainIngredients,.recipeSupplies .mainIngredients ul{column-gap:8px}
+  .recipeSupplies .ingredientIcon{width:20px;height:20px;margin-top:1px}
+  .recipeSupplies .ingredientPortion{gap:3px}
+  .recipeSupplies .ingredientPortion b{margin-left:3px}
+}
+@container recipe-supplies (max-width:19rem){
+  .recipeSupplies .mainIngredients .ingredientPortion{font-size:14px;gap:2px}
+  .recipeSupplies .ingredientPortion b{font-size:13px;margin-left:2px}
+}
 @container recipe-supplies (max-width:19.49rem){.recipeSupplies .seasoningTray ul{grid-template-columns:repeat(4,minmax(0,1fr))}}
 @container recipe-supplies (max-width:15.99rem){.recipeSupplies .seasoningTray ul{grid-template-columns:repeat(3,minmax(0,1fr))}}

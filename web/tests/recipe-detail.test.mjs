@@ -9,20 +9,67 @@ import { cookSignature, stepAmounts } from "../src/kitchen.ts";
 import "./views.mjs";
 
 const { RecipeContent, safeSourceUrl, readingAmount } = await import("../src/RecipeContent.tsx");
+const { RecipeSupplies } = await import("../src/RecipeSupplies.tsx");
+const { ingredientIcon, ingredientIllustrations } = await import("../src/ingredients.ts");
 const { default: CookMode } = await import("../src/CookMode.tsx");
 const render = recipe => renderToStaticMarkup(React.createElement(RecipeContent, { recipe, renderImage: (digest, alt) => React.createElement("img", { src: `/test/${digest}`, alt }) }));
 
-test("every seasoning alias uses an existing local illustration with resolved references", () => {
-  const sprite = readFileSync(new URL("../src/seasoning-icons.svg", import.meta.url), "utf8");
+function checkSprite(file, expected) {
+  const sprite = readFileSync(new URL("../src/" + file, import.meta.url), "utf8");
   const ids = [...sprite.matchAll(/\bid="([^"]+)"/g)].map(m => m[1]);
   assert.equal(new Set(ids).size, ids.length);
   const symbols = [...sprite.matchAll(/<symbol id="([^"]+)"/g)].map(m => m[1]);
-  assert.deepEqual(symbols.sort(), [...Object.keys(illustrations), "other"].sort());
+  assert.deepEqual(symbols.sort(), expected.sort());
   for (const m of sprite.matchAll(/(?:href="|url\()#([\w-]+)/g)) assert.ok(ids.includes(m[1]), m[1]);
   assert.doesNotMatch(sprite, /<script|href="(?!#)|url\((?!#)/i);
+}
+
+test("every seasoning alias uses an existing local illustration with resolved references", () => {
+  checkSprite("seasoning-icons.svg", [...Object.keys(illustrations), "other"]);
   for (const [icon, words] of Object.entries(illustrations)) {
-    for (const name of words.split(" ")) assert.equal(seasoningTray([{name}])[0].icon, icon, name);
+    for (const name of words.split(" ")) {
+      assert.equal(seasoningTray([{name}])[0].icon, icon, name);
+      assert.equal(ingredientIcon(name), "seasoning-icons.svg#" + icon, name);
+    }
   }
+});
+
+test("ingredient illustrations match whole names and preserve the distinct seasoning palette", () => {
+  checkSprite("ingredient-icons.svg", Object.keys(ingredientIllustrations));
+  for (const [icon, words] of Object.entries(ingredientIllustrations)) {
+    for (const name of words.split(" ")) assert.equal(ingredientIcon(name), "ingredient-icons.svg#" + icon, name);
+  }
+  assert.equal(ingredientIcon(" 土豆（去皮前） "), "ingredient-icons.svg#potato");
+  assert.equal(ingredientIcon("排骨(焯水)"), "ingredient-icons.svg#ribs");
+  assert.equal(ingredientIcon("排骨酱"), "seasoning-icons.svg#ribsauce");
+  assert.equal(ingredientIcon("洋葱"), "ingredient-icons.svg#onionBulb");
+  assert.equal(ingredientIcon("葱"), "seasoning-icons.svg#onion");
+  assert.equal(ingredientIcon("姜米"), "seasoning-icons.svg#ginger");
+  assert.equal(ingredientIcon("鸡蛋清"), "ingredient-icons.svg#white");
+  assert.equal(ingredientIcon("鸡汤"), "seasoning-icons.svg#broth");
+  assert.equal(seasoningTray([{name:"土豆"}])[0].icon, "other");
+  for (const name of [undefined, null, "", "toString", "鸡子", "鸡蛋或豆腐", "土豆泥酱", "鸡蛋（破损", "蒜香排骨", "https://example.org/#egg"]) {
+    assert.equal(ingredientIcon(name), undefined, name);
+  }
+});
+
+test("inline food icons preserve doses, stages, editing and the plain-text fallback", () => {
+  const recipe = { ingredients: [
+    {name:"鸡蛋（打散）", amount:"2个", stage:"蛋液",note:"先蒸一半"},
+    {name:"特色配菜<script>", amount:"一小把"}, {name:"鸡蛋", stage:"收尾"}, {name:"葱", amount:"10克"},
+  ] };
+  const original = structuredClone(recipe);
+  const show = props => renderToStaticMarkup(React.createElement(RecipeSupplies, {recipe, ...props}));
+  const html = show({multiplier:1.5});
+  assert.equal(html.match(/class="ingredientIcon"/g)?.length, 3);
+  assert.equal(html.match(/aria-hidden="true" focusable="false"/g)?.length, 3);
+  assert.match(html, /#egg.*鸡蛋（打散）.*蛋液.*3个.*特色配菜&lt;script&gt;.*一小把.*原方.*#egg.*鸡蛋.*收尾.*#onion.*葱.*15克.*先蒸一半/);
+  assert.doesNotMatch(html, /<button|#other|<script>|适量|<input/);
+  const owner = show({editAmount:()=>{},pending:new Set(["ingredients:2"])});
+  assert.equal(owner.match(/<button/g)?.length, 4);
+  assert.equal(owner.match(/class="needsCheck"/g)?.length, 1);
+  assert.match(owner, /修改鸡蛋用量，收尾，待核对/);
+  assert.deepEqual(recipe, original);
 });
 
 test("seasoning pictures never decide identity, doses or the original indices", () => {
@@ -313,6 +360,8 @@ test("offline transcript notes keep verbatim quotes and link to the right video 
   assert.match(html, /起锅/);
   assert.equal(html.match(/class="needsCheck"/g)?.length, 2);
   assert.doesNotMatch(html, /<b>/);
-  assert.doesNotMatch(render({ ...recipe, source_url: "javascript:alert(1)" }), /href=|javascript:/);
+  const unsafeSource = render({ ...recipe, source_url: "javascript:alert(1)" });
+  assert.doesNotMatch(unsafeSource, /<a\b|javascript:/i);
+  assert.deepEqual(unsafeSource.match(/href="[^"]*"/g), ['href="ingredient-icons.svg#egg"']);
   assert.doesNotMatch(render({ ...recipe, reading_suggestion: true }), /另有一份|对照字幕|第0行/);
 });

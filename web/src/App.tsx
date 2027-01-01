@@ -672,10 +672,19 @@ function MealView({ meal, recipes, inventory, browse, plans, device, server, enq
         <div className="mealDishBody">
           <div className="dishHeading"><div><h2>{recipe ? <button className="mealRecipeLink" onClick={() => onOpenRecipe(recipe.id)}>{recipe.title} <span>详情 ›</span></button> : recipeId}</h2><strong>{quantity.toFixed(1)} 份</strong></div>{phase !== "ordering" && (isChef ? <div className="dishStageAction">{completed && <span>本阶段已完成</span>}<button disabled={stagePending} className={`stageToggle ${completed ? "done" : ""}`} onClick={() => void enqueue({ ...mealOp("set_dish_stage_completed", meal, { recipe_id: recipeId, stage: phase, completed: !completed }), entity_type: "meal_dish_state" })}>{stagePending ? "同步中…" : completed ? "撤销完成" : phase === "prep" ? "备餐完成" : phase === "cooking" ? "烹饪完成" : "已上桌"}</button></div> : <span className={`guestDishStatus ${completed ? "done" : ""}`}>{completed ? "已完成" : "主厨进行中"}</span>)}</div>
           {phase === "ordering" && selections.map(item => <div className="person" key={item.device_id}><small>{item.device_name} {item.quantity} 份{item.note ? ` · ${item.note}` : ""}</small><button onClick={() => void enqueue(mealOp("add_quantity", meal, { recipe_id: recipeId, device_id: item.device_id, quantity: -.5 }))}>−</button><button onClick={() => void enqueue(mealOp("add_quantity", meal, { recipe_id: recipeId, device_id: item.device_id, quantity: .5 }))}>＋</button><button onClick={() => void enqueue(mealOp("remove_selection", meal, { recipe_id: recipeId, device_id: item.device_id }))}>×</button><input defaultValue={item.note} placeholder="备注" onBlur={event => void enqueue(mealOp("set_note", meal, { recipe_id: recipeId, device_id: item.device_id, note: event.target.value }))} /></div>)}
-          {phase === "prep" && <div className="stageContent"><h3>准备事项</h3>{recipe?.prep_items?.length ? <ul>{recipe.prep_items.map((item, index) => <li key={index}>{item}</li>)}</ul> : <p>暂无单独备餐事项，请按食材清单准备。</p>}{recipe && <details open={!completed}><summary>查看食材和调料</summary><RecipeSupplies recipe={recipe} multiplier={quantity}/></details>}</div>}
           {phase === "cooking" && <div className="stageContent"><h3>烹饪步骤</h3>{!!recipe?.steps?.length && <button className="lightButton" onClick={() => onOpenRecipe(recipe.id, "cook")}>烹饪模式</button>}{recipe?.steps?.length ? <details className="cookingSteps" open={!completed}><summary>共 {recipe.steps.length} 步</summary><ol>{recipe.steps.map((step, index) => <li key={index}><b>{step.title || `第 ${index + 1} 步`}</b><span>{step.action || "按菜谱完成此步骤"}</span>{(step.heat || step.duration) && <small>{[step.heat, step.duration].filter(Boolean).join(" · ")}</small>}</li>)}</ol></details> : <p>暂无详细步骤，请按已有菜谱说明完成。</p>}</div>}
           {phase === "serving" && <div className="stageContent servingInfo">{recipe && <button className="lightButton" onClick={() => onOpenRecipe(recipe.id, "practice")}>记下这次做法</button>}<p>共 {quantity.toFixed(1)} 份 · {selections.map(item => item.device_name).join("、")}</p>{selections.some(item => item.note) && <small>{selections.map(item => item.note).filter(Boolean).join("；")}</small>}</div>}
         </div>
+        {phase === "prep" && <div className="stageContent">
+          <h3>准备事项</h3>
+          {recipe?.prep_items?.length
+            ? <ul>{recipe.prep_items.map((item, index) => <li key={index}>{item}</li>)}</ul>
+            : <p>暂无单独备餐事项，请按食材清单准备。</p>}
+          {recipe && <details open={!completed}>
+            <summary>查看食材和调料</summary>
+            <RecipeSupplies recipe={recipe} multiplier={quantity}/>
+          </details>}
+        </div>}
         {phase === "ordering" && <div className="controls"><button onClick={() => void enqueue(mealOp("add_quantity", meal, { recipe_id: recipeId, quantity: 1 }))}>我也要</button></div>}
       </article>;
     })}
