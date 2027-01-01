@@ -1,11 +1,7 @@
-import type { ReactNode } from "react";
+import type { ReactNode, Ref } from "react";
 import type { FrameNote, Recipe, TranscriptNote } from "./sync";
-
-// Only shorten a single approximate measure. Keep the verbatim value in the review and title.
-export function readingAmount(amount: string): string {
-  const match = /^(?:大概|大约|差不多)(?:就是放个|就是个|就是|这里有个|搁了有|放个|倒个|有|是|的话就是)?((?:\d+(?:\.\d+)?|[一二三四五六七八九十百千万半两]+)(?:千克|公斤|克|斤|两|毫升|升|kg|g|ml|小勺|大勺|勺半|勺))(?:左右|的样子)?$/i.exec(amount);
-  return match ? `约${match[1]}` : amount;
-}
+import { RecipeSupplies } from "./RecipeSupplies";
+export { readingAmount } from "./RecipeSupplies";
 
 export function noteReference(note: FrameNote) {
   const pages = [...new Set(note.frames.map(frame => frame.page).filter(page => page != null))];
@@ -123,12 +119,13 @@ export function ReadingNotes({ points, book, scaled, className, collapsed }: {
   </details>;
 }
 
-export function RecipeContent({ recipe, renderImage, compact, editAmount }: {
-  compact?: boolean; editAmount?: (field: string) => void; recipe: Recipe; renderImage?: (digest: string, alt: string) => ReactNode }) {
+export function RecipeContent({ recipe, renderImage, compact, editAmount, stepsHeading }: {
+  compact?: boolean; editAmount?: (field: string) => void; recipe: Recipe;
+  stepsHeading?: Ref<HTMLHeadingElement>; renderImage?: (digest: string, alt: string) => ReactNode }) {
   const issues = originalIssues(recipe, recipe.pending_item_ids);
   const info = !recipe.kitchen_edition && Boolean(recipe.reading_suggestion) === Boolean(recipe.dish_info?.based_on_reading || recipe.dish_info?.checked_for_reading) ? recipe.dish_info : undefined;
   const names = (recipe.ingredients || []).map(item => item.name).filter(Boolean);
-  const summary = info?.summary || (!recipe.kitchen_edition && !recipe.reading_suggestion && recipe.summary) || (names.length ? `主要用料：${names.join("、")}。` : "这道菜暂时没有单独的介绍，可查看下方做法。");
+  const summary = info?.summary || (!recipe.kitchen_edition && !recipe.reading_suggestion && recipe.summary) || (names.length ? `主要用料：${names.join("、")}。` : "这道菜暂时没有单独的介绍。");
   const method = info?.method || (recipe.steps || []).map(step => step.title || step.action).filter(Boolean).slice(0, 4).join(" → ");
   const source = safeSourceUrl(recipe.source_url);
   const images = (recipe.steps || []).map((step, index) => {
@@ -137,9 +134,14 @@ export function RecipeContent({ recipe, renderImage, compact, editAmount }: {
       .map(asset => asset.sha256) || [];
     return [...new Set([step.image_sha256, ...extra])];
   });
+  const cover = recipe.cover_image_sha256 || recipe.assets?.find(asset => asset.kind === "recipe_cover")?.sha256;
+  const firstUse = new Map<string, number>();
+  images.forEach((group, index) => group.forEach(digest => {
+    if (!firstUse.has(digest)) firstUse.set(digest, index);
+  }));
   function illustrations(index: number, alt: string) {
     return images[index].map((digest, pos) => {
-      const first = images.findIndex(group => group.includes(digest));
+      const first = firstUse.get(digest)!;
       const picture = renderImage?.(digest, images[index].length > 1 ? `${alt}（图 ${pos + 1}）` : alt);
       if (!picture) return null;
       return first < index
@@ -158,6 +160,19 @@ export function RecipeContent({ recipe, renderImage, compact, editAmount }: {
       {sourceLink}
     </>;
   }
+  const introduction = <details className="dishAbout" open={!compact}>
+    <summary>简介和做法概览</summary>
+    <section className="dishIntroduction" aria-labelledby="dish-introduction-heading">
+      <h2 id="dish-introduction-heading">菜品简介</h2>
+      {compact && cover && renderImage && <div className="aboutCover">
+        {renderImage(cover, recipe.title)}
+        {recipe.cover_source_kind === "ai_generated" && <small>AI 生成示意图 · 非实拍</small>}
+      </div>}
+      <p>{summary}</p>
+      {method && <><h3>做法概览</h3><p>{method}</p></>}
+      {(info?.summary || info?.method) && <small className="informationSource">{info.checked_for_reading ? "AI 已对照当前整理稿核对这份介绍。" : info.source_note || "AI 根据本菜谱整理。"}</small>}
+    </section>
+  </details>;
   return <>
     {!recipe.reading_suggestion && <FrameNotes notes={recipe.frame_notes} className="dishTips"/>}
     {!recipe.reading_suggestion && <TranscriptNotes notes={recipe.transcript_notes} source={source} className="dishTips"/>}
@@ -166,40 +181,36 @@ export function RecipeContent({ recipe, renderImage, compact, editAmount }: {
       <strong>{recipe.kitchen_edition ? "底稿说明" : "AI 整理稿"}</strong>
       <ReadingNotes collapsed={compact} key={recipe.id} points={recipe.uncertain_points} book={recipe.source_url?.startsWith("pdf:")}/>
     </section>}
-    <details className="dishAbout" open={!compact}>
-      <summary>简介和做法概览</summary>
-    <section className="dishIntroduction" aria-labelledby="dish-introduction-heading">
-      <h2 id="dish-introduction-heading">菜品简介</h2><p>{summary}</p>
-      {method && <><h3>做法概览</h3><p>{method}</p></>}
-      {(info?.summary || info?.method) && <small className="informationSource">{info.checked_for_reading ? "AI 已对照当前整理稿核对这份介绍。" : info.source_note || "AI 根据本菜谱整理，详细用料与步骤见下方。"}</small>}
-    </section>
-    </details>
-    <section className="dishIngredients" aria-labelledby="dish-ingredients-heading">
-      <h2 id="dish-ingredients-heading">用料</h2>
-      <div className="ingredientGroups">{([['主要食材', 'ingredients'], ['调料', 'seasonings']] as const).map(([label, key]) => recipe[key]?.length ? <div key={key}><h3>{label}</h3><ul>{recipe[key].map((item, index) => {
-        const amount = recipe.reading_suggestion && item.amount ? readingAmount(item.amount) : item.amount;
-        return <li key={index}><span>{item.name || "未命名用料"}
-          {issues.items.has(`${key}:${index}`) && <small className="needsCheck">待核对</small>}
-          {(item.stage || item.note) && <small className="ingredientNote">{[item.stage, item.note].filter(Boolean).join(" · ")}</small>}
-        </span>
-          {editAmount ? <button className="amountEdit" aria-label={"修改" + item.name + "用量"} onClick={() => editAmount(key + index)}>
-            {amount || "记用量"} <small>↗</small></button> : amount && <b title={item.amount !== amount ? item.amount : undefined}>{amount}</b>}</li>;
-      })}</ul></div> : null)}</div>
+    {!compact && introduction}
+    <section className="dishIngredients" aria-label="用料">
+      <RecipeSupplies recipe={recipe} pending={issues.items} editAmount={editAmount}/>
       {!recipe.ingredients?.length && !recipe.seasonings?.length && <p className="hint">这道菜暂时没有用料清单。</p>}
       {Boolean(recipe.tools?.length) && <p className="dishTools">工具：{recipe.tools!.join("、")}</p>}
     </section>
     {Boolean(recipe.prep_items?.length) && <section><h2>动手之前</h2><ul>{recipe.prep_items!.map((item, index) => <li key={index}>{item}</li>)}</ul></section>}
-    <section aria-labelledby="dish-steps-heading"><h2 id="dish-steps-heading">详细做法</h2>
-      {recipe.steps?.length ? <ol className="recipeSteps">{recipe.steps.map((step, index) => <li key={index}>
-        <span className="stepNumber" aria-hidden="true">{index + 1}</span><div><h3>{step.title || `第 ${index + 1} 步`}
-          {issues.items.has(`steps:${index}`) && <small className="needsCheck">待核对</small>}</h3>
-          {step.action && <p>{step.action}</p>}{(step.heat || step.duration) && <p className="stepTiming">{[step.heat, step.duration].filter(Boolean).join(" · ")}</p>}
-          {step.tips && <p className="stepTip">提示：{step.tips}</p>}
-          {illustrations(index, `${recipe.title}：${step.title || `第 ${index + 1} 步`}`)}
-          {step.image_sha256 && renderImage && step.screenshot_page && <small>原书摘图 · PDF 第 {step.screenshot_page} 页</small>}
-        </div></li>)}</ol> : <p className="hint">这道菜暂时没有详细步骤。</p>}
+    <section className="dishMethod" aria-labelledby="dish-steps-heading">
+      <h2 id="dish-steps-heading" ref={stepsHeading} tabIndex={-1}>详细做法{compact && !!recipe.steps?.length && <small>共 {recipe.steps.length} 步</small>}</h2>
+      {recipe.steps?.length ? <ol className="recipeSteps">{recipe.steps.map((step, index) => {
+        const pictures = illustrations(index, `${recipe.title}：${step.title || `第 ${index + 1} 步`}`);
+        const beside = compact && renderImage && !step.screenshot_page && pictures.length === 1
+          && firstUse.get(images[index][0]) === index;
+        return <li key={index}>
+          <span className="stepNumber" aria-hidden="true">{index + 1}</span>
+          <div>
+            <h3>{step.title || `第 ${index + 1} 步`}
+              {issues.items.has(`steps:${index}`) && <small className="needsCheck">待核对</small>}</h3>
+            {beside && <div className="stepPhoto">{pictures}</div>}
+            {step.action && <p>{step.action}</p>}
+            {(step.heat || step.duration) && <p className="stepTiming">{[step.heat, step.duration].filter(Boolean).join(" · ")}</p>}
+            {step.tips && <p className="stepTip">提示：{step.tips}</p>}
+            {!beside && pictures}
+            {step.image_sha256 && renderImage && step.screenshot_page && <small>原书摘图 · PDF 第 {step.screenshot_page} 页</small>}
+          </div>
+        </li>;
+      })}</ol> : <p className="hint">这道菜暂时没有详细步骤。</p>}
     </section>
     {Boolean(recipe.summary_tips?.length) && <section className="dishTips"><h2>烹饪小贴士</h2><ul>{recipe.summary_tips!.map((tip, index) => <li key={index}>{tip}</li>)}</ul></section>}
+    {compact && introduction}
     {(info?.background || info?.origin || info?.sources?.length || info?.warnings?.length || ["failed", "no_results"].includes(info?.search_status || "")) && <details className="dishBackground"><summary>延伸了解</summary><p className="informationSource">以下是外部参考，尚未核实与这份菜谱的对应关系。</p>{info?.search_status === "failed" && <p className="informationSource">这次未能查询外部资料，菜谱用料与做法仍可查看。</p>}{info?.search_status === "no_results" && <p className="informationSource">暂时没有找到可供参考的外部资料。</p>}{info?.background && <p>{info.background}</p>}{info?.origin && <p>{info.origin}</p>}{info?.sources?.map((item, index) => {
       const url = safeSourceUrl(item.url);
       return <div className="referenceSource" key={index}>{url ? <a href={url} target="_blank" rel="noreferrer">{item.title || "查看参考来源"} ↗</a> : <b>{item.title || "参考信息"}</b>}<small className="informationSource">{item.match_status === "possible_match" ? "可能相关，尚待核实" : "可能不是同一道菜，未采用其历史内容"}</small>{item.excerpt && <p>{item.excerpt}</p>}</div>;

@@ -12,40 +12,41 @@
 .cookTop,.finalTop{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:calc(env(safe-area-inset-top) + 8px) 14px 8px}
 .cookTop .cookTitle{font-size:17px;overflow:hidden;display:block;white-space:nowrap;text-overflow:ellipsis}
 .cookTop>button:not(.cookTitle){flex:none;background:#eef1e9}
-.cookStage progress{display:block;flex:none;height:5px;width:100%;background:#efede4;border:none;accent-color:#b9542d}
-.cookStage progress::-webkit-progress-bar{background:#efede4}
-.cookStage progress::-webkit-progress-value{background:#b9542d}
 .cookContent,.finalContent{flex:1;min-height:0;overflow:auto;overscroll-behavior:contain;padding:18px clamp(16px,5vw,40px) 36px;overflow-wrap:anywhere}
-.cookTabs,.cookBottom,.cookScale,.finalBottom{display:flex;align-items:center;gap:8px}
-.cookTabs{margin-bottom:18px}
-.cookTabs button{font-size:14px;border-radius:30px;background:#f4f0e6;padding:6px 13px}
-.cookTabs button[aria-pressed=true]{background:#e1ebe0;color:#245544}
-.cookTabs .wakeToggle{font-size:12px;background:none;margin-left:auto;padding:0;color:var(--cook-muted)}
-.cookStep h2{font-size:clamp(26px,6vw,37px);font-family:"Songti SC","Noto Serif SC",serif;line-height:1.28;margin:0 0 12px}
-.cookAction{font-size:clamp(22px,5vw,30px);line-height:1.67;margin:8px 0 17px;color:#13211c}
-.cookCaption,.cookTip,.cookNotes,.cookNotice{font-size:15px;line-height:1.7;margin:12px 0;color:var(--cook-muted)}
-.cookTip,.cookNotice,.cookMatches{background:#f5efdf;padding:12px 16px;border-radius:14px;color:#604a2c;white-space:pre-wrap}
-.cookMatches{background:#eaf0e7;color:#214c3d;margin-bottom:16px}
-.cookMatches p{margin:6px 0 0;font-size:18px;font-weight:600;line-height:1.5}
-.cookTimes{display:flex;gap:8px;flex-wrap:wrap;margin-bottom:16px}
-.cookTimes button{font-size:17px;color:#fff6ea;background:#a84827;padding:10px 20px;min-height:48px}
-.cookImage{display:grid;gap:8px;color:var(--cook-green);text-decoration:none;margin-top:18px}
-.cookImage img,.modal .cookImage img{width:100%;max-height:40vh;display:block;object-fit:contain;border-radius:14px;background:#f0ede4}
-.cookImage small{font-size:14px}
+.cookContent{position:relative;padding-top:10px;overflow-anchor:none}
+.cookTop{border-bottom:1px solid var(--cook-line)}
+.cookBottom,.cookScale,.finalBottom,.cookMethodHeading{display:flex;align-items:center;gap:8px}
+.cookPantry{margin-bottom:18px;padding-bottom:18px;border-bottom:1px solid var(--cook-line)}
+.cookMethodHeading{justify-content:space-between;color:var(--cook-muted);font-size:14px;min-height:28px}
+.cookMethodHeading .wakeToggle{font-size:13px;padding:0 4px}
+.cookSteps{margin:0;padding:0;list-style:none}
+.cookStep{display:flow-root;padding:15px 0}
+.cookStep+.cookStep{border-top:1px solid var(--cook-line)}
+.cookStep h2{display:flex;align-items:baseline;gap:10px;font-size:clamp(21px,5vw,26px);line-height:1.35;margin:0 0 8px}
+.cookStep h2 span{display:inline-grid;place-items:center;flex:none;width:27px;height:27px;font-size:15px;border-radius:50%;color:white;background:var(--cook-green)}
+.cookAction{font-size:clamp(19px,4.8vw,23px);line-height:1.65;white-space:pre-line;margin:0;color:#13211c}
+.cookCaption,.cookTip,.cookNotes,.cookNotice{font-size:15px;line-height:1.65;margin:8px 0;color:var(--cook-muted)}
+.cookTip,.cookNotice{background:#f5efdf;padding:10px 13px;border-radius:12px;color:#604a2c;white-space:pre-wrap;clear:both}
+.cookDialog .cookNotice{font-size:14px;padding:4px 16px;margin:0;background:#f5efdf;border-radius:0}
+.cookMatches{clear:both;margin:8px 0 0;padding:7px 10px;border-radius:9px;background:#ebf1e7;color:#224c3d;font-size:15px;line-height:1.6}
+.cookMatches small{font-size:13px;margin-right:10px;color:#506551}
+.cookTimes{display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin-top:8px;clear:both}
+.cookTimes button{font-size:15px;color:#fff6ea;background:#a84827;padding:7px 13px;min-height:44px}
+.cookStep h2 a,.cookSource{color:var(--cook-green);font-size:14px;text-decoration:none;font-weight:500}
+.cookStep h2 a{margin-left:auto;flex:none;padding:7px 0 7px 6px}
+.cookImage{float:right;width:clamp(74px,23%,130px);aspect-ratio:3/4;margin:4px 0 6px 13px}
+.cookImage .lazyImage{margin:0;height:100%;border-radius:10px;background:#efeee6}
+.cookImage .lazyImage img{height:100%;object-fit:contain;border-radius:10px}
+.cookBookImage img{width:100%;height:auto}
 .cookNotes summary{cursor:pointer}
-.cookOptions,.cookSupplies>div{display:grid;gap:4px;background:#f5f1e6;border-radius:14px;padding:15px;margin-bottom:14px}
+.cookOptions{display:grid;gap:4px;background:#f5f1e6;padding:12px 16px;max-height:35%;overflow:auto}
 .cookOptions button{justify-content:space-between;text-align:left;font-size:16px;border-bottom:1px solid var(--cook-line);border-radius:0}
 .cookScale{margin-bottom:14px}
 .cookScale button{background:#e3eae0;min-width:44px;font-size:20px}
 .cookScale b{margin-right:auto}
-.cookSupplies label{display:flex;align-items:center;gap:8px;min-height:42px;font-size:16px;line-height:1.45;cursor:pointer}
-.cookSupplies label strong{text-align:right;margin-left:auto;font-weight:550;max-width:48%}
-.cookSupplies label small{display:block;font-size:12px;color:#645c52}
-.cookSupplies label.isChecked{color:#778077;text-decoration:line-through}
-.cookSupplies input[type=checkbox]{height:22px;width:22px;accent-color:#215840;flex:none;margin:0}
-.cookContent textarea{width:100%;font-size:18px;border:1px solid #aac3ae;border-radius:12px;padding:13px}
+.cookStage textarea{font:inherit;font-size:17px;margin:8px 16px;border:1px solid #aac3ae;border-radius:12px;padding:12px}
 .cookBottom,.finalBottom{border-top:1px solid var(--cook-line);padding:12px 16px calc(env(safe-area-inset-bottom) + 12px);background:#fffdf7}
 .cookBottom button,.finalBottom button{flex:1;min-height:52px;background:#eaf0e7;font-size:16px;padding:8px}
 .cookBottom .cookNext,.finalBottom .cookNext{flex:1.38;color:white;background:var(--cook-green);font-size:18px}
 @media(min-width:780px){.cookDialog,.finalDialog{height:94dvh;border-radius:24px}}
-@media(max-width:350px){.cookBottom button,.cookBottom .cookNext{font-size:14px}.cookTabs button{padding:4px 8px;font-size:13px}}
+@media(max-width:350px){.cookBottom button,.cookBottom .cookNext{font-size:14px}.cookBottom{gap:5px;padding-inline:10px}.cookBottom button{padding-inline:4px}}

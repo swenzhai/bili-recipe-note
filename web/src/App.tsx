@@ -9,7 +9,8 @@ import { useKitchen, type Kitchen } from "./useKitchen";
 import { localDate, newUuid, type Filter, type Sort } from "./kitchen";
 import { Icon, Stars } from "./RecipeControls";
 import { Shopping } from "./Shopping";
-import CookMode, { Supplies } from "./CookMode";
+import CookMode from "./CookMode";
+import { RecipeSupplies } from "./RecipeSupplies";
 import FinalEditor from "./FinalEditor";
 import PortableRecipe from "./PortableRecipe";
 import "./kitchen.css";
@@ -671,8 +672,8 @@ function MealView({ meal, recipes, inventory, browse, plans, device, server, enq
         <div className="mealDishBody">
           <div className="dishHeading"><div><h2>{recipe ? <button className="mealRecipeLink" onClick={() => onOpenRecipe(recipe.id)}>{recipe.title} <span>详情 ›</span></button> : recipeId}</h2><strong>{quantity.toFixed(1)} 份</strong></div>{phase !== "ordering" && (isChef ? <div className="dishStageAction">{completed && <span>本阶段已完成</span>}<button disabled={stagePending} className={`stageToggle ${completed ? "done" : ""}`} onClick={() => void enqueue({ ...mealOp("set_dish_stage_completed", meal, { recipe_id: recipeId, stage: phase, completed: !completed }), entity_type: "meal_dish_state" })}>{stagePending ? "同步中…" : completed ? "撤销完成" : phase === "prep" ? "备餐完成" : phase === "cooking" ? "烹饪完成" : "已上桌"}</button></div> : <span className={`guestDishStatus ${completed ? "done" : ""}`}>{completed ? "已完成" : "主厨进行中"}</span>)}</div>
           {phase === "ordering" && selections.map(item => <div className="person" key={item.device_id}><small>{item.device_name} {item.quantity} 份{item.note ? ` · ${item.note}` : ""}</small><button onClick={() => void enqueue(mealOp("add_quantity", meal, { recipe_id: recipeId, device_id: item.device_id, quantity: -.5 }))}>−</button><button onClick={() => void enqueue(mealOp("add_quantity", meal, { recipe_id: recipeId, device_id: item.device_id, quantity: .5 }))}>＋</button><button onClick={() => void enqueue(mealOp("remove_selection", meal, { recipe_id: recipeId, device_id: item.device_id }))}>×</button><input defaultValue={item.note} placeholder="备注" onBlur={event => void enqueue(mealOp("set_note", meal, { recipe_id: recipeId, device_id: item.device_id, note: event.target.value }))} /></div>)}
-          {phase === "prep" && <div className="stageContent"><h3>准备事项</h3>{recipe?.prep_items?.length ? <ul>{recipe.prep_items.map((item, index) => <li key={index}>{item}</li>)}</ul> : <p>暂无单独备餐事项，请按食材清单准备。</p>}{recipe && <details open={!completed}><summary>查看食材和调料</summary><Supplies recipe={recipe} multiplier={quantity}/></details>}</div>}
-          {phase === "cooking" && <div className="stageContent"><h3>烹饪步骤</h3>{!!recipe?.steps?.length && <button className="lightButton" onClick={() => onOpenRecipe(recipe.id, "cook")}>逐步烹饪</button>}{recipe?.steps?.length ? <details className="cookingSteps" open={!completed}><summary>{completed ? "已收起步骤" : `展开查看 ${recipe.steps.length} 个步骤`}</summary><ol>{recipe.steps.map((step, index) => <li key={index}><b>{step.title || `第 ${index + 1} 步`}</b><span>{step.action || "按菜谱完成此步骤"}</span>{(step.heat || step.duration) && <small>{[step.heat, step.duration].filter(Boolean).join(" · ")}</small>}</li>)}</ol></details> : <p>暂无详细步骤，请按已有菜谱说明完成。</p>}</div>}
+          {phase === "prep" && <div className="stageContent"><h3>准备事项</h3>{recipe?.prep_items?.length ? <ul>{recipe.prep_items.map((item, index) => <li key={index}>{item}</li>)}</ul> : <p>暂无单独备餐事项，请按食材清单准备。</p>}{recipe && <details open={!completed}><summary>查看食材和调料</summary><RecipeSupplies recipe={recipe} multiplier={quantity}/></details>}</div>}
+          {phase === "cooking" && <div className="stageContent"><h3>烹饪步骤</h3>{!!recipe?.steps?.length && <button className="lightButton" onClick={() => onOpenRecipe(recipe.id, "cook")}>烹饪模式</button>}{recipe?.steps?.length ? <details className="cookingSteps" open={!completed}><summary>共 {recipe.steps.length} 步</summary><ol>{recipe.steps.map((step, index) => <li key={index}><b>{step.title || `第 ${index + 1} 步`}</b><span>{step.action || "按菜谱完成此步骤"}</span>{(step.heat || step.duration) && <small>{[step.heat, step.duration].filter(Boolean).join(" · ")}</small>}</li>)}</ol></details> : <p>暂无详细步骤，请按已有菜谱说明完成。</p>}</div>}
           {phase === "serving" && <div className="stageContent servingInfo">{recipe && <button className="lightButton" onClick={() => onOpenRecipe(recipe.id, "practice")}>记下这次做法</button>}<p>共 {quantity.toFixed(1)} 份 · {selections.map(item => item.device_name).join("、")}</p>{selections.some(item => item.note) && <small>{selections.map(item => item.note).filter(Boolean).join("；")}</small>}</div>}
         </div>
         {phase === "ordering" && <div className="controls"><button onClick={() => void enqueue(mealOp("add_quantity", meal, { recipe_id: recipeId, quantity: 1 }))}>我也要</button></div>}
@@ -704,6 +705,7 @@ function RecipeDetail({ recipe, practices, server, token, close, submit, canOrde
 }) {
   const dialog = useRef<HTMLDialogElement>(null);
   const practice = useRef<HTMLDetailsElement>(null);
+  const stepsHeading = useRef<HTMLHeadingElement>(null);
   const [mounted, setMounted] = useState(false);
   const [editing, setEditing] = useState<{ focus?: string; seed?: string }>();
   const [saving, setSaving] = useState(false);
@@ -785,13 +787,22 @@ function RecipeDetail({ recipe, practices, server, token, close, submit, canOrde
             <button onClick={() => timers()}><Icon name="clock" size={17}/>计时</button>
           </div>
         </div>
-        {cover && <div className="detailCover"><AuthenticatedImage digest={cover} server={server} token={token} alt={recipe.title}/></div>}
         <div className="detailBody">
-          <div className="detailByline"><Readiness recipe={recipe} meta={meta}/>
-            <small>{recipe.creator_name || recipe.uploader}</small>
-            {recipe.cover_source_kind === "ai_generated" && <small>AI 生成示意图 · 非实拍</small>}
+          <div className="detailHeading">
+            {cover && <div className="detailCover"><AuthenticatedImage digest={cover} server={server} token={token} size={320} alt={recipe.title}/></div>}
+            <div className="dishIdentity">
+              <h1 id="recipe-detail-title">{recipe.title}</h1>
+              <div className="detailByline"><Readiness recipe={recipe} meta={meta}/>
+                <small>{recipe.creator_name || recipe.uploader}</small>
+                {recipe.cover_source_kind === "ai_generated" && <small>AI 生成示意图 · 非实拍</small>}
+              </div>
+            </div>
+            {hasSteps && !recipe.summary_only && <button type="button" className="jumpToMethod" aria-controls="dish-steps-heading"
+              onClick={() => {
+                stepsHeading.current?.focus({ preventScroll: true });
+                stepsHeading.current?.scrollIntoView({ block: "start" });
+              }}>看做法 <Icon name="arrow" size={16}/></button>}
           </div>
-          <h1 id="recipe-detail-title">{recipe.title}</h1>
           <div className="dishMeta">{[recipe.category, recipe.cuisine, recipe.total_time, recipe.servings, recipe.difficulty].filter(Boolean)
             .map((value, i) => <span key={i}>{value}</span>)}</div>
           <Stars title={recipe.title} large rating={meta.rating} disabled={!kitchen.ready}
@@ -804,6 +815,9 @@ function RecipeDetail({ recipe, practices, server, token, close, submit, canOrde
                 meta.verdict === "reference" ? "底稿仅供参考，开做前请查看整理说明。" : "原稿仍有疑点，已保留来源。"}
               {kitchen.owner && <a href={"/admin/recipes/" + encodeURIComponent(recipe.id)}>核对来源 ↗</a>}
             </div>}
+          {recipe.summary_only ? <p role="status">正在加载详细做法，连接恢复后会自动重试…</p> :
+            <RecipeContent compact recipe={recipe} renderImage={image} stepsHeading={stepsHeading}
+              editAmount={kitchen.owner ? focus => setEditing({ focus }) : undefined}/>}
           {meta.pending && kitchen.owner && <QuestionPanel id={recipe.id} refresh={reload}/>}
           <div className="practiceShortcuts">
             <button onClick={() => setMode("practice")}>记心得{meta.times ? " · 做过 " + meta.times + " 次" : ""}</button>
@@ -817,9 +831,6 @@ function RecipeDetail({ recipe, practices, server, token, close, submit, canOrde
           {meta.last && <button className="lastPractice" onClick={() => setMode("practice")}>
             <b>上次心得 · {meta.last.cooked_on}</b><span>{meta.last.notes}</span>
           </button>}
-          {recipe.summary_only ? <p role="status">正在加载详细做法，连接恢复后会自动重试…</p> :
-            <RecipeContent compact recipe={recipe} renderImage={image}
-              editAmount={kitchen.owner ? focus => setEditing({ focus }) : undefined}/>}
           <details ref={practice} className="practiceDetails" open={mode === "practice"}
             onToggle={e => { if (e.currentTarget.open) setMode("practice"); else if (mode === "practice") setMode("detail"); }}>
             <summary>实践心得{practices.length ? " · " + practices.length : ""}<span>记录这次下厨</span></summary>

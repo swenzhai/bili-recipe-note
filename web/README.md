@@ -60,7 +60,8 @@ corepack pnpm@12.6.0 dev
 `/` 打开首页，`/?view=menu`、`/?view=meal`、`/?view=mine` 直达菜谱、本餐和我的页面。`/?owner=1` 可以使用管理员登录，服务端按当前会话确认管理员身份。浏览器支持时可添加到主屏幕。离线使用先保存菜谱详情的独立 HTML 文件，最多附 12 张图、6 MiB 图片，或将本餐清单存为文本。已保存的文件独立于登录会话和菜单后续更新。
 
 - `Cookbook.tsx` 和 `kitchen.ts` 管理首页推荐、食材与时间搜索、星级筛选。“想做”、喜爱程度、本餐和实践效果相互独立。`useKitchen.ts` 按身份拉取 `/api/v1/kitchen` 的可见状态和偏好，菜单未变时只传偏好增量。菜单版本不匹配时暂不展示底稿判断。断网后重试会校验版本与备份恢复标识。
-- `Shopping.tsx`、`CookMode.tsx` 和 `KitchenTimers.tsx` 处理采购分组、步骤切换、进度与计时。采购勾选和烹饪进度保存在浏览器本地，计时和常亮受设备权限与后台策略限制。
+- 菜谱详情、本餐备料和烹饪模式共用 `RecipeSupplies.tsx`。`seasonings.ts` 按名称匹配 `seasoning-icons.svg` 中的插图。用途和用量按原条目保留，图标相同的不同调料仍分开列出，未匹配的调料使用通用图标。
+- `Shopping.tsx`、`CookMode.tsx` 和 `KitchenTimers.tsx` 处理采购分组、连续阅读和计时。烹饪时所有步骤在同一页，滚动自动记录位置，临时查看用料会保留刚才的步骤。采购勾选和烹饪进度保存在浏览器本地，计时和常亮受设备权限与后台策略限制。
 - `FinalEditor.tsx` 与 `QuestionPanel.tsx` 同时供手机与管理端使用。管理员通过 `/api/admin/v1/recipes/{id}/final` 保存、重置或恢复家用版，通过 `/api/admin/v1/kitchen/questions` 查看原稿中待核实的问题。暂存家用版草稿使用当前标签页的 `sessionStorage`。
 - 服务器同步数据库的 `kitchen_preferences`、`kitchen_editions` 和 `kitchen_answers` 分别保存偏好、个人配方历史和个人选择。家用版保存后随菜单修订发布。后台重建索引时合并未冲突的修改，冲突项以个人修改为准并提示对照，不会将其记为 AI 审核通过。
 

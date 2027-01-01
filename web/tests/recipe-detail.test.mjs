@@ -1,17 +1,105 @@
 import assert from "node:assert/strict";
-import { readFile } from "node:fs/promises";
+import { readFileSync } from "node:fs";
 import test from "node:test";
 import React from "react";
 import { renderToStaticMarkup } from "react-dom/server";
-import ts from "typescript";
 import { createMenuIndex, recipeOrderCategories, recipeSearchText } from "../src/menu.ts";
+import { illustrations, seasoningTray } from "../src/seasonings.ts";
+import { cookSignature, stepAmounts } from "../src/kitchen.ts";
+import "./views.mjs";
 
-const source = await readFile(new URL("../src/RecipeContent.tsx", import.meta.url), "utf8");
-const compiled = ts.transpileModule(source, {
-  compilerOptions: { jsx: ts.JsxEmit.ReactJSX, module: ts.ModuleKind.ESNext, target: ts.ScriptTarget.ES2022 },
-}).outputText.replace('"react/jsx-runtime"', JSON.stringify(import.meta.resolve("react/jsx-runtime")));
-const { RecipeContent, safeSourceUrl, readingAmount } = await import(`data:text/javascript;base64,${Buffer.from(compiled).toString("base64")}`);
+const { RecipeContent, safeSourceUrl, readingAmount } = await import("../src/RecipeContent.tsx");
+const { default: CookMode } = await import("../src/CookMode.tsx");
 const render = recipe => renderToStaticMarkup(React.createElement(RecipeContent, { recipe, renderImage: (digest, alt) => React.createElement("img", { src: `/test/${digest}`, alt }) }));
+
+test("every seasoning alias uses an existing local illustration with resolved references", () => {
+  const sprite = readFileSync(new URL("../src/seasoning-icons.svg", import.meta.url), "utf8");
+  const ids = [...sprite.matchAll(/\bid="([^"]+)"/g)].map(m => m[1]);
+  assert.equal(new Set(ids).size, ids.length);
+  const symbols = [...sprite.matchAll(/<symbol id="([^"]+)"/g)].map(m => m[1]);
+  assert.deepEqual(symbols.sort(), [...Object.keys(illustrations), "other"].sort());
+  for (const m of sprite.matchAll(/(?:href="|url\()#([\w-]+)/g)) assert.ok(ids.includes(m[1]), m[1]);
+  assert.doesNotMatch(sprite, /<script|href="(?!#)|url\((?!#)/i);
+  for (const [icon, words] of Object.entries(illustrations)) {
+    for (const name of words.split(" ")) assert.equal(seasoningTray([{name}])[0].icon, icon, name);
+  }
+});
+
+test("seasoning pictures never decide identity, doses or the original indices", () => {
+  const items = [
+    { name: "盐（腌肉）", amount: "2克" }, { name: "生抽" }, { name: "盐(收汁)", amount: "1克" },
+    { name: "老抽" }, { name: "酱油" }, { name: "生抽酱油" }, { name: "盐", stage: "焯水" },
+    { name: "酱油或盐" }, { name: "toString" }, {}, {},
+  ];
+  const original = structuredClone(items);
+  const tray = seasoningTray(items);
+  assert.deepEqual(tray.map(x => x.name), ["盐","生抽","老抽","酱油","生抽酱油","酱油或盐","toString","未命名调料","未命名调料"]);
+  assert.deepEqual(tray.map(x => x.icon), ["salt","soy","dark","soybase","soy","other","other","other","other"]);
+  assert.deepEqual(tray[0].parts.map(x => [x.label,x.item.amount,x.index]),
+    [["腌肉","2克",0],["收汁","1克",2],["焯水",undefined,6]]);
+  assert.deepEqual(items,original);
+});
+
+test("compact recipes show every seasoning, qualifier, note and check without extra taps", () => {
+  const recipe = { title:"家常炖菜", ingredients:[{name:"土豆",amount:"两个",note:"切块"}],
+    seasonings:[{name:"盐（调汁）",amount:"2克"},{name:"生抽", amount:"10毫升"},{name:"盐（收汁）",note:"先尝再加"},
+      {name:"<script>未知特殊调料</script>（可选）"},...Array.from({length:20},(_,n)=>({name:"料"+n}))],
+    pending_item_ids:["seasonings:2"], steps:[{action:"下锅"},{action:"收汁"}] };
+  const show = props => renderToStaticMarkup(React.createElement(RecipeContent,{recipe,compact:true,...props}));
+  const html = show({});
+  assert.equal(html.match(/class="seasoningIcon"/g)?.length,23);
+  assert.equal(html.match(/class="needsCheck"/g)?.length,1);
+  assert.match(html,/调汁.*2克.*收汁.*待核对.*生抽.*10毫升.*&lt;script&gt;未知特殊调料.*可选.*料19.*切块.*先尝再加/);
+  assert.match(html,/详细做法.*下锅.*收汁.*简介和做法概览/);
+  assert.doesNotMatch(html,/记用量|checkbox|<script>|适量|<button/);
+  const owner = show({editAmount:()=>{}});
+  assert.match(owner,/修改盐（收汁）用量，待核对/);
+  assert.match(owner,/修改生抽用量，10毫升/);
+  assert.doesNotMatch(owner,/记用量|checkbox|<script>/);
+});
+
+test("cooking is one scrollable list with supplies, timers and source links, including on resume", () => {
+  const recipe = { title:"香辣肉丝", source_url:"https://www.bilibili.com/video/BVdemo?p=3",
+    seasonings:[{name:"生抽",amount:"5克"},{name:"盐（调汁）",amount:"半勺"}],
+    steps:[{title:"切肉",action:"切丝",start_time:0},{title:"调汁",action:"加盐和生抽",start_time:7.5},
+      {title:"翻炒",action:"下锅翻炒",duration:"30秒",heat:"中火"},{title:"起锅",action:"装盘"}] };
+  const initial = {signature:cookSignature(recipe),index:2,multiplier:2,checked:["seasonings0"],note:"留意咸度"};
+  const show = data => renderToStaticMarkup(React.createElement(CookMode, {
+    recipe, initial:data, image:i=>i===1?React.createElement("img",{src:"step.jpg",alt:"调汁"}):null,
+  }));
+  const html=show(initial);
+  assert.equal(html.match(/class="cookStep"/g)?.length,4);
+  assert.match(html,/切肉.*切丝.*调汁.*step.jpg.*加盐和生抽.*生抽 10克.*半勺 （原方）.*翻炒.*中火 · 30秒.*计时 30 秒.*起锅.*装盘/);
+  assert.match(html,/BVdemo\?p=3&amp;t=7"/);
+  assert.match(html,/做好了/);
+  assert.doesNotMatch(html,/上一步|下一步|checkbox|菜谱有变动|<progress/);
+  assert.match(show({...initial,signature:"old"}),/菜谱有变动.*生抽.*5克/);
+});
+
+test("step hints don't duplicate written doses or confuse a different number with the same suffix", () => {
+  const recipe={seasonings:[{name:"盐",amount:"5克"},{name:"糖"}]};
+  for(const action of ["加 5 克盐","盐 5克，糖拌匀"]) assert.deepEqual(stepAmounts(recipe,{action},1),[]);
+  for(const action of ["加15克盐","加0.5克盐","加3至5克盐","加盐和糖"]) assert.deepEqual(stepAmounts(recipe,{action},1),["盐 5克"]);
+  assert.deepEqual(stepAmounts(recipe,{action:"加5克盐"},2),["盐 10克"]);
+});
+
+test("compound sauces don't accidentally include the meat or oil in step reminders", () => {
+  const recipe = { ingredients: [{name:"排骨",amount:"1000克"}],
+    seasonings: [{name:"排骨酱",amount:"30克"},{name:"油",amount:"10克"},{name:"蚝油",amount:"5克"}] };
+  assert.deepEqual(stepAmounts(recipe,{action:"调汁，混合排骨酱和蚝油。"},1),["排骨酱 30克","蚝油 5克"]);
+  assert.deepEqual(stepAmounts(recipe,{action:"锅里加油，排骨拌排骨酱。"},1),["排骨 1000克","排骨酱 30克","油 10克"]);
+});
+
+test("compact steps keep book pages and shared images distinct from side-by-side video shots", () => {
+  const recipe = { title:"鸡蛋", cover_image_sha256:"cover", cover_source_kind:"ai_generated",
+    steps: [{title:"翻炒",action:"拌匀",image_sha256:"pan"},{title:"调味",image_sha256:"pan"},
+      {title:"装盘",image_sha256:"page",screenshot_page:4}] };
+  const html = renderToStaticMarkup(React.createElement(RecipeContent, {recipe, compact:true,
+    renderImage: digest => React.createElement("img", {src:"/test/"+digest})}));
+  assert.equal(html.match(/class="stepPhoto"/g)?.length,1);
+  assert.match(html,/翻炒.*stepPhoto.*test\/pan.*拌匀.*与第 1 步共用配图.*原书摘图 · PDF 第 4 页/);
+  assert.match(html,/简介和做法概览.*test\/cover.*AI 生成示意图 · 非实拍/);
+});
 
 test("reading notes link complete replay addresses without trusting other source text", () => {
   const base = "https://www.bilibili.com/video/BV1ab4z5Y6c7";

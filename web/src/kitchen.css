@@ -149,23 +149,38 @@ html:has(.kitchenShell),body:has(.kitchenShell),#root:has(.kitchenShell){backgro
 .kitchenShell .recipeDialog>.recipeDetail{min-height:100%;background:var(--card);display:flex;flex-direction:column}
 .kitchenShell .recipeDialog{overscroll-behavior:contain}
 .recipeDialog .detailToolbar{background:#fffefafa;padding:8px 12px}
-.recipeDialog .detailToolbar button,.recipeDialog .amountEdit,.recipeDialog .lastPractice{display:inline-flex;align-items:center;gap:5px;padding:8px;color:var(--deep);background:none;font-size:14px;border-radius:10px;min-height:38px}
+.recipeDialog .detailToolbar button,.recipeDialog .lastPractice{display:inline-flex;align-items:center;gap:5px;padding:8px;color:var(--deep);background:none;font-size:14px;border-radius:10px;min-height:38px}
 .recipeDialog .detailToolbar>div{gap:4px}
-.recipeDialog .detailBody{flex:1}
-.recipeDialog .detailBody h1{font-size:29px;margin:10px 0}
-.detailByline{display:flex;gap:9px;align-items:center;color:var(--muted);flex-wrap:wrap}
-.recipeDialog .dishMeta{margin:4px 0 5px}
-.recipeDialog .dishMeta span{border-radius:8px;font-size:12px}
+.recipeDialog .detailBody{flex:1;min-width:0;padding-top:15px}
+.detailHeading{display:flex;align-items:center;gap:clamp(8px,3vw,15px);margin-bottom:10px}
+.dishIdentity{flex:1;min-width:0}
+.recipeDialog .detailBody h1{font-size:clamp(22px,6vw,28px);line-height:1.25;margin:0 0 6px;overflow-wrap:anywhere}
+.detailByline{display:flex;gap:4px 8px;align-items:center;color:var(--muted);flex-wrap:wrap}
+.detailByline small{font-size:12px}
+.recipeDialog .jumpToMethod{flex:none;display:inline-flex;align-items:center;gap:4px;min-height:44px;border-radius:24px;padding:0 13px;background:var(--deep);color:white;font-size:15px;font-weight:650}
+.jumpToMethod svg{transform:rotate(90deg)}
+.recipeDialog .dishMeta{margin:0;gap:3px 9px}
+.recipeDialog .dishMeta span{border:0;padding:0;font-size:13px;line-height:1.6}
+.recipeDialog .dishMeta span+span:before{content:"·";margin-right:9px}
 .recipeDialog .lastPractice{width:100%;flex-direction:column;align-items:start;background:#f6efdd;color:#6a4b27;line-height:1.55;text-align:left;padding:12px 15px;margin:10px 0}
-.recipeDialog .amountEdit{background:#f2f4ed;padding:6px 10px;min-height:36px;font-weight:600;text-align:right;max-width:49%;justify-content:flex-end}
-.recipeDialog .amountEdit small{color:#657861}
 .recipeDialog .dishTips{font-size:13px;padding:12px 14px;border-radius:13px;margin:12px 0}
 .recipeDialog .dishTips:has(>strong:only-child){display:none}
 .recipeDialog .dishTips>strong:has(+details){display:none}
 .recipeDialog .dishTips summary,.dishAbout summary{cursor:pointer}
 .dishAbout{padding:10px 4px;font-size:14px;color:var(--muted)}
-.recipeDialog .dishIngredients,.recipeDialog .detailBody section{margin-top:16px}
-.recipeDialog .dishIngredients h2{font-size:21px;margin-bottom:10px}
+.aboutCover img{max-height:340px;object-fit:contain}
+.recipeDialog .detailBody section{margin-top:16px}
+.recipeDialog .detailBody .dishIngredients{margin:6px 0 16px}
+.recipeDialog .dishMethod{border-top:1px solid var(--line);padding-top:16px}
+.recipeDialog .dishMethod h2{scroll-margin-top:72px;font-size:20px;display:flex;align-items:baseline;gap:10px}
+.recipeDialog .dishMethod h2 small{font-size:13px;font-weight:450;color:var(--muted)}
+.recipeDialog .recipeSteps>li{margin:15px 0;gap:10px}
+.recipeDialog .recipeSteps h3{font-size:17px}
+.recipeDialog .recipeSteps p:not(.stepTip,.stepTiming){font-size:16px;line-height:1.65}
+.recipeDialog .recipeSteps .lazyImage img{width:auto;max-width:100%;max-height:320px;border-radius:10px}
+.recipeDialog .stepPhoto{float:right;width:clamp(70px,25%,124px);aspect-ratio:3/4;margin:3px 0 5px 12px}
+.recipeDialog .stepPhoto>div,.recipeDialog .stepPhoto .lazyImage{height:100%;margin:0}
+.recipeDialog .stepPhoto .lazyImage img{width:100%;height:100%;object-fit:contain;background:#efeee6}
 .recipeDialog .detailOrder{background:#fffefaf5;gap:8px;padding:10px 14px calc(10px + env(safe-area-inset-bottom));backdrop-filter:blur(14px)}
 .recipeDialog .detailOrder button{background:var(--deep);font-size:16px;font-weight:650;border-radius:14px;flex:1;min-height:49px;padding:10px}
 .recipeDialog .detailOrder .addMeal{background:var(--tint);color:var(--deep);font-size:14px}
@@ -177,7 +192,8 @@ html:has(.kitchenShell),body:has(.kitchenShell),#root:has(.kitchenShell){backgro
 .recipeDialog .practiceDetails input,.recipeDialog .practiceDetails select,.recipeDialog .practiceDetails textarea{border-radius:10px;font-size:16px;min-height:44px}
 .recipeDialog .practiceDetails button{min-height:42px;border-radius:12px}
 .recipeDialog .practiceDetails small{font-size:12px;color:var(--muted)}
-.recipeDialog .cookNotice a{display:block}
+.recipeDialog .cookNotice{display:flex;align-items:center;justify-content:space-between;gap:8px;margin:7px 0 12px;padding:8px 12px;font-size:13px}
+.recipeDialog .cookNotice a{flex:none}
 @media(min-width:600px){.morePicks{grid-auto-columns:30%}.todayPick>div{padding:30px}.kitchenHome .todayPick{min-height:224px}}
 @media(min-width:760px){.menuGrid{grid-template-columns:repeat(2,minmax(0,1fr))}.libraryHead{grid-template-columns:minmax(260px,1fr) auto}.quickFilters{grid-column:1/-1}}
 @media(max-width:390px){.shell.kitchenShell{padding-inline:13px}.menuCard{padding:10px;gap:9px;grid-template-columns:24% minmax(0,1fr) 40px}

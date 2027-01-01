@@ -1,33 +1,11 @@
 import assert from "node:assert/strict";
-import { readFile } from "node:fs/promises";
 import test from "node:test";
 import React from "react";
 import { renderToStaticMarkup } from "react-dom/server";
-import ts from "typescript";
 import { api, post, ApiError, safeUrl, taskPath } from "../src/admin/api.ts";
+import "./views.mjs";
 
-const modules = new Map();
-async function compiledModule(name) {
-  if (modules.has(name)) return modules.get(name);
-  const source = await readFile(new URL(`../src/admin/${name}`, import.meta.url), "utf8");
-  let compiled = ts.transpileModule(source, { compilerOptions: { jsx: ts.JsxEmit.ReactJSX, module: ts.ModuleKind.ESNext, target: ts.ScriptTarget.ES2022 } }).outputText;
-  compiled = compiled.replace(/^import\s+["'][^"']+\.css["'];?\s*$/gm, '');
-  const dependencies = [...compiled.matchAll(/from\s+["']([^"']+)["']/g)];
-  for (const [, path] of dependencies) {
-    const relative = new URL(path, new URL(`../src/admin/${name}`, import.meta.url));
-    const local = new URL("../src/admin/", import.meta.url);
-    const importPath = relative.href.startsWith(local.href)
-      ? relative.href.slice(local.href.length)
-      : "../" + relative.href.slice(new URL("../src/", import.meta.url).href.length);
-    const resolved = path.startsWith(".") ? await compiledModule(importPath + (/\/(?:api|kitchen|timers)$/.test(path) ? ".ts" : ".tsx")) : import.meta.resolve(path);
-    compiled = compiled.replaceAll(`"${path}"`, JSON.stringify(resolved)).replaceAll(`'${path}'`, JSON.stringify(resolved));
-  }
-  const url = `data:text/javascript;base64,${Buffer.from(compiled).toString("base64")}`;
-  modules.set(name, url);
-  return url;
-}
-
-const { RecipeContents, scaledAmount } = await import(await compiledModule("RecipePage.tsx"));
+const { RecipeContents, scaledAmount } = await import("../src/admin/RecipePage.tsx");
 
 test("admin keeps screenshot notes at original quantities and separate from reading advice", () => {
   const recipe = { title: "炒蛋", ingredients: [{ name: "鸡蛋", amount: "2个" }] };
@@ -84,13 +62,13 @@ test('reading suggestions link the action to its source and distinguish incomple
   assert.match(html, /src="\/media\/supplement-0"/);
   assert.match(html, /原书摘图 · PDF 第 310 页/);
 });
-const { libraryQuery } = await import(await compiledModule("LibraryPage.tsx"));
-const { RecipeCard, OverviewStats } = await import(await compiledModule("HomePage.tsx"));
-const { default: TasksPage, GenerationDishes, queueOptions, controlOptions, matchesTaskFilter, taskExecutionLabels } = await import(await compiledModule("TasksPage.tsx"));
-const { aiFrameCandidates, queueQuery, CoverAssessment, reviewItems, itemFilter, ItemCheck, QueueStatus, ReviewAssessment, reviewStatus } = await import(await compiledModule("ReviewPage.tsx"));
-const { CorrectionDetails, ReviewHistory } = await import(await compiledModule("ReviewCorrections.tsx"));
-const { CookingAssessment } = await import(await compiledModule("CookingAssessment.tsx"));
-const { ReadingSources, EvidencePanel, ReadingQuestion, questionLines } = await import(await compiledModule("ReviewEvidence.tsx"));
+const { libraryQuery } = await import("../src/admin/LibraryPage.tsx");
+const { RecipeCard, OverviewStats } = await import("../src/admin/HomePage.tsx");
+const { default: TasksPage, GenerationDishes, queueOptions, controlOptions, matchesTaskFilter, taskExecutionLabels } = await import("../src/admin/TasksPage.tsx");
+const { aiFrameCandidates, queueQuery, CoverAssessment, reviewItems, itemFilter, ItemCheck, QueueStatus, ReviewAssessment, reviewStatus } = await import("../src/admin/ReviewPage.tsx");
+const { CorrectionDetails, ReviewHistory } = await import("../src/admin/ReviewCorrections.tsx");
+const { CookingAssessment } = await import("../src/admin/CookingAssessment.tsx");
+const { ReadingSources, EvidencePanel, ReadingQuestion, questionLines } = await import("../src/admin/ReviewEvidence.tsx");
 
 test("pending review shows replay notes without treating other notes as open issues", () => {
   const url = "https://www.bilibili.com/video/BV1234567890?t=68";
@@ -142,7 +120,7 @@ test("approximate readings retain their evidence and do not become exact scalabl
   assert.match(html, /title="大概放个50克">约50克/);
   assert.doesNotMatch(html, /100克/);
 });
-const { default: AcquisitionPage } = await import(await compiledModule("AcquisitionPage.tsx"));
+const { default: AcquisitionPage } = await import("../src/admin/AcquisitionPage.tsx");
 
 test("acquisition accepts video links, share text and local MP4", () => {
   const html = renderToStaticMarkup(React.createElement(AcquisitionPage, { navigate() {} }));
@@ -330,7 +308,7 @@ test("recipe cards expose independent menu and visibility states with direct det
   assert.equal(taskPath({ kind: "frames", id: "a/b" }), "/tasks?kind=frames&id=a%2Fb");
 });
 
-const { default: FrameEstimate, estimateFrameTime, frameBenchmarks } = await import(await compiledModule("FrameEstimate.tsx"));
+const { default: FrameEstimate, estimateFrameTime, frameBenchmarks } = await import("../src/admin/FrameEstimate.tsx");
 test("frame experience estimate respects queue size, quota and unknown hardware", () => {
   assert.equal(estimateFrameTime('cpu', 500, 10, 24, 8), null);
   assert.equal(estimateFrameTime('3080ti', 500, 10, 24, 8), null);
@@ -503,7 +481,7 @@ test('read-only evidence separates transcript, book pages, verified frames and m
 });
 
 test("admin keeps transcript quantities unscaled and shows only linked notes for a selected item", async () => {
-  const { TranscriptNotes } = await import(await compiledModule("../RecipeContent.tsx"));
+  const { TranscriptNotes } = await import("../src/RecipeContent.tsx");
   const recipe = { title: "炒蛋", ingredients: [{ name: "鸡蛋", amount: "2个" }] };
   const transcriptNotes = [
     { items: ["ingredients:0"], text: "原片提到2个。", quotes: [{ index: 1, text: "鸡蛋2个" }] },
@@ -739,7 +717,7 @@ test("library links retain independent kitchen criteria and unresolved tasks exc
   assert.equal(matchesTaskFilter({ ...task, superseded: false }, "attention"), true);
 });
 
-const { default: CreatorGuide, matchingVideos } = await import(await compiledModule("CreatorGuide.tsx"));
+const { default: CreatorGuide, matchingVideos } = await import("../src/admin/CreatorGuide.tsx");
 const guideVideos = [
   { title: "虾仁炒饭", url: "https://www.douyin.com/video/789", episode: null, chapter: { start: 0, duration: 156 } },
   { title: "煎鱼", url: "https://www.douyin.com/video/456", episode: 2, chapter: { start: 62, duration: 223 } },

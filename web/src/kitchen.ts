@@ -14,7 +14,7 @@ export type Meta = Preference & {
 };
 export type Step = NonNullable<Recipe["steps"]>[number];
 export type Material = NonNullable<Recipe["ingredients"]>[number];
-export type Progress = { index: number; signature: string; at: number; multiplier: number; checked: string[]; note?: string };
+export type Progress = { index: number; signature: string; at: number; multiplier: number; note?: string };
 export const ratingHints = ["未评级", "基本不会做", "很少做", "偶尔做", "喜欢", "非常喜欢"];
 export const emptyPreference = { rating: 0, wanted: false, version: 0 };
 export const blankMeta: Meta = { ...emptyPreference, verdict: null, updated: "", pending: false, cooked: "", times: 0, good: 0 };
@@ -158,14 +158,41 @@ export function cookSignature(recipe: Recipe) {
 export function stepSupplies(recipe: Recipe, step: Step) {
   const text = [step.title, step.action].join(" ");
   const all = [...(recipe.ingredients || []), ...(recipe.seasonings || [])].filter(i => i.name?.trim());
-  return all.filter(item => {
-    const name = item.name!.trim();
-    if (text.includes(name)) {
-      // "酱油" alone cannot establish that this step calls for separate "油".
-      return name.length > 1 || text.replace(/酱油|香油|黄油|蚝油|辣椒油|猪油|花生油|菜籽油|盐水|淀粉水|水淀粉/g, "").includes(name);
+  const names = all.map(item => {
+    const full = item.name!.trim();
+    const split = /^(.+?)[（(](.+)[）)]$/.exec(full);
+    return split && text.includes(split[2]) ? split[1].trim() : full;
+  });
+  // Match the longest name at each occurrence. “排骨酱” doesn't imply “排骨”,
+  // but “排骨拌排骨酱” should still show both amounts in the original order.
+  const compounds = ["酱油", "香油", "黄油", "蚝油", "辣椒油", "猪油", "花生油", "菜籽油", "盐水", "淀粉水", "水淀粉"];
+  const found = new Set<string>();
+  let remaining = text;
+  for (const name of [...new Set([...names, ...compounds])].sort((a, b) => b.length - a.length)) {
+    if (name && remaining.includes(name)) {
+      found.add(name);
+      remaining = remaining.replaceAll(name, " ");
     }
-    const split = /^(.+?)[（(](.+)[）)]$/.exec(name);
-    return !!split && text.includes(split[1]) && text.includes(split[2]);
+  }
+  return all.filter((_, i) => found.has(names[i]));
+}
+
+// These are whole-recipe reminders, never a split of a quantity between steps.
+export function stepAmounts(recipe: Recipe, step: Step, multiplier: number) {
+  const text = [step.title, step.action].map(value => (value || "").replace(/\s/g, "")).join("。");
+  return stepSupplies(recipe, step).flatMap(item => {
+    if (!item.name || !item.amount) return [];
+    const dose = item.amount.replace(/\s/g, "");
+    const before = text.indexOf(dose + item.name);
+    const after = text.indexOf(item.name + dose);
+    // Don't drop "5克" because the instructions happen to mention "15克".
+    if (multiplier === 1 && dose && (
+      (before >= 0 && !/[\d.零一二三四五六七八九十百千万两半至到~～/／–—-]/.test(text.charAt(before - 1))) ||
+      (after >= 0 && !/[\d.半至到~～/／–—-]/.test(text.charAt(after + item.name.length + dose.length)))
+    )) return [];
+    const amount = scaled(item.amount, multiplier);
+    return [[item.name, amount, multiplier !== 1 && amount === item.amount && "（原方）",
+      item.stage && "（" + item.stage + "）"].filter(Boolean).join(" ")];
   });
 }
 
