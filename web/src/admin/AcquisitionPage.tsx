@@ -1,12 +1,13 @@
 import { useEffect, useRef, useState } from 'react';
 import { api, post } from './api';
 import type { PageProps, TaskSummary } from './types';
+import CreatorGuide, { type Guide } from './CreatorGuide';
 import './admin-tasks.css';
 
-type Creator = { missing?: number; additions?: string[]; id: string; name: string; count: number; updated_at?: string; urls: string[]; source_url?: string; complete?: boolean; warnings?: string[] };
+type Creator = { guide?: Guide; missing?: number; additions?: string[]; id: string; name: string; count: number; updated_at?: string; urls: string[]; source_url?: string; complete?: boolean; warnings?: string[] };
 function errorText(error: unknown) { return error instanceof Error ? error.message : String(error); }
 
-export default function AcquisitionPage({ navigate }: PageProps) {
+export default function AcquisitionPage({ navigate, creatorId }: PageProps & { creatorId?: string }) {
   const [urls, setUrls] = useState('');
   const [creators, setCreators] = useState<Creator[]>([]);
   const [creatorUrl, setCreatorUrl] = useState('');
@@ -28,6 +29,8 @@ export default function AcquisitionPage({ navigate }: PageProps) {
   const [loading, setLoading] = useState(true);
   const [refresh, setRefresh] = useState(0);
   const urlsInput = useRef<HTMLTextAreaElement>(null);
+  const focused = creators.find(creator => creator.id === creatorId) ||
+    creators.find(creator => creator.name === creatorId);
   const uniqueUrls = [...new Set(urls.split(/\r?\n/).map(value => value.trim()).filter(value => value && (!value.startsWith('#') || /douyin\.com\//i.test(value))))];
 
   useEffect(() => {
@@ -103,8 +106,21 @@ export default function AcquisitionPage({ navigate }: PageProps) {
   }
 
   return <div className="adm-page">
-    <header className="adm-page-head"><div><p className="adm-eyebrow">把好手艺，留在自家厨房</p><h1>采集与生成</h1><p className="adm-muted">导入烹饪视频，自动整理字幕、用料和做法。长任务在后台进行。</p></div><button className="adm-btn secondary" onClick={() => navigate('/tasks')}>查看任务进度</button></header>
+    {!focused?.guide && <header className="adm-page-head"><div><p className="adm-eyebrow">把好手艺，留在自家厨房</p><h1>采集与生成</h1><p className="adm-muted">导入烹饪视频，自动整理字幕、用料和做法。长任务在后台进行。</p></div><button className="adm-btn secondary" onClick={() => navigate('/tasks')}>查看任务进度</button></header>}
     {error && <div role="alert" className="adm-error">{error}</div>}{notice && <div role="status" className="adm-notice">{notice}</div>}
+    {focused?.guide && <CreatorGuide key={focused.id} name={focused.name} guide={focused.guide}
+      busy={busy} checking={checking} check={() => void checkCreators()} additions={focused.additions}
+      close={() => navigate('/import')} load={selected => {
+        const added = selected.filter(url => !uniqueUrls.includes(url));
+        setUrls([urls.trim(), ...added].filter(Boolean).join('\n'));
+        if (!uniqueUrls.length) setCreatorName(focused.name);
+        else if (creatorName !== focused.name) setCreatorName('');
+        setError('');
+        setNotice(`已加入 ${added.length} 条链接，保留已填写的内容。确认后再开始整理。`);
+        urlsInput.current?.focus();
+        urlsInput.current?.scrollIntoView({ block: 'center' });
+      }}/>}
+    {creatorId && !loading && !focused?.guide && !error && <p className="adm-notice">暂时无法读取这份选集，请在下方核对已保存的清单。</p>}
     <div className="adm-import-grid"><form className="adm-panel" onSubmit={event => { event.preventDefault(); void start(); }}>
       <h2>从视频开始</h2><label className="adm-field">视频链接（一行一个）<textarea ref={urlsInput} value={urls} onChange={event => setUrls(event.target.value)} placeholder={'https://www.bilibili.com/video/BV…\nhttps://www.douyin.com/video/…\n也可粘贴抖音分享文案'} required={!video} /></label>
       <p className="adm-muted">支持 B 站视频、BV 号、b23.tv 和抖音公开视频、v.douyin.com 短链。已填写 {uniqueUrls.length} 条，重复链接会合并，分 P 分别保留。</p>
@@ -127,12 +143,14 @@ export default function AcquisitionPage({ navigate }: PageProps) {
       <label className="adm-task-check"><input type="checkbox" checked={createOnly} onChange={event => setCreateOnly(event.target.checked)} />先保存为待执行任务，稍后开始</label></>}
       <div className="adm-actions"><button type="submit" className="adm-btn primary" disabled={busy || (!video && !uniqueUrls.length)}>{busy ? '正在安排…' : stage !== 'agent' && createOnly ? `保存 ${uniqueUrls.length + Number(!!video)} 条待执行任务` : `开始整理 ${uniqueUrls.length + Number(!!video)} 个视频`}</button></div>
     </form>
-      <aside><section className="adm-panel"><h2>跟进常看的 UP 主</h2><p className="adm-muted">作者主页清单目前仅支持 B 站。更新完成后载入清单，再决定本轮生成哪些菜谱。</p>
-        <form onSubmit={event => { event.preventDefault(); void refreshCreator(creatorUrl); }}><label className="adm-field">UP 主主页<input type="url" value={creatorUrl} onChange={event => setCreatorUrl(event.target.value)} placeholder="https://space.bilibili.com/123456/video" required /></label><div className="adm-actions"><button className="adm-btn secondary" type="submit" disabled={busy || !creatorUrl.trim()}>后台更新链接清单</button></div></form>
+      <aside><section className="adm-panel"><h2>跟进常看的 UP 主</h2><p className="adm-muted">B 站主页可直接更新。抖音使用已核对的作品清单，可按菜名挑选视频。</p>
+        <form onSubmit={event => { event.preventDefault(); void refreshCreator(creatorUrl); }}><label className="adm-field">B 站 UP 主主页<input type="url" value={creatorUrl} onChange={event => setCreatorUrl(event.target.value)} placeholder="https://space.bilibili.com/123456/video" required /></label><div className="adm-actions"><button className="adm-btn secondary" type="submit" disabled={busy || !creatorUrl.trim()}>后台更新链接清单</button></div></form>
         <div className="adm-actions"><button className="adm-btn primary" type="button" disabled={busy} onClick={() => void fullRefresh()}>{busy ? '正在安排…' : '处理新增视频并更新数据库'}</button></div><p className="adm-muted">按已保存的 UP 主清单查找尚未生成的菜谱，AI 逐道核对用料、调料和步骤，整理做法并判断能否照做，再处理封面和菜单同步。使用 Codex 时可结合每道菜最多 6 张已有步骤截图上的字幕。</p></section>
         <section className="adm-panel"><div className="adm-task-card-head"><h2>已保存的链接清单</h2><button className="adm-btn small" disabled={checking || !creators.length || busy} onClick={() => void checkCreators()}>{checking ? "比对中…" : "检查缺少的菜谱"}</button><button disabled={checking} className="adm-btn small" onClick={() => setRefresh(value => value + 1)}>刷新</button></div>
           {loading ? <p className="adm-muted">正在读取清单…</p> : !creators.length ? <div className="adm-empty"><p>还没有保存的 UP 主。填写主页即可建立第一份清单。</p></div> : <div className="adm-creator-list">{creators.map(creator => <div className="adm-creator-item" key={creator.id}><strong>{creator.name}</strong><p className="adm-muted">{creator.count} 个视频{creator.updated_at ? ` · ${new Date(creator.updated_at).toLocaleDateString('zh-CN')} 更新` : ''}</p>{creator.complete === false && <p className="adm-notice">上次抓取未完整，建议重新更新。</p>}{creator.missing !== undefined && <p>尚无完整结果 {creator.missing} 个</p>}
+            {creator.guide?.collection && <p>《{creator.guide.collection.name}》{creator.guide.collection.total} 集 · 主页补充 {creator.count - creator.guide.collection.total} 条</p>}
             <div className="adm-actions">
+              {creator.guide && <button className="adm-btn small secondary" onClick={() => navigate("/import?creator=" + encodeURIComponent(creator.id))}>挑选视频</button>}
               {!!creator.additions?.length && <button className="adm-btn primary small" disabled={busy} onClick={() => {
                 setUrls(creator.additions!.join('\n')); setCreatorName(creator.name); setStage("agent");
                 setNotice(`已载入 ${creator.name} 缺少的 ${creator.missing} 条链接。检查后点开始整理。`); urlsInput.current?.focus();

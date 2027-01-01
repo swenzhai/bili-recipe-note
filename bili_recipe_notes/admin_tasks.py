@@ -18,6 +18,7 @@ from . import dish_info_runner as introductions
 from . import frame_selection_runner as frames
 from . import local_video, task_history
 from .batch_queue import create_batch_state, list_batch_states, load_batch_state, save_batch_state, selectable_items
+from .creator_lists import douyin_guide
 from .data_paths import creators_dir, resolve_stored_path, state_dir
 from .file_cache import file_fingerprint, file_sha256, fingerprint_is_stable
 from .mobile_sync import normalize_source_url
@@ -777,11 +778,16 @@ def create_router(ctx) -> APIRouter:
                 uid_prefix, separator, display_name = path.parent.name.partition("-")
                 if separator and uid_prefix.isdigit() and (not uploader or uploader == uid_prefix or uploader.isdigit()):
                     uploader = display_name
-                result.append({"id": str(manifest.get("uid") or path.parent.name),
-                               "name": uploader or path.parent.name,
-                               "count": len(urls), "updated_at": manifest.get("crawled_at"), "urls": urls,
-                               "complete": manifest.get("complete", True), "warnings": manifest.get("warnings", []),
-                               "source_url": manifest.get("source_url")})
+                entry = {"id": str(manifest.get("uid") or path.parent.name),
+                         "name": uploader or path.parent.name,
+                         "count": len(urls), "updated_at": manifest.get("crawled_at"), "urls": urls,
+                         "complete": manifest.get("complete", True), "warnings": manifest.get("warnings", []),
+                         "source_url": manifest.get("source_url")}
+                if guide := douyin_guide(manifest, urls):
+                    entry["has_guide"] = True
+                    if not compact:
+                        entry["guide"] = guide
+                result.append(entry)
             except (OSError, ValueError):
                 continue
         if pending:

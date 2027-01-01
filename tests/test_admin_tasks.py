@@ -811,3 +811,40 @@ def test_creator_previews_are_scoped_and_direct_input_runs_only_unfinished_sourc
         "urls": ["BV13p411d7oQ", "BV1otherxxxx", "BV1otherxxxx", "BV1nonrecipe"]})
     assert response.is_success
     assert calls == [["https://www.bilibili.com/video/BV1otherxxxx"]]
+
+
+def test_checked_collection_task_and_preview_separate_supplements_from_episodes(setup, monkeypatch):
+    from bili_recipe_notes import admin_full_refresh, automation
+
+    class Process:
+        pid = 123456
+        def poll(self): return None
+
+    monkeypatch.setattr(creator.subprocess, "Popen", lambda *a, **kw: Process())
+    monkeypatch.setattr(creator, "_identity", lambda pid: str(pid))
+    monkeypatch.setattr(creator, "_pid_is_alive", lambda pid: True)
+    before = original_bytes(setup.root)
+    url = "https://www.douyin.com/user/MS4cook"
+    series = {"name": "家宴", "url": "https://www.douyin.com/collection/123/1", "total": 1,
+              "episodes": ["111"], "chapters": {"111": {"duration": 140, "start": 72}}}
+    checked = {"uploader": "家庭厨房", "total": 87, "video_ids": ["222", "111"],
+               "titles": {"111": "煲仔饭与蒸鱼", "222": "炒虾"}, "collection": series}
+    state = creator.start_creator_task(setup.project, url, checked_uploads=checked)
+    result = creator.run_creator_task(setup.project, state["batch_id"], state["run_token"])
+    assert result["status"] == "completed"
+    item, = result["items"]
+    assert (item["profile_total"], item["episodes"], item["supplements"]) == (87, 1, 1)
+    assert automation._creators(setup.project) == []
+    extra, episode = ["https://www.douyin.com/video/" + key for key in checked["video_ids"]]
+    preview, = setup.client.get("/api/admin/v1/creators?pending=true").json()["items"]
+    assert preview["additions"] == preview["urls"] == [extra, episode]
+    assert preview["source_url"] is None and preview["guide"]["profile_url"] == url
+    assert preview["guide"]["collection"] == {"name": "家宴", "url": series["url"], "total": 1}
+    assert preview["guide"]["videos"] == [
+        {"url": extra, "episode": None, "title": "炒虾"},
+        {"url": episode, "episode": 1, "title": "煲仔饭与蒸鱼", "chapter": series["chapters"]["111"]},
+    ]
+    compact, = setup.client.get("/api/admin/v1/creators?compact=true&pending=true").json()["items"]
+    assert compact["missing"] == 2 and "guide" not in compact
+    assert admin_full_refresh._new_video_urls(setup.project, setup.root, setup.ctx.store) == [extra, episode]
+    assert before == original_bytes(setup.root)

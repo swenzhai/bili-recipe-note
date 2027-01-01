@@ -151,7 +151,7 @@ test("acquisition accepts video links, share text and local MP4", () => {
   assert.match(html, /b23.tv/);
   assert.match(html, /v.douyin.com/);
   assert.match(html, /accept=".mp4,video\/mp4"/);
-  assert.match(html, /作者主页清单目前仅支持 B 站/);
+  assert.match(html, /B 站主页可直接更新。抖音使用已核对的作品清单/);
 });
 
 test("a video shows completed and failed dishes independently", () => {
@@ -737,4 +737,45 @@ test("library links retain independent kitchen criteria and unresolved tasks exc
   assert.equal(matchesTaskFilter(task, "pending"), false);
   assert.equal(matchesTaskFilter(task, "superseded"), true);
   assert.equal(matchesTaskFilter({ ...task, superseded: false }, "attention"), true);
+});
+
+const { default: CreatorGuide, matchingVideos } = await import(await compiledModule("CreatorGuide.tsx"));
+const guideVideos = [
+  { title: "虾仁炒饭", url: "https://www.douyin.com/video/789", episode: null, chapter: { start: 0, duration: 156 } },
+  { title: "煎鱼", url: "https://www.douyin.com/video/456", episode: 2, chapter: { start: 62, duration: 223 } },
+  { title: "煲仔饭与蒸鱼", url: "https://www.douyin.com/video/123", episode: 1 },
+];
+const guide = { profile_url: "https://www.douyin.com/user/MS4cook",
+  collection: { name: "周末家宴", url: "https://www.douyin.com/collection/123/1", total: 2 }, videos: guideVideos };
+
+test("Douyin selection keeps episode order separate from latest uploads and matches individual dishes", () => {
+  const find = (query, group, missing) => matchingVideos(guide, query, group, missing).map(v => v.episode);
+  assert.deepEqual(find("", "series"), [1, 2]);
+  assert.deepEqual(find("", "all"), [null, 2, 1]);
+  assert.deepEqual(find("煲仔饭 蒸鱼", "all"), [1]);
+  assert.deepEqual(find("第 2 集", "all"), [2]);
+  assert.deepEqual(find("1", "all"), [1]);
+  assert.deepEqual(find("鱼", "extra"), []);
+  assert.deepEqual(find("炒饭", "extra"), [null]);
+  assert.deepEqual(find("鱼", "missing", new Set([guideVideos[1].url])), [2]);
+  assert.deepEqual(find("", "missing", new Set()), []);
+});
+
+test("Douyin picker has full video links and separate chapter cues without auto-submitting any links", () => {
+  const render = data => renderToStaticMarkup(React.createElement(CreatorGuide, {
+    guide: data, name: "厨房", additions: [guideVideos[1].url], checking: false, busy: false,
+    load: () => assert.fail("automatic submission"), check() {}, close() {},
+  }));
+  const html = render(guide);
+  assert.match(html, /合集 2/);
+  assert.match(html, /主页补充 1/);
+  const text = html.replace(/<[^>]+>/g, "");
+  assert.match(text, /从 00:00 看起 · 全长 02:36/);
+  assert.match(text, /从 01:02 看起 · 全长 03:43/);
+  assert.match(html, /待整理 1/);
+  assert.match(html, /href="https:\/\/www.douyin.com\/video\/123"/);
+  assert.match(html, /disabled="">载入已选 0 条/);
+  assert.equal(html.match(/type="checkbox"/g).length, 3);
+  const old = render({ videos: [{ title: "汤", url: "javascript:alert(1)" }], profile_url: guide.profile_url });
+  assert.doesNotMatch(old, /原合集|主页补充|从 00:00|javascript:/);
 });

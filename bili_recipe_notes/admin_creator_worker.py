@@ -79,7 +79,7 @@ def start_creator_task(project_root, url, *, task_id=None, checked_uploads=None)
     else:
         checked = CheckedUploads.model_validate(checked_uploads)
         checked.identify(url)
-        options = {"url": url, "checked_uploads": checked.model_dump()}
+        options = {"url": url, "checked_uploads": checked.model_dump(exclude_none=True)}
     root = Path(project_root).resolve()
     task_id = task_id or "creator-" + uuid.uuid4().hex[:16]
     path = creator_task_path(root, task_id)
@@ -137,7 +137,13 @@ def run_creator_task(project_root, task_id, token):
             saved = archive_checked_uploads(project_root, options["url"], checked)
             state["items"][0].update(status="completed", count=saved["video_count"], complete=True,
                                      warnings=[], method=saved["method"], profile_total=checked.total)
-            print(f"已按作者主页核对 {checked.uploader} 的清单，共保留 {saved['video_count']} 条链接", flush=True)
+            if checked.collection:
+                series = checked.collection
+                extras = saved["video_count"] - series.total
+                state["items"][0].update(collection=series.name, episodes=series.total, supplements=extras)
+                print(f"已核对 {checked.uploader}《{series.name}》{series.total} 集和 {extras} 条主页补充视频", flush=True)
+            else:
+                print(f"已按作者主页核对 {checked.uploader} 的清单，共保留 {saved['video_count']} 条链接", flush=True)
         else:
             config = load_config(Path(project_root))
             result = crawl_and_archive_creator(options["url"], config.cookies, config.out_dir,

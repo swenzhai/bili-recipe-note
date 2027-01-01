@@ -3,7 +3,7 @@ import { api, errorMessage } from "./api";
 import type { PageProps } from "./types";
 
 type Sources = {
-  items: { id: string; name: string; count: number; updated_at?: string; complete?: boolean; missing?: number }[];
+  items: { id: string; name: string; count: number; has_guide?: boolean; updated_at?: string; complete?: boolean; missing?: number }[];
   missing?: number;
 };
 type Volume = { total: number; errors: number; groups: { name: string; bytes: number }[] };
@@ -50,7 +50,8 @@ export default function Housekeeping({ navigate, free }: PageProps & { free?: nu
       {sources && !sources.items.length && <p className="adm-muted">保存 UP 主的清单后，可以检查哪些视频还没有完整菜谱。</p>}
       <div className="adm-watchlist">
         {sources?.items.map(item => <div key={item.id}>
-          <strong>{item.name}</strong>
+          {item.has_guide ? <button className="adm-text-button" onClick={() => navigate("/import?creator=" + encodeURIComponent(item.id))}>
+            <strong>{item.name}</strong> · 选集 →</button> : <strong>{item.name}</strong>}
           <small>{item.updated_at ? new Date(item.updated_at).toLocaleDateString("zh-CN") : "更新日期未知"}
             {item.complete === false && " · 清单不完整"}</small>
           <span>{item.count} 条{item.missing !== undefined && ` · 待处理 ${item.missing}`}</span>

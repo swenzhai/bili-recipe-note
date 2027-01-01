@@ -105,3 +105,86 @@ def test_creator_list_restores_links_if_manifest_write_fails(previous, tmp_path,
 def test_checked_profiles_reject_tracking_or_unknown_hosts(profile):
     with pytest.raises(ValueError, match="主页"):
         lists.CheckedUploads(uploader="厨师", total=1, video_ids=["123"]).identify(profile)
+
+
+DOUYIN = "https://www.douyin.com/user/MS4cook"
+SERIES = "https://www.douyin.com/collection/123456/1"
+
+
+def series_data():
+    return {
+        "uploader": "家常厨房", "total": 50, "video_ids": ["5", "4", "3"],
+        "titles": {"5": "家宴", "4": "蒸鱼", "3": "煲汤"},
+        "collection": {"name": "开饭", "url": SERIES, "total": 2, "episodes": ["3", "4"],
+                       "chapters": {"3": {"duration": 65, "start": 5}, "5": {"duration": 60, "start": 0}}},
+    }
+
+
+def test_collection_can_grow_and_promote_supplements_without_losing_cues(tmp_path, monkeypatch):
+    monkeypatch.setenv("BILI_RECIPE_DATA_DIR", str(tmp_path / "data"))
+    data = series_data()
+    first = lists.archive_checked_uploads(tmp_path, DOUYIN, lists.CheckedUploads(**data))
+    assert first["profile_complete"] is False and first["profile_total"] == 50
+    assert first["method"] == "checked_collection" and first["video_count"] == 3
+    urls = [row["url"] for row in first["videos"]]
+    guide = lists.douyin_guide(first, urls)
+    assert [v["episode"] for v in guide["videos"]] == [None, 2, 1]
+    assert guide["videos"][0]["chapter"]["start"] == 0
+    assert lists.douyin_guide(first, list(reversed(urls))) is None
+    assert lists.douyin_guide({**first, "profile_url": "javascript:bad"}, urls) is None
+    assert lists.douyin_guide({**first, "collection": {**first["collection"], "url": "https://example.org/"}}, urls) is None
+    data.update(titles={"6": "面条"}, video_ids=["6", "5", "4", "3"], total=51)
+    data["collection"].update(episodes=["3", "4", "5"], total=3, chapters={"6": {"duration": 30, "start": 7}})
+    for _ in range(2):
+        saved = lists.archive_checked_uploads(tmp_path, DOUYIN, lists.CheckedUploads(**data))
+        guide = lists.douyin_guide(saved, [row["url"] for row in saved["videos"]])
+        assert [v["episode"] for v in guide["videos"]] == [None, 3, 2, 1]
+        assert guide["videos"][1]["chapter"]["start"] == 0
+        assert guide["videos"][1]["title"] == "家宴"
+        assert guide["videos"][0]["chapter"]["start"] == 7
+        assert (tmp_path / "data/creators/douyin-MS4cook--家常厨房/video_links.txt").read_text().splitlines() == [
+            "https://www.douyin.com/video/6", *urls]
+
+
+@pytest.mark.parametrize("series", [
+    {"url": SERIES + "?junk"}, {"url": "https://www.douyin.com.evil/collection/1/1"},
+    {"episodes": ["3", "3"]}, {"episodes": ["4", "9"]}, {"episodes": ["3"]},
+    {"total": 1}, {"name": " "}, {"chapters": {"7": {"duration": 8, "start": 1}}},
+    {"chapters": {"3": {"duration": 5, "start": 5}}}, {"chapters": {"3": {"duration": 9, "start": -1}}},
+])
+def test_collection_rejects_wrong_scope_and_invalid_timestamps(series):
+    data = series_data()
+    data["collection"].update(series)
+    with pytest.raises(ValueError):
+        lists.CheckedUploads(**data).identify(DOUYIN)
+
+
+def test_collection_cannot_override_another_scope_or_remove_episodes(tmp_path, monkeypatch):
+    monkeypatch.setenv("BILI_RECIPE_DATA_DIR", str(tmp_path / "data"))
+    data = series_data()
+    full = dict(uploader=data["uploader"], total=3, video_ids=data["video_ids"], titles=data["titles"])
+    for uid, initial, conflicts in [
+        ("MS4test", full, [data]),
+        ("MS4cook", data, [
+            full, {**data, "collection": {**data["collection"], "episodes": ["4", "3"]}},
+            {**data, "collection": {**data["collection"], "url": SERIES.replace("123456", "987")}},
+            {**data, "titles": {"4": "蒸鱼", "3": "煲汤"}, "video_ids": ["4", "3"],
+             "collection": {**data["collection"], "chapters": {}}},
+        ]),
+    ]:
+        url = f"https://www.douyin.com/user/{uid}"
+        folder = tmp_path / "data/creators" / f"douyin-{uid}--家常厨房"
+        lists.archive_checked_uploads(tmp_path, url, lists.CheckedUploads(**initial))
+        before = snapshot(folder)
+        for change in conflicts:
+            with pytest.raises(ValueError):
+                lists.archive_checked_uploads(tmp_path, url, lists.CheckedUploads(**change))
+            assert snapshot(folder) == before
+    with pytest.raises(ValueError):
+        lists.CheckedUploads(**{**data, "video_ids": [FIRST], "titles": {}}).identify(PROFILE)
+    with pytest.raises(ValueError):
+        lists.CheckedUploads(**{**data, "excluded": {"5": "排除"}}).identify(DOUYIN)
+    with pytest.raises(ValueError):
+        lists.archive_checked_uploads(tmp_path, DOUYIN + "more", lists.CheckedUploads(**{**data, "titles": {}}))
+    with pytest.raises(ValueError):
+        lists.archive_checked_uploads(tmp_path, DOUYIN + "more", lists.CheckedUploads(**{**full, "total": 10}))

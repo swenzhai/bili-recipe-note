@@ -109,7 +109,7 @@ export default function AdminApp() {
   else if (/^\/recipes\/[^/]+$/.test(pathname)) page = <RecipePage {...props}/>;
   else if (pathname === "/review") page = <ReviewPage {...props}/>;
   else if (pathname.startsWith("/tasks")) page = <TasksPage {...props} search={new URL(location, window.location.origin).search}/>;
-  else if (["/import", "/acquisition"].includes(pathname)) page = <ImportPage {...props}/>;
+  else if (["/import", "/acquisition"].includes(pathname)) page = <ImportPage {...props} creatorId={new URL(location, window.location.origin).searchParams.get("creator") || ""}/>;
   else if (pathname === "/settings") page = <SettingsPage {...props}/>;
   else if (pathname === "/knowledge") page = <KnowledgePage {...props}/>;
   else if (pathname === "/curation") page = <CurationPage {...props}/>;
