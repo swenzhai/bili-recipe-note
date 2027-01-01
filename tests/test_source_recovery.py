@@ -143,10 +143,10 @@ def test_raw_only_publication_and_invalid_inputs(raw):
         source_recovery.prepare_recovery(ctx, folder, [dish('鸡蛋', 0)], media_batch=batch)
 
 
-def test_verified_temporary_footage_preserves_ranges_and_caption_instants(kitchen):
+@pytest.fixture()
+def douyin_footage(kitchen):
     import av
     from PIL import Image
-    from bili_recipe_notes import playback_stills
     from bili_recipe_notes.file_cache import file_sha256
 
     ctx, folder, _ = kitchen
@@ -170,7 +170,15 @@ def test_verified_temporary_footage_preserves_ranges_and_caption_instants(kitche
     atomic_write_json(folder / 'source.json', record)
     atomic_write_json(folder / 'job.json', record)
     atomic_write_json(folder / 'recipe.json', dict(read_json(folder / 'recipe.json'), source_url=url))
+    return ctx, folder, original, record
 
+
+def test_verified_temporary_footage_preserves_ranges_and_caption_instants(douyin_footage):
+    from bili_recipe_notes import playback_stills
+    from bili_recipe_notes.file_cache import file_sha256
+
+    ctx, folder, original, record = douyin_footage
+    digest, url = record['video_sha256'], record['source_url']
     before = {p: file_sha256(p) for p in folder.rglob('*') if p.is_file()}
     with pytest.raises(ValueError, match='校验值'):
         step_media.stage_checked_source(ctx, folder, original, sha256='0' * 64)
@@ -209,6 +217,57 @@ def test_verified_temporary_footage_preserves_ranges_and_caption_instants(kitche
         playback_stills.sample(ctx, folder, [1.6], media_batch=batch)
     step_media.discard_candidates(ctx, batch, url)
     assert original.exists() and not stage.exists()
+
+
+def test_preceding_gap_requires_named_continuation_and_intact_split(douyin_footage, monkeypatch):
+    from bili_recipe_notes import playback_stills, reading_review
+    from bili_recipe_notes.review_policy import read_review_inputs
+
+    ctx, old, original, record = douyin_footage
+    folder = ctx.root / 'author/split'
+    atomic_write_json(old / 'recipe.json', dict(read_json(old / 'recipe.json'), source_url=URL))
+    atomic_write_json(old / 'source.json', {'source_url': URL})
+    atomic_write_json(old / 'job.json', {'source_url': URL})
+    atomic_write_json(folder / 'source.json', record)
+    atomic_write_json(folder / 'job.json', dict(record, status='failed'))
+    atomic_write_json(folder / 'transcript.json', LINES)
+    monkeypatch.setattr(screenshot, 'MIN_AUTOMATIC_SCREENSHOT_SCORE', -100)
+    batch = step_media.stage_checked_source(ctx, folder, original, sha256=record['video_sha256'],
+                                            positions=[.1, .7, 1.4, 2.3, 3.2])['id']
+    data = source_recovery.prepare_recovery(
+        ctx, folder, [dish('鸡蛋', 0), dish('青菜', 3)], media_batch=batch,
+        captions=[[0, '炒鸡蛋'], [1, '鸡蛋下锅炒'], [2, '干锅翻炒'], [3, '炒青菜'], [4, '青菜下锅炒']])
+    parent = run(ctx, data)
+    child, = [d for d in (parent / 'dishes').iterdir() if read_json(d / 'recipe.json')['title'] == '炒青菜']
+    selection = dict(start_index=2, next_index=3, ingredient='青菜')
+    before = {p: p.read_bytes() for p in parent.rglob('*') if p.is_file()}
+
+    def sample(**changes):
+        return playback_stills.sample(ctx, child, [1.4], media_batch=batch, preceding={**selection, **changes})
+
+    with pytest.raises(ValueError, match='超出本菜'):
+        playback_stills.sample(ctx, child, [1.4], media_batch=batch)
+    with pytest.raises(ValueError, match='已归入'):
+        sample(start_index=1)
+    with pytest.raises(ValueError, match='关联'):
+        sample(ingredient='鸡蛋')
+    with pytest.raises(ValueError, match='本菜片段开头'):
+        sample(next_index=4)
+    with pytest.raises(ValueError, match='未分配片段'):
+        playback_stills.sample(ctx, child, [2.3], media_batch=batch, preceding=selection)
+    frames = sample()
+    with pytest.raises(ValueError, match='未分配片段'):
+        playback_stills.cite(child, frames, [dict(index=0, text='放两勺盐')])
+    refs = playback_stills.cite(child, frames, [dict(index=0, text='干锅翻炒')])
+    inputs = read_review_inputs(child)
+    lines = reading_review._source_lines(child, inputs, refs['frames'])
+    assert lines[-1]['preceding'] and lines[-1]['text'] == '干锅翻炒'
+    assert {p: p.read_bytes() for p in before} == before
+    state = {'ai_review': {'reading_suggestion': {'source_captions': refs['frames']}}}
+    assert parent / 'transcript.json' in reading_review.reading_dependencies(child, state)
+    atomic_write_json(parent / 'transcript.json', LINES)
+    with pytest.raises(ValueError):
+        reading_review._source_lines(child, inputs, refs['frames'])
 
 
 def test_supplement_is_disjoint_and_preserves_existing_dishes(raw):

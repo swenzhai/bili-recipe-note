@@ -108,6 +108,9 @@ def reading_dependencies(folder: Path, state: dict) -> list[Path]:
             paths.append(_sibling_directory(folder, reading['sibling']))
             paths.extend(reading_files(_sibling(folder, reading['sibling'])))
     frames = reading.get('source_captions')
+    if isinstance(frames, list) and any(isinstance(f, dict) and 'preceding' in f for f in frames):
+        from .preceding_evidence import dependencies
+        paths.extend(dependencies(folder))
     if isinstance(frames, list) and any(isinstance(f, dict) and 'local_page' in f for f in frames):
         with suppress(ValueError, OSError, KeyError, TypeError):
             paths.extend(book_dependencies(read_json_cached(folder / 'recipe.json')))
@@ -500,6 +503,7 @@ def _source_lines(folder, inputs, frames, *, sibling='', previous=None):
     ranges = _recipe_time_ranges(inputs['recipe']) if frames else None
     originals = set()
     playback_inputs = None
+    scope_cache = {}
     for frame in frames:
         if 'local_page' in frame:
             raise ValueError('本地书页需对应 PDF 菜谱')
@@ -512,7 +516,8 @@ def _source_lines(folder, inputs, frames, *, sibling='', previous=None):
             # of the folder from which the reviewer requested playback.
             if playback_inputs is None:
                 playback_inputs = read_review_inputs(folder) if sibling else inputs
-            line = checked_line(playback_inputs, frame, transcript_archive=inputs if sibling else None)
+            line = checked_line(playback_inputs, frame, transcript_archive=inputs if sibling else None,
+                                folder=folder, scope_cache=scope_cache)
             key = 'playback_still', frame['time']
             if key in originals:
                 raise ValueError('原片回看必须引用本菜的不重复时间点')
@@ -680,7 +685,8 @@ def _reading_document(recipe, reading, tags):
             return ('同源存档画面观察：' if line.get('observation') else '同源存档画面字幕：') + line['text']
         if 'playback_still' in line:
             kind = '观察' if line.get('observation') else '字幕'
-            return f"原片回看{kind}（{line['start']:g}秒）{line['text']}"
+            prefix = '原片未分配的前序片段' if line.get('preceding') else '原片回看'
+            return f"{prefix}{kind}（{line['start']:g}秒）{line['text']}"
         if 'selected_frame' in line:
             kind = '观察' if line.get('observation') else '字幕'
             return f"原片选帧{kind}（{line['start']:g}秒）：{line['text']}"

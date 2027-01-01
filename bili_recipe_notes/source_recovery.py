@@ -155,8 +155,10 @@ def _build_plan(dishes, transcript, metadata):
     return plan, contents
 
 
-def _check_additions(folder, metadata, transcript, additions):
-    """Only accept evidence in unassigned gaps of an intact, previously split video."""
+def checked_split(folder, metadata):
+    """Verify parent transcript, original plan and every generated child's ranges."""
+    if any((folder / name).is_symlink() for name in ('source.json', 'transcript.json')):
+        raise ValueError('原片或字幕路径无效')
     original = read_json(folder / 'source.json', expected_type=dict)
     if (original.get('video_sha256') and original['video_sha256'] != metadata.get('video_sha256')):
         raise ValueError('补充菜品原片与原来源不一致')
@@ -170,6 +172,8 @@ def _check_additions(folder, metadata, transcript, additions):
     taken, titles = [], set()
     for dish in previous['dishes']:
         child = children[dish['dish_id']]
+        if (child / 'recipe.json').is_symlink():
+            raise ValueError('分菜路径无效')
         recipe = read_json(child / 'recipe.json', expected_type=dict)
         spans = dish_recognition.dish_source_ranges(old_lines, dish)
         ranges = [dict(start=span['start'], end=span['end']) for span in spans]
@@ -178,6 +182,13 @@ def _check_additions(folder, metadata, transcript, additions):
             raise ValueError('原菜谱与原片的范围不一致')
         taken.extend(ranges)
         titles.update((dish['title'], recipe['title']))
+    return original, old_lines, previous, children, taken, titles
+
+
+def _check_additions(folder, metadata, transcript, additions):
+    """Only accept evidence in unassigned gaps of an intact, previously split video."""
+    _, _, _, children, taken, titles = checked_split(folder, metadata)
+    for child in children.values():
         reading = reading_review.load_reading(child)
         if reading:
             titles.add(reading['title'])
