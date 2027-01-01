@@ -133,7 +133,7 @@ def _index_source(stage, url, path, interval, *, positions=None):
     digest = file_sha256(path)
     entries = []
     if interval is not None or positions is not None:
-        for image, entry in _frames(path, {}, interval, positions=positions):
+        for image, entry in _frames(path, {}, interval, positions=positions, record_frame_end=positions is not None):
             with image:
                 if positions is not None and (not positions[len(entries)] <= entry['time'] < positions[len(entries)] + .5
                         or entries and entries[-1]['time'] >= entry['time']):
@@ -198,7 +198,7 @@ def _targets(document, interval, duration):
                 yield timestamp, index
 
 
-def _frames(video, document, interval, *, positions=None, **open_options):
+def _frames(video, document, interval, *, positions=None, record_frame_end=False, **open_options):
     import av
 
     with av.open(str(video), **open_options) as container:
@@ -224,7 +224,12 @@ def _frames(video, document, interval, *, positions=None, **open_options):
                 else:
                     return
             if _in_ranges(current, ranges) and current - target < 0.5:
-                yield frame.to_image(), {'step': index, 'time': current, 'pts': frame.pts}
+                entry = {'step': index, 'time': current, 'pts': frame.pts}
+                if record_frame_end and (getattr(frame, 'duration', None) or 0) > 0:
+                    stop = min(duration, float((frame.pts - offset + frame.duration) * stream.time_base))
+                    if stop > current:
+                        entry['frame_end'] = stop
+                yield frame.to_image(), entry
 
 
 def _playback_frames(ctx, url, positions):

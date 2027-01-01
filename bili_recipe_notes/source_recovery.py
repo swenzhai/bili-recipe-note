@@ -60,7 +60,9 @@ def _captions(stage, manifest, captions):
             raise ValueError('画面字幕无效或顺序不正确')
         # A sample proves the caption at that instant. Do not extend it to the next selected caption.
         next_sample = manifest['frames'][position + 1:position + 2]
-        end = next_sample[0]['time'] if next_sample else frame['time']
+        # A final isolated dish label still needs a nonempty, end-exclusive range.
+        # Use the decoded frame's duration only, never a guessed frame rate.
+        end = next_sample[0]['time'] if next_sample else frame.get('frame_end', frame['time'])
         if manifest.get('targeted'):
             # Widely spaced spot checks never imply a caption lasted until the next scene.
             end = min(end, frame['time'] + .5)

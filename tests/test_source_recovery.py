@@ -190,6 +190,14 @@ def test_verified_temporary_footage_preserves_ranges_and_caption_instants(kitche
     stage, manifest = step_media.candidates(ctx, batch, url)
     lines, _ = source_recovery._captions(stage, manifest, [[0, '鸡蛋下锅炒']])
     assert lines[0]['end'] == pytest.approx(.6)
+    # The last sample can stand alone as the final dish name after another dish.
+    last, _ = source_recovery._captions(stage, manifest, [[1, '炒鸡蛋']])
+    assert last[0]['end'] == pytest.approx(2.3)
+    assert screenshot._validated_time_ranges(last) == [{'start': 2.2, 'end': 2.3}]
+    legacy = {**manifest, 'frames': [dict(row) for row in manifest['frames']]}
+    legacy['frames'][-1].pop('frame_end')
+    prior, _ = source_recovery._captions(stage, legacy, [[1, '炒鸡蛋']])
+    assert prior[0]['end'] == prior[0]['start']
     with pytest.raises(ValueError, match='超出'):
         playback_stills.sample(ctx, folder, [.4], media_batch=batch)
     sample = playback_stills.sample(ctx, folder, [1.6], media_batch=batch)
