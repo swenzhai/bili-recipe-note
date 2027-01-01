@@ -9,7 +9,7 @@ from pathlib import Path
 
 from PIL import Image
 
-from . import preceding_evidence
+from . import preceding_evidence, split_evidence
 from .review_policy import fingerprint_review_content, read_review_inputs
 from .video_sources import parse_source
 
@@ -85,6 +85,8 @@ def checked_line(inputs, frame, *, transcript_archive=None, folder=None, scope_c
     marker = {'observation': True} if frame.get('observation') is True else {}
     if 'preceding' in frame:
         fields.add('preceding')
+    elif 'continuity' in frame:
+        fields.add('continuity')
     if (set(frame) != fields | set(marker) or frame['url'] != _source(inputs)
             or not isinstance(frame['text'], str) or not 0 < len(frame['text'].strip()) <= 250
             or type(frame['frame_pts']) is not int or frame['binding'] != _binding(inputs, frame)):
@@ -96,6 +98,13 @@ def checked_line(inputs, frame, *, transcript_archive=None, folder=None, scope_c
                                            scope_cache if scope_cache is not None else {})
         preceding_evidence.check(scope, frame['time'], None if marker else frame['text'])
         marker['preceding'] = True
+    elif 'continuity' in frame:
+        if folder is None or transcript_archive is not None:
+            raise ValueError('同片证据不能跨目录或与存档混用')
+        scope = split_evidence.restore(folder, inputs, frame['continuity'],
+                                       scope_cache if scope_cache is not None else {})
+        split_evidence.check(scope, frame['time'], frame['text'], observation=bool(marker))
+        marker['continuity'] = {**scope[0]['selection'], 'original_count': len(inputs['transcript'])}
     else:
         _check_time(inputs, frame['time'])
     if transcript_archive is not None:
@@ -147,7 +156,8 @@ def _playback(ctx, folder, inputs, positions, *, media_batch=None):
         yield from step_media._frames(video, {}, None, positions=positions)
 
 
-def sample(ctx, folder: Path, times: list[float], *, raw_source: bool = False, media_batch=None, preceding=None) -> dict:
+def sample(ctx, folder: Path, times: list[float], *, raw_source: bool = False, media_batch=None,
+           preceding=None, continuity=None) -> dict:
     """Return unlabelled candidates for inspection. These are not evidence yet."""
     folder = Path(folder).absolute()
     if (folder.resolve() != folder or ctx.root not in folder.parents
@@ -165,18 +175,19 @@ def sample(ctx, folder: Path, times: list[float], *, raw_source: bool = False, m
         raise ValueError('请指定未分菜且有字幕的原始来源')
     url = _source(inputs)
     scope = None
-    if preceding is not None:
+    if preceding is not None or continuity is not None:
         from .file_cache import file_sha256
         from .step_media import source_video
-        if raw_source or media_batch is None:
-            raise ValueError('前序字幕须使用已校验的原片批次')
-        scope = preceding_evidence.context(folder, inputs, preceding)
+        if raw_source or media_batch is None or preceding is not None and continuity is not None:
+            raise ValueError('分段补充须使用已校验的原片批次并指定一种范围')
+        evidence = preceding_evidence if preceding is not None else split_evidence
+        scope = evidence.context(folder, inputs, preceding if preceding is not None else continuity)
         if file_sha256(source_video(ctx, media_batch, url)) != scope[2]:
-            raise ValueError('前序画面与原片校验值不一致')
+            raise ValueError('补充画面与原片校验值不一致')
 
     def check_time(when):
         if scope is not None:
-            preceding_evidence.check(scope, when)
+            evidence.check(scope, when)
         else:
             _check_time(inputs, when)
 
@@ -207,7 +218,7 @@ def sample(ctx, folder: Path, times: list[float], *, raw_source: bool = False, m
                  'sha256': hashlib.sha256(raw).hexdigest(), 'time': when, 'url': url,
                  'frame_pts': entry['pts']}
         if scope is not None:
-            frame['preceding'] = scope[0]
+            frame['preceding' if preceding is not None else 'continuity'] = scope[0]
         frame['binding'] = _binding(inputs, frame)
         results[requested] = frame
     if len(results) != len(times):
@@ -255,8 +266,8 @@ def cite(folder: Path, sampled: dict, labels: list[dict]) -> dict:
             raise ValueError('回看候选序号无效')
         original = candidates[index]
         fields = {'playback_still', 'sha256', 'time', 'url', 'frame_pts', 'binding'}
-        if isinstance(original, dict) and 'preceding' in original and not sampled.get('raw_source'):
-            fields.add('preceding')
+        if isinstance(original, dict) and not sampled.get('raw_source'):
+            fields.update({'preceding', 'continuity'}.intersection(original))
         if (not isinstance(original, dict)
                 or set(original) != fields
                 or original['binding'] != _binding(captured, original) or original['time'] in used):

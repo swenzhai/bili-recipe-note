@@ -270,6 +270,96 @@ def test_preceding_gap_requires_named_continuation_and_intact_split(douyin_foota
         reading_review._source_lines(child, inputs, refs['frames'])
 
 
+def test_intercut_verified_against_other_reading(douyin_footage, monkeypatch):
+    from bili_recipe_notes import ai_review, playback_stills, reading_review
+    from bili_recipe_notes.file_cache import file_sha256
+    from bili_recipe_notes.review_policy import get_review_state, read_review_inputs
+
+    ctx, old, original, record = douyin_footage
+    folder = ctx.root / 'author/split'
+    atomic_write_json(old / 'recipe.json', dict(read_json(old / 'recipe.json'), source_url=URL))
+    atomic_write_json(old / 'source.json', {'source_url': URL})
+    atomic_write_json(old / 'job.json', {'source_url': URL})
+    atomic_write_json(folder / 'source.json', record)
+    atomic_write_json(folder / 'job.json', dict(record, status='failed'))
+    atomic_write_json(folder / 'transcript.json', LINES)
+    monkeypatch.setattr(screenshot, 'MIN_AUTOMATIC_SCREENSHOT_SCORE', -100)
+    batch = step_media.stage_checked_source(ctx, folder, original, sha256=record['video_sha256'],
+                                            positions=[0, .4, .9, 1.4, 1.7, 2.1, 2.6, 3.2, 3.6])['id']
+    captions = ['再买点葱花', '炒鸡蛋', '鸡蛋下锅炒', '炒青菜', '青菜下锅炒', '调小火', '慢慢煮', '再看鸡蛋', '鸡蛋出锅']
+    data = source_recovery.prepare_recovery(ctx, folder, [
+        dict(dish('鸡蛋', 1), ranges=[[1, 2], [7, 8]], identity=[1, 7], cooking=[2, 8]),
+        dict(dish('青菜', 3), ranges=[[3, 6]])], media_batch=batch, captions=list(enumerate(captions)))
+    parent = run(ctx, data)
+    recipes = {read_json(d / 'recipe.json')['title']: d for d in (parent / 'dishes').iterdir()}
+    target, other = recipes['炒鸡蛋'], recipes['炒青菜']
+    before = {p: p.read_bytes() for p in parent.rglob('*') if p.is_file()}
+    intro = dict(kind='intro', start_index=0, end_index=1, name='炒鸡蛋')
+    cut = dict(kind='cutback', start_index=5, end_index=6, name='鸡蛋')
+
+    def sample(times, selection):
+        return playback_stills.sample(ctx, target, times, media_batch=batch, continuity=selection)
+
+    def revise(path, content, evidence=None):
+        checksum = file_sha256(path / 'recipe.ai-review.json')
+        revision = reading_review.prepare_revision(path, content, review_sha256=checksum, evidence=evidence)
+        reading_review.save_revision(path, revision, provider='codex')
+
+    for path in (target, other):
+        text = read_review_inputs(path)['transcript'][1]['text']
+        decision = dict(status='completed', classification='recipe', visibility='visible', tags=[],
+                        confidence=.99, reason='原片有独立菜名和连续操作', evidence=[dict(text=text)],
+                        item_checks=[dict(id=k + ':0', reason=f'字幕“{text}”可核对。', verdict='supported')
+                                     for k in ('ingredients', 'steps')])
+        ai_review.review_recipe(path, prepared=ai_review.prepare_review(path, decision))
+
+    with pytest.raises(ValueError, match='超出本菜'):
+        playback_stills.sample(ctx, target, [2.1], media_batch=batch)
+    with pytest.raises(ValueError, match='先独立整理'):
+        sample([2.1], cut)
+    with pytest.raises(ValueError, match='唯一'):
+        sample([0], dict(intro, name='青菜'))
+    with pytest.raises(ValueError, match='未分配'):
+        sample([0], dict(intro, end_index=7))
+    with pytest.raises(ValueError, match='两次点名'):
+        sample([1.4], dict(cut, start_index=3))
+    with pytest.raises(ValueError, match='画面位置'):
+        playback_stills.cite(target, sample([0], intro), [dict(index=0, text='香菜')])
+    base = dict(title='炒青菜', ingredients=[['青菜', '', [1]]], steps=[['炒制', '青菜下锅炒。', [1]]],
+                seasonings=[], questions=[])
+    revise(other, dict(base, steps=[['炒制', '青菜下锅炒，调小火。', [1, 2]]]))
+    with pytest.raises(ValueError, match='仍引用'):
+        sample([2.1], cut)
+    revise(other, base)
+    candidates = sample([0], intro)
+    candidates['candidates'].extend(sample([2.1, 2.3], cut)['candidates'])
+    evidence = playback_stills.cite(target, candidates, [dict(index=0, text='葱花'), dict(index=1, text='调小火'),
+                                                        dict(index=2, text='切回装鸡蛋的锅', observation=True)])
+    content = dict(title='炒鸡蛋', ingredients=[['鸡蛋', '', [1]], ['葱花', '', [4]]],
+                   steps=[['炒制', '鸡蛋下锅炒，调小火。', [1, 2, 5, 6]]], seasonings=[], questions=[])
+    with pytest.raises(ValueError, match='切回镜头'):
+        revise(target, dict(content, steps=[['炒制', '鸡蛋下锅炒，调小火。', [1, 5]]]), evidence)
+    with pytest.raises(ValueError, match='仅用于'):
+        revise(target, dict(content, steps=[['炒制', '加入葱花。', [4]]]), evidence)
+    with pytest.raises(ValueError, match='明确名称'):
+        revise(target, dict(content, ingredients=[['香菜', '', [4]]]), evidence)
+    revise(target, content, evidence)
+    reading = reading_review.load_reading(target)
+    assert reading['steps'] == content['steps']
+    document = reading_review.reading_document(target, read_json(target / 'recipe.json'), get_review_state(target))
+    assert '切回本菜' in document['steps'][0]['evidence']
+    assert '同片食材介绍' in document['ingredients'][1]['evidence']
+    assert other / 'recipe.ai-review.json' in reading_review.reading_dependencies(target, get_review_state(target))
+    assert {p: p.read_bytes() for p in before} == before
+    donor = read_json(other / 'source.json')
+    atomic_write_json(other / 'source.json', dict(donor, creator_uid='elsewhere'))
+    assert reading_review.load_reading(target) is None
+    atomic_write_json(other / 'source.json', donor)
+    assert reading_review.load_reading(target) is not None
+    revise(other, dict(base, title='青菜小炒'))
+    assert reading_review.load_reading(target) is None
+
+
 def test_supplement_is_disjoint_and_preserves_existing_dishes(raw):
     ctx, folder, batch = raw
     # Two short sections leave an unassigned second between them.
