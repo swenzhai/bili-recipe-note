@@ -341,6 +341,27 @@ def _public_player(context, source, destination):
         page.close()
 
 
+def _resume_checked_player(page, source, embed, navigation):
+    """Request normal playback once on the sole visible, checked public post."""
+    from .creator_lists import checked_collection_video
+
+    if not _same_post(getattr(page, 'url', ''), source, {'embedded': bool(embed)}):
+        return False
+    item = embed or checked_collection_video(source.url)
+    if not item:
+        return False
+    _check_landing(page, navigation)
+    return page.evaluate("""({address, duration}) => {
+        const views = (""" + _VISIBLE_VIDEOS + """)();
+        if (location.href !== address || views.length !== 1) return false;
+        const v = views[0];
+        if (!v.paused || v.ended || v.error || v.mediaKeys || v.controlsList.contains('nodownload')
+            || !Number.isFinite(v.duration) || Math.abs(v.duration - duration) > 1.5) return false;
+        v.play().catch(() => {});
+        return true;
+    }""", {'address': _embed_url(source) if embed else source.url, 'duration': item['duration']}) is True
+
+
 def _read_player(page, source, destination, *, embed=None):
     responses = []
 
@@ -370,8 +391,14 @@ def _read_player(page, source, destination, *, embed=None):
             if visible.evaluate("video => video.paused"):
                 visible.as_element().click(timeout=5000)
         # Avoid waiting on, or accepting media from, an unrelated recommendation.
-        player = page.wait_for_function("""() => (location.origin === 'https://www.douyin.com'
-            && location.pathname === '/jingxuan') || (""" + _POST_PLAYER + """)()""", timeout=35000)
+        waiting = """() => (location.origin === 'https://www.douyin.com'
+            && location.pathname === '/jingxuan') || (""" + _POST_PLAYER + """)()"""
+        try:
+            player = page.wait_for_function(waiting, timeout=35000)
+        except TimeoutError:
+            if not _resume_checked_player(page, source, embed, navigation):
+                raise
+            player = page.wait_for_function(waiting, timeout=12000)
         current = urlsplit(page.url)
         if (current.scheme, current.netloc, current.path) == ("https", "www.douyin.com", "/jingxuan"):
             page.remove_listener("response", on_response)
@@ -388,7 +415,8 @@ def _read_player(page, source, destination, *, embed=None):
             reason = "主视频处于暂停状态"
         else:
             reason = "不能确定唯一正在播放的主视频"
-        raise RuntimeError(f"抖音作品页播放超时，{reason}，请确认可免登录播放") from None
+        location = "公开嵌入播放器" if embed else "作品页"
+        raise RuntimeError(f"抖音{location}播放超时，{reason}，请确认可免登录播放") from None
     media = player.evaluate("""video => {
         const track = Array.from(video.textTracks).find(track =>
             ['subtitles', 'captions'].includes(track.kind) && track.cues?.length);

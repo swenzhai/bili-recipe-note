@@ -43,6 +43,54 @@ def test_douyin_ignores_page_decoration_and_ambiguous_players():
     subprocess.run(['node', '-e', script], check=True, timeout=10)
 
 
+@pytest.mark.skipif(shutil.which('node') is None, reason='requires JavaScript runtime')
+def test_resume_only_a_matching_unrestricted_paused_post(monkeypatch):
+    from bili_recipe_notes import creator_lists
+
+    source = video_sources.douyin_source(VIDEO)
+    monkeypatch.setattr(creator_lists, 'checked_collection_video', lambda _: {'duration': 20})
+    samples = []
+    def evaluate(script, *args):
+        if not args:
+            return 'hidden'
+        samples.append((script, args[0]))
+        return True
+
+    page = SimpleNamespace(url=VIDEO, evaluate=evaluate)
+    assert douyin._resume_checked_player(page, source, None, None)
+    assert len(samples) == 1
+    fn, arg = samples[0]
+    script = """
+      const assert = require('node:assert/strict');
+      const innerWidth = 720, innerHeight = 720;
+      const run = """ + fn + """;
+      const arg = """ + json.dumps(arg) + """;
+      const location = {href:arg.address};
+      let count = 0, videos = [];
+      const document = {querySelectorAll:()=>videos};
+      const post = {paused:true, duration:20, controlsList:{contains:()=>false}, play:async()=>count++,
+          checkVisibility:()=>true, getBoundingClientRect:()=>({left:0,top:0,right:500,bottom:700})};
+      for (const patch of [{paused:false}, {duration:22}, {ended:true}, {error:{}}, {mediaKeys:{}},
+                           {controlsList:{contains:k=>k==='nodownload'}}, {checkVisibility:()=>false}]) {
+          videos = [{...post, ...patch}];
+          assert.equal(run(arg), false);
+      }
+      videos = [post, post];
+      assert.equal(run(arg), false);
+      videos = [post];
+      assert.equal(run(arg), true);
+      location.href += '1';
+      assert.equal(run(arg), false);
+      assert.equal(count, 1);
+    """
+    subprocess.run(['node', '-e', script], check=True, timeout=10)
+    page.evaluate = lambda _: 'challenge'
+    with pytest.raises(RuntimeError, match='验证'):
+        douyin._resume_checked_player(page, source, None, None)
+    page.url = VIDEO + '1'
+    assert not douyin._resume_checked_player(page, source, None, None)
+
+
 @pytest.mark.parametrize(('visible', 'expected'), [
     (None, '加载超时'), ([], '未显示主视频'), ([True], '处于暂停状态'), ([False, False], '不能确定唯一'),
 ])
