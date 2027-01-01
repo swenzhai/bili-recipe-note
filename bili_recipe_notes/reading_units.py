@@ -1,4 +1,4 @@
-"""Row-scoped corrections to misheard units, independent of the original transcript."""
+"""Row-scoped unit readings and explicit recipe choices, independent of the transcript."""
 from __future__ import annotations
 
 import math
@@ -25,6 +25,7 @@ _RECIPE_SOURCE = re.compile(
 _PREP_WEIGHT = re.compile(r'(?:几|[1-9][0-9]?)克')
 _HUNDREDS = re.compile(r'([一二三四五六七八九两])百([一二三四五六七八九])十([一二三四五六七八九])')
 _FIELDS = {'section', 'row', 'line', 'heard', 'amount', 'bvid', 'uploader', 'quote', 'url'}
+_SPOON_FIELDS = _FIELDS | {'written_spoon_for'}
 _CAPTION_FIELDS = (_FIELDS - {'amount'}) | {'phrase', 'offset'}
 _CHINESE = str.maketrans('時鐘兩醬薑顆壓鍋蔥黃鹽', '时钟两酱姜颗压锅葱黄盐')
 
@@ -387,6 +388,27 @@ def _check_playback(record, inputs, item, cue, start, second, lines):
     return fingerprint_review_content({'item': item, 'cue': cue, 'check': record})
 
 
+def _written_spoon(record, inputs, item, cue, when):
+    """Select a written teaspoon quantity for one seasoning. Neither amend nor convert the spoken measure."""
+    raw = next((row for i, row in enumerate(inputs['recipe'].get('seasonings', []))
+                if record['written_spoon_for'] == f'seasonings:{i}'), None)
+    url = 'https://www.bilibili.com/video/' + record['bvid']
+    if (not isinstance(raw, dict)
+            or record['section'] != 'seasonings' or not _SOURCE.fullmatch(record['url'])
+            or inputs['recipe'].get('source_url') not in (url, url + '/')
+            or inputs['source'].get('source_url') not in (url, url + '/')):
+        raise ValueError('选用同版勺量须指定原视频、配方和原稿调料')
+    name = re.fullmatch(r'([\u4e00-\u9fff]+)(?:（[^（）]+）)?', item[0]) if isinstance(item[0], str) else None
+    count = re.fullmatch(r'([1-9一二三四五六七八九两])大勺', record['heard'])
+    if (not name or not count or raw.get('name') != item[0]
+            or raw.get('amount') != record['heard'] or raw.get('source_time') != when
+            or item[2] != [record['line']] or cue['text'].strip().removesuffix('。') != record['heard'] + name[1]
+            or record['amount'] != _SINGLE.get(count[1], count[1]) + '茶勺' or item[1] != record['amount']
+            or record['quote'].replace(' ', '') != name[1] + record['amount']):
+        raise ValueError('同版勺量须对应同一调料、工序、口播原句与配方中的完整勺数')
+    return fingerprint_review_content({'item': item, 'cue': cue, 'original': raw, 'check': record})
+
+
 def _verify_unit(record, inputs, content, lines):
     section, row, index = record['section'], record['row'], record['line']
     source = inputs['source']
@@ -416,6 +438,8 @@ def _verify_unit(record, inputs, content, lines):
             or index >= len(lines) or lines[index] != cue
             or type(when) not in (float, int) or not math.isfinite(when) or when < 0):
         raise ValueError('校读单位须直接引用带时间的原始字幕')
+    if 'written_spoon_for' in record:
+        return _written_spoon(record, inputs, item, cue, when)
     if second is not None:
         return _check_playback(record, inputs, item, cue, when, second, lines)
     quote = record['quote'].translate(_CHINESE)
@@ -469,6 +493,8 @@ def checked_units(records, inputs, content, lines, *, saved=True):
     result = []
     for entry in records:
         fields = _CAPTION_FIELDS if isinstance(entry, dict) and 'phrase' in entry else _FIELDS
+        if isinstance(entry, dict) and 'written_spoon_for' in entry:
+            fields = _SPOON_FIELDS
         if fields == _CAPTION_FIELDS and 'following' in entry:
             fields = fields | {'following'} | ({'next_frame'} if 'next_frame' in entry else set())
         if (not isinstance(entry, dict) or set(entry) != (fields | {'sha256'} if saved else fields)
@@ -483,4 +509,7 @@ def checked_units(records, inputs, content, lines, *, saved=True):
         seen.add(key)
         result.append({**record, 'sha256': binding})
     playback_evidence.check_alignment(result, playback_time)
+    choices = [r['written_spoon_for'] for r in result if 'written_spoon_for' in r]
+    if len(choices) != len(set(choices)):
+        raise ValueError('同一原稿调料不能重复选用同版勺量')
     return result

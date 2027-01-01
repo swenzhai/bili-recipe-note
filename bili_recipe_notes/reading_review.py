@@ -704,7 +704,10 @@ def _reading_document(recipe, reading, tags):
                     second = playback_time(url)
                     source = '同版说明' if second is None else f'原片回看字幕（{second}秒）'
                     citations.append(f'{source}“{quote}” {url}')
-                parts.append(f"AI 校读（{when:g}秒）“{heard}”为“{value}”，" + '，'.join(citations))
+                if 'written_spoon_for' in check:
+                    parts.append(f"用量取舍（{when:g}秒）口播“{heard}”，沿用同版配方“{value}”。" + '，'.join(citations))
+                else:
+                    parts.append(f"AI 校读（{when:g}秒）“{heard}”为“{value}”，" + '，'.join(citations))
         return ' / '.join(parts)
 
     result = {**recipe, 'title': reading['title'], 'reading_suggestion': True, 'steps': [],

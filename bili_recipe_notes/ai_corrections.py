@@ -239,6 +239,9 @@ def _item(folder, review, reading, check, plan):
         _check_author(folder, check['id'], plan['author'], evidence, explanations, texts)
     units = [u for u in reading.get('checked_units', [])
              if f"{u['section']}:{u['row']}" in targets]
+    for unit in units:
+        if 'written_spoon_for' in unit and (verify or omit or unit['written_spoon_for'] != check['id']):
+            raise ValueError('同版配方的用量取舍只适用于对应的调料纠正，不能作为原稿核实依据')
     if 'observed_action' in plan:
         _check_observed_action(folder, check['id'], reading, rows, plan)
     elif verify and (omit or ('author' not in plan and not any(

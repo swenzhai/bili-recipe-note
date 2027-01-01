@@ -177,6 +177,74 @@ def test_player_caption_keeps_transcript_time_and_separate_seek_link(tmp_path):
     assert reading_review.load_reading(folder, {**state, 'ai_review': altered}) is None
 
 
+def test_explicit_written_spoon_is_scoped_to_one_stage_and_never_verifies_original(
+        tmp_path, launch_without_worker):
+    folder = write_recipe(tmp_path)
+    source = {'bvid': 'BV1abcdefghJ', 'uploader': '示范厨房'}
+    url = 'https://www.bilibili.com/video/' + source['bvid']
+    atomic_write_json(folder / 'source.json', {**source, 'source_url': url}, backup=False)
+    original = json.loads((folder / 'recipe.json').read_text())
+    original.update(source_url=url, seasonings=[{'name': '盐（调汁）', 'amount': '一大勺', 'source_time': 30}])
+    atomic_write_json(folder / 'recipe.json', original, backup=False)
+    cues = json.loads((folder / 'transcript.json').read_text())
+    cues.extend([{'start': 30, 'text': '一大勺盐。'}, {'start': 40, 'text': '一大勺盐。'}])
+    atomic_write_json(folder / 'transcript.json', cues, backup=False)
+    before = {p: p.read_bytes() for p in folder.iterdir() if p.is_file()}
+    decision = answer()
+    decision['item_checks'][1].update(verdict='needs_review', reason='调汁用盐口播与作者配方不同。')
+    ai_review.review_recipe(folder, prepared=ai_review.prepare_review(folder, decision))
+    policy.set_ai_review_visibility(folder, 'visible')
+    target = 'seasonings:0'
+    content = {**suggestion(), 'seasonings': [['盐（调汁）', '1茶勺', [3]], ['盐（炒制）', '少许', [0]]]}
+    choice = {**source, 'section': 'seasonings', 'row': 0, 'line': 3, 'heard': '一大勺', 'amount': '1茶勺',
+              'url': 'https://www.youtube.com/watch?v=abcdefghijk', 'quote': '盐1茶勺', 'written_spoon_for': target}
+
+    def revision(data=content, **fields):
+        return reading_review.prepare_revision(folder, data, review_sha256=_sha(folder),
+                                               checked_units=[{**choice, **fields}])
+
+    # Neither a matching author link nor a similar line in a different stage is a choice.
+    automatic = reading_review.prepare_revision(folder, content, review_sha256=_sha(folder))
+    assert automatic['content']['seasonings'][0][1] == ''
+    with pytest.raises(ValueError):
+        reading_review.prepare_revision(folder, content, review_sha256=_sha(folder),
+                                        checked_units=[{k: v for k, v in choice.items() if k != 'written_spoon_for'}])
+    for changes in ({'quote': '盐1/4茶勺'}, {'quote': '糖1茶勺'}, {'quote': '盐11茶勺'},
+                    {'quote': '盐1茶勺半'}, {'heard': '一勺'}, {'uploader': '其他人'}, {'bvid': 'BV1abcdefghK'},
+                    {'quote': '盐2茶勺', 'amount': '2茶勺', 'data': {**content, 'seasonings': [['盐（调汁）', '2茶勺', [3]]]}},
+                    {'line': 4, 'data': {**content, 'seasonings': [['盐（调汁）', '1茶勺', [4]]]}},
+                    {'data': {**content, 'seasonings': [['盐（炒制）', '1茶勺', [3]]]}},
+                    {'written_spoon_for': 'ingredients:0'}, {'written_spoon_for': 'seasonings:1'},
+                    {'url': url + '?t=30'}, {'section': 'steps'}, {'row': 1}):
+        with pytest.raises(ValueError):
+            revision(**changes)
+    prepared = revision()
+    job = runner.start_ai_review_batch(tmp_path, only_pending=False, reading=True, reading_revisions={folder: prepared})
+    assert runner.run_ai_review_batch(tmp_path, job['batch_id'], job['run_token'])['completed'] == 1
+    state = policy.get_review_state(folder)
+    assert policy.pending_item_ids(state) == [target]
+    rows = reading_review.reading_document(folder, original, state)['seasonings']
+    assert [item['amount'] for item in rows] == ['1茶勺', '少许']
+    assert all(t in rows[0]['evidence'] for t in ('用量取舍', '30秒', '一大勺盐。', '盐1茶勺', choice['url']))
+    assert 'AI 校读' not in rows[0]['evidence'] and '用量取舍' not in rows[1]['evidence']
+    plan = {'targets': [target], 'reason': '按用户选择采用同版调汁用量，口播原句另存。'}
+    for changes in ({'verify': True}, {'omit': True}):
+        with pytest.raises(ValueError, match='用量取舍'):
+            _prepare(folder, {target: {**plan, **changes}})
+    _save(folder, {target: plan})
+    state = policy.get_review_state(folder)
+    assert not state['needs_confirmation'] and not state['manual_completed']
+    assert state['record']['visibility_override'] == 'visible' and not state['ai_verifications']
+    assert state['ai_corrections'][target]['sources'] == [choice['url']]
+    assert state['ai_review']['item_checks'][1]['verdict'] == 'needs_review'
+    assert all(p.read_bytes() == raw for p, raw in before.items())
+    damaged = deepcopy(state['ai_review'])
+    damaged['reading_suggestion']['checked_units'][0]['url'] = 'https://www.youtube.com/watch?v=zyxwvutsrqp'
+    atomic_write_json(folder / policy.AI_REVIEW_FILE_NAME, damaged, backup=False)
+    assert not reading_review.load_reading(folder)
+    assert policy.pending_item_ids(policy.get_review_state(folder)) == [target]
+
+
 def test_partial_then_all_corrections_keep_raw_checks_history_and_cooking_independent(tmp_path):
     folder = _example(tmp_path, frame=True)
     policy.set_ai_review_visibility(folder, 'visible')
