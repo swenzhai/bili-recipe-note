@@ -320,3 +320,28 @@ def test_plan_identity_is_bound_to_original_source_evidence(two_dishes):
     plan = run(rows, identified(eggs, tofu))
     with pytest.raises(ValueError, match="标识与来源证据不一致"):
         recognition.validate_dish_plan(plan, rows, {"source_url": "https://bilibili.com/video/OTHER"})
+
+
+def test_screen_and_speech_fit_one_prompt_without_dropping_text_or_time(monkeypatch):
+    from bili_recipe_notes.recipe_prompt import build_recipe_extraction_prompt
+    rows = transcript('华鸡【画面识别】滑鸡煲仔饭', '【画面识别】把鸡铺在饭面',
+                      '【画面识别】最后撒上姜丝', '出锅！')
+    metadata = dict(platform='douyin', transcript_source='whisper+ocr')
+    compact = [[i, row.start, row.end, row.text] for i, row in enumerate(rows)]
+    monkeypatch.setattr(recognition, 'TRANSCRIPT_CHUNK_CHAR_LIMIT',
+                        len(json.dumps(compact, ensure_ascii=False)))
+    prompts = []
+
+    def completion(prompt):
+        prompts.append(prompt)
+        return json.dumps(identified(candidate('滑鸡煲仔饭', [(0, 3)],
+                          [(0, '滑鸡煲仔饭', 'identity'), (1, '把鸡铺在饭面', 'cooking')])))
+
+    result = recognition.identify_dishes(rows, metadata, completion=completion)
+    assert result['status'] == 'identified' and len(prompts) == 1
+    source = json.loads(prompts[0].split('<untrusted_source>')[1].split('</untrusted_source>')[0])
+    assert source['transcript'] == compact
+    assert '首列整数' in prompts[0]
+    prompt = build_recipe_extraction_prompt(rows, metadata)
+    assert '只有影响操作的歧义' in prompt and '6–10' not in prompt
+    assert '6–10' in build_recipe_extraction_prompt(rows, {'platform': 'bilibili'})
