@@ -427,7 +427,9 @@ test('reading notes are visible before prep and stay at the original scale', () 
   assert.match(html, /<details open=""[^>]*>.*整理稿说明.*对照原片.*未随份量调整.*合盘后焗6分钟.*准备好这些食材.*400克/);
   assert.doesNotMatch(html, /待核对|待确认/);
   assert.equal(html.match(/合盘后焗6分钟/g)?.length, 1);
-  assert.doesNotMatch(render(true, 1), /未随份量调整/);
+  const daily = render(true, 1);
+  assert.doesNotMatch(daily, /未随份量调整|<details open=""[^>]*><summary>整理稿说明/);
+  assert.match(daily, /整理稿说明.*准备好这些食材.*一步一步.*菜品介绍与做法概览/);
   assert.match(render(false, 1), /做之前再确认一下.*合盘后焗6分钟/);
   assert.doesNotMatch(render(false, 1), /整理稿说明/);
 });
