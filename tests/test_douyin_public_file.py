@@ -192,6 +192,71 @@ def test_read_player_streams_only_unique_checked_embed(tmp_path, monkeypatch, ca
     assert not list(tmp_path.iterdir())
 
 
+@pytest.mark.parametrize('case', [
+    'success', 'small', 'duplicate', 'wrong_author', 'unknown', 'duration', 'ratio', 'redirect',
+    'no_version', 'partial', 'inaccessible', 'metadata_error',
+])
+def test_large_post_needs_matching_checked_collection_and_public_metadata(monkeypatch, public, case):
+    pytest.importorskip('playwright.sync_api')
+    from bili_recipe_notes import creator_lists
+
+    item = dict(uploader_id='MS4cook', uploader='作者', duration=4 if case == 'duration' else 1)
+    details = dict(**item, title='菜', width=32 if case == 'ratio' else 16, height=16)
+    observed = []
+
+    def metadata(source, checked):
+        assert checked is item and source == SOURCE
+        observed.append('metadata')
+        if case == 'metadata_error':
+            raise RuntimeError('no public embed')
+        return details
+
+    monkeypatch.setattr(creator_lists, 'checked_collection_video',
+                        lambda url: item if url == POST and case != 'unknown' else None)
+    monkeypatch.setattr(douyin, '_embed_details', metadata)
+    monkeypatch.setattr(douyin, 'MAX_VIDEO_BYTES', 4 if case == 'small' else 2)
+    if case == 'inaccessible':
+        def deny(*args):
+            raise RuntimeError('login')
+        monkeypatch.setattr(douyin, '_check_landing', deny)
+    resp = response()
+    resp.body = lambda: b'abcd' if case == 'small' else pytest.fail('buffered a large file')
+    if case == 'no_version':
+        del resp.headers['etag']
+    if case == 'partial':
+        resp.status = 206
+        resp.headers['content-range'] = 'bytes 0-3/40'
+    records = [resp, response()] if case == 'duplicate' else [resp]
+    data = dict(public.media, cues=[])
+    del data['embedded']
+    player = SimpleNamespace(evaluate=lambda script, *args: data)
+
+    def wait(script, **kwargs):
+        if 'buffered' in script:
+            assert case == 'small'
+            observed.append('buffer')
+        return player
+
+    page = SimpleNamespace(url=POST + '?extra=1' if case == 'redirect' else POST,
+        on=lambda name, cb: [cb(r) for r in records], title=lambda: '作品页',
+        goto=lambda *args, **kw: SimpleNamespace(status=200), wait_for_function=wait,
+        evaluate=lambda script: {'id': 'MS4other' if case == 'wrong_author' else 'MS4cook'})
+    if case in ('success', 'small'):
+        info = douyin._read_player(page, SOURCE, public.dest)
+        assert public.dest.read_bytes() == b'abcd'
+        assert info['uploader_id'] == 'MS4cook'
+        if case == 'success':
+            assert observed == ['metadata'] and info['title'] == '菜'
+            assert public.requests == [(('GET', '/movie.mp4?token=example'), {})]
+        else:
+            assert observed == ['buffer'] and not public.requests
+    else:
+        with pytest.raises((ValueError, RuntimeError)):
+            douyin._read_player(page, SOURCE, public.dest)
+        assert not public.requests and not list(public.dest.parent.iterdir())
+        assert observed == (['metadata'] if case in ('ratio', 'metadata_error') else [])
+
+
 def test_validate_real_local_mp4_audio_video_and_dimensions(tmp_path):
     av = pytest.importorskip('av')
     np = pytest.importorskip('numpy')

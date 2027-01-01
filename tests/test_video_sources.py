@@ -311,6 +311,8 @@ def test_public_buffering_error_shares_size_without_private_url(tmp_path):
     with pytest.raises(RuntimeError, match=r'收到 1 个对应响应，100\.0 MiB') as failure:
         douyin._read_player(page, source, tmp_path / 'movie.mp4')
     assert 'secret' not in str(failure.value)
+    assert 'cdn.example' not in str(failure.value)
+    assert '作品页、其他媒体域、未核实完整长度、无版本' in str(failure.value)
     assert not list(tmp_path.iterdir())
 
 

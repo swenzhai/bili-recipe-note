@@ -61,8 +61,28 @@ def _complete_media(response) -> bytes:
     return data
 
 
-def _stream_public_file(page, player, source, media, response, destination):
-    """Stream only the exact public MP4 already playing on a checked embed.
+_PUBLIC_CDN = re.compile(r'[a-z0-9-]+\.douyinvod\.com')
+_VERSION_HEADERS = ('etag', 'last-modified', 'content-md5')
+
+
+def _file_hint(media, matching) -> str:
+    """Report delivery constraints without logging a media URL, header or token."""
+    player = '公开嵌入页' if media.get('embedded') else '作品页'
+    service = 'douyinvod.com' if _PUBLIC_CDN.fullmatch(urlsplit(media['src']).netloc) else '其他媒体域'
+    parts = [player, service]
+    if len(matching) == 1:
+        response = matching[0]
+        try:
+            _complete_length(response, MAX_TRACK_BYTES)
+            parts.append('完整长度')
+        except ValueError:
+            parts.append('未核实完整长度')
+        parts.append('有版本' if any(response.headers.get(k) for k in _VERSION_HEADERS) else '无版本')
+    return '、'.join(parts)
+
+
+def _stream_public_file(page, player, source, media, response, destination, *, post_author=None):
+    """Stream only the exact public MP4 playing on a checked post or embed.
 
     Chromium buffers a moving window of a long recording. Waiting for the end
     of the buffer and asking Playwright to copy the entire body is unreliable.
@@ -70,20 +90,30 @@ def _stream_public_file(page, player, source, media, response, destination):
     from http.client import HTTPException, HTTPSConnection
 
     address = urlsplit(response.url)
-    if (not media.get("embedded") or media["restricted"] or response.request.resource_type != "media"
+    if (media["restricted"] or response.request.resource_type != "media"
             or response.url != media["src"] or address.scheme != 'https'
-            or not re.fullmatch(r'[a-z0-9-]+\.douyinvod\.com', address.netloc)
+            or not _PUBLIC_CDN.fullmatch(address.netloc)
             or not address.path.startswith('/') or address.path.startswith('//') or address.fragment):
         raise ValueError("未核对到当前抖音作品的公开单文件")
     length = _complete_length(response, MAX_TRACK_BYTES)
-    version = {key: response.headers[key] for key in ('etag', 'last-modified', 'content-md5')
-               if response.headers.get(key)}
+    version = {key: response.headers[key] for key in _VERSION_HEADERS if response.headers.get(key)}
     if not version:
         raise ValueError("抖音公开单文件缺少可核对的版本标识")
     if shutil.disk_usage(destination.parent).free < length + 64 * 1024**2:
         raise ValueError("临时目录空间不足，无法完整保存抖音视频")
     _check_player(page, player, source, media)
     _check_landing(page, None)
+    details = None
+    if not media.get("embedded"):
+        if post_author is None or page.url != source.url:
+            raise ValueError("抖音公开单文件需要核对作品页")
+        item = _matching_collection_item(source, media, post_author)
+        if not item:
+            raise ValueError("抖音公开单文件与已核对清单的作者或时长不符")
+        details = _embed_details(source, item)
+        _check_dimensions(media, details)
+        _check_player(page, player, source, media)
+        _check_landing(page, None)
     client = HTTPSConnection(address.netloc, timeout=25)
     try:
         # No credentials, no redirects, no synthetic byte ranges or other URLs.
@@ -122,6 +152,7 @@ def _stream_public_file(page, player, source, media, response, destination):
         raise RuntimeError("抖音公开单文件接收或保存失败") from None
     finally:
         client.close()
+    return details
 
 
 def _validate_public_file(path, media):
@@ -200,7 +231,7 @@ class _TrackConflict(ValueError):
 def _append_segment(response, tracks, directory, *, defer_gaps=False):
     """Append a verified contiguous segment, returning False only for a deferred gap."""
     parsed = urlsplit(response.url)
-    if (parsed.scheme != 'https' or not re.fullmatch(r'[a-z0-9-]+\.douyinvod\.com', parsed.netloc)
+    if (parsed.scheme != 'https' or not _PUBLIC_CDN.fullmatch(parsed.netloc)
             or response.status != 206 or response.request.resource_type != 'fetch'
             or response.headers.get('content-type', '').split(';')[0] not in {'video/mp4', 'audio/mp4'}):
         return
@@ -451,6 +482,60 @@ def _resume_checked_player(page, source, embed, navigation):
     }""", {'address': _embed_url(source) if embed else source.url, 'duration': item['duration']}) is True
 
 
+def _matching_collection_item(source, media, author):
+    from .creator_lists import checked_collection_video
+
+    item = checked_collection_video(source.url)
+    if (not item or not math.isfinite(media['duration']) or abs(media['duration'] - item['duration']) > 1.5
+            or (author.get('id') and author['id'] != item['uploader_id'])):
+        return None
+    return item
+
+
+def _check_dimensions(media, details):
+    if (media.get('ended') or media.get('error')
+            or not math.isfinite(media['duration']) or abs(media['duration'] - details['duration']) > 1.5
+            or not media['width'] or not media['height']
+            or abs(media['width'] / media['height'] - details['width'] / details['height']) > 0.01):
+        raise ValueError("抖音公开播放器与已核对作品的时长或画面比例不符")
+
+
+def _read_single_file(page, player, source, media, responses, destination, author, navigation):
+    from playwright.sync_api import TimeoutError
+
+    def matching_files():
+        return [r for r in responses if r.url == media["src"] and r.request.resource_type == "media"]
+
+    if _PUBLIC_CDN.fullmatch(urlsplit(media["src"]).netloc):
+        matching = matching_files()
+        if media.get("embedded") or (matching and _complete_length(matching[0], MAX_TRACK_BYTES) > MAX_VIDEO_BYTES):
+            if len(matching) != 1:
+                raise ValueError("无法唯一确定抖音公开单文件响应")
+            _check_landing(page, navigation)
+            if media.get("embedded"):
+                return _stream_public_file(page, player, source, media, matching[0], destination)
+            return _stream_public_file(page, player, source, media, matching[0], destination, post_author=author)
+    try:
+        page.wait_for_function("""video => video.buffered.length &&
+            video.buffered.end(video.buffered.length - 1) >= video.duration - 0.1""", arg=player, timeout=60000)
+    except TimeoutError:
+        _check_player(page, player, source, media)
+        matching = matching_files()
+        sizes = set()
+        for item in matching:
+            size = (item.headers.get('content-range', '').rsplit('/', 1)[-1] if item.status == 206
+                    else item.headers.get('content-length', ''))
+            if size.isascii() and size.isdecimal() and len(size) < 13:
+                sizes.add(int(size))
+        total = f'{sizes.pop() / 1024**2:.1f} MiB' if len(sizes) == 1 else '大小未确定'
+        raise RuntimeError(f"抖音单文件播放缓冲超时，收到 {len(matching)} 个对应响应，{total}"
+                           f"（{_file_hint(media, matching)}）") from None
+    matching = matching_files()
+    if not matching:
+        raise ValueError("未获取到当前抖音视频的公开播放内容")
+    destination.write_bytes(_complete_media(matching[0]))
+
+
 def _read_player(page, source, destination, *, embed=None):
     responses = []
 
@@ -485,11 +570,7 @@ def _read_player(page, source, destination, *, embed=None):
                     video.controlsList.contains('nodownload'), ended: video.ended, error: !!video.error})""")
             if metadata['restricted']:
                 raise ValueError("该视频受限或没有公开的完整视频文件")
-            if (metadata['ended'] or metadata['error'] or not math.isfinite(metadata['duration'])
-                    or abs(metadata['duration'] - embed['duration']) > 1.5
-                    or not metadata['width'] or not metadata['height']
-                    or abs(metadata['width'] / metadata['height'] - embed['width'] / embed['height']) > 0.01):
-                raise ValueError("抖音公开播放器与已核对作品的时长或画面比例不符")
+            _check_dimensions(metadata, embed)
             embed_ready = True
             if visible.evaluate("video => video.paused"):
                 # A play overlay may receive the click instead of the video.
@@ -550,9 +631,7 @@ def _read_player(page, source, destination, *, embed=None):
             cues: Array.from(track?.cues || [], cue => ({start: cue.startTime, end: cue.endTime, text: cue.text}))};
     }""")
     if embed:
-        if (not math.isfinite(media['duration']) or abs(media['duration'] - embed['duration']) > 1.5
-                or abs(media['width'] / media['height'] - embed['width'] / embed['height']) > 0.01):
-            raise ValueError("抖音公开播放器与已核对作品的时长或画面比例不符")
+        _check_dimensions(media, embed)
         media['embedded'] = True
     origin = 'open.douyin.com' if embed else 'www.douyin.com'
     segmented = media['src'].startswith(f'blob:https://{origin}/')
@@ -567,9 +646,8 @@ def _read_player(page, source, destination, *, embed=None):
     }""")
     if embed and author.get("id") and author["id"] != embed["uploader_id"]:
         raise ValueError("抖音公开播放器作者与已核对清单不符")
+    details = embed
     if segmented:
-        from .creator_lists import checked_collection_video
-
         try:
             with tempfile.TemporaryDirectory(dir=destination.parent) as tracks:
                 paths = _collect_tracks(page, player, source, media, responses, Path(tracks))
@@ -579,36 +657,13 @@ def _read_player(page, source, destination, *, embed=None):
                 raise
             _check_player(page, player, source, media)
             _check_landing(page, navigation)
-            item = checked_collection_video(source.url)
-            if (not item or not math.isfinite(media['duration']) or abs(media['duration'] - item['duration']) > 1.5
-                    or author.get('id') and author['id'] != item['uploader_id']):
+            item = _matching_collection_item(source, media, author)
+            if not item:
                 raise
             page.remove_listener("response", on_response)
             return _read_embed(page, source, destination, item)
-    elif (embed and re.fullmatch(r'[a-z0-9-]+\.douyinvod\.com', urlsplit(media["src"]).netloc)):
-        matching = [item for item in responses if item.url == media["src"] and item.request.resource_type == 'media']
-        if len(matching) != 1:
-            raise ValueError("无法唯一确定抖音公开单文件响应")
-        _stream_public_file(page, player, source, media, matching[0], destination)
     else:
-        try:
-            page.wait_for_function("""video => video.buffered.length &&
-                video.buffered.end(video.buffered.length - 1) >= video.duration - 0.1""", arg=player, timeout=60000)
-        except TimeoutError:
-            _check_player(page, player, source, media)
-            matching = [item for item in responses if item.url == media["src"] and item.request.resource_type == 'media']
-            sizes = set()
-            for item in matching:
-                size = (item.headers.get('content-range', '').rsplit('/', 1)[-1] if item.status == 206
-                        else item.headers.get('content-length', ''))
-                if size.isascii() and size.isdecimal() and len(size) < 13:
-                    sizes.add(int(size))
-            total = f'{sizes.pop() / 1024**2:.1f} MiB' if len(sizes) == 1 else '大小未确定'
-            raise RuntimeError(f"抖音单文件播放缓冲超时，收到 {len(matching)} 个对应响应，{total}") from None
-        response = next((item for item in responses if item.url == media["src"] and item.request.resource_type == 'media'), None)
-        if response is None:
-            raise ValueError("未获取到当前抖音视频的公开播放内容")
-        destination.write_bytes(_complete_media(response))
+        details = _read_single_file(page, player, source, media, responses, destination, author, navigation) or embed
     _check_player(page, player, source, media)
     info = {
         "id": source.video_id, "platform": "douyin", "duration": media["duration"],
@@ -616,8 +671,8 @@ def _read_player(page, source, destination, *, embed=None):
         "uploader": (author.get("name") or "").removeprefix("@")[:100] or None,
         "uploader_id": author.get("id"), "captions": media["cues"],
     }
-    if embed:
-        info.update({key: embed[key] for key in ("uploader_id", "uploader", "title")})
+    if details:
+        info.update({key: details[key] for key in ("uploader_id", "uploader", "title")})
     return info
 
 
