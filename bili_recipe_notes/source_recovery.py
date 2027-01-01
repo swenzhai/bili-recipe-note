@@ -13,9 +13,9 @@ from .creator_paths import creator_directory
 from .data_paths import data_root
 from .file_cache import file_sha256, read_json_cached
 from .history import is_complete_output, is_raw_output
-from .output_layout import iter_source_output_folders
+from .output_layout import iter_dish_output_folders, iter_source_output_folders, load_dish_plan
 from .pipeline_generation import GenerationServices, generate_recipe_from_raw
-from .pipeline_state import RecipeJobOptions, _load_source_metadata, _now, _set_job_stage
+from .pipeline_state import RecipeJobOptions, _dish_plan_fingerprint, _load_source_metadata, _now, _set_job_stage
 from .recipe_models import Recipe, RecipeIngredient, RecipeStep, TranscriptSegment, normalize_recipe_taxonomy
 from .review_policy import get_review_state
 from .storage import atomic_write_json, file_lock, read_json
@@ -31,12 +31,16 @@ def _digest(value):
     return hashlib.sha256(json.dumps(value, sort_keys=True, allow_nan=False, ensure_ascii=False).encode()).hexdigest()
 
 
-def _check_source(folder):
+def _check_source(folder, *, supplement=False):
     for name in ('source.json', 'job.json', 'transcript.json', 'recipe.ai-review.json', 'dish-plan.json',
                  'recipe.json', 'dishes'):
         if (folder / name).is_symlink():
             raise ValueError('来源不允许符号链接')
-    if (folder / 'recipe.json').exists() or (folder / 'dishes').exists():
+    if supplement:
+        if ((folder / 'recipe.json').exists() or not (folder / 'dishes').is_dir()
+                or not is_complete_output(folder)):
+            raise ValueError('仅允许补充已完整分菜的来源')
+    elif (folder / 'recipe.json').exists() or (folder / 'dishes').exists():
         raise ValueError('已有菜谱或分菜结果，不能重复生成')
     if (folder / 'recipe.ai-review.json').exists():
         state = get_review_state(folder)
@@ -57,18 +61,30 @@ def _captions(stage, manifest, captions):
         # A sample proves the caption at that instant. Do not extend it to the next selected caption.
         next_sample = manifest['frames'][position + 1:position + 2]
         end = next_sample[0]['time'] if next_sample else frame['time']
+        if manifest.get('targeted'):
+            # Widely spaced spot checks never imply a caption lasted until the next scene.
+            end = min(end, frame['time'] + .5)
         lines.append(dict(start=frame['time'], end=end, text=text.strip()))
         frames.append({key: frame[key] for key in ('sha256', 'pts', 'time')})
     return lines, frames
 
 
-def _source_revision(ctx, folder):
+def _source_revision(ctx, folder, *, supplement=False):
     if (folder.resolve() != folder or not folder.is_dir() or not any(
             base in folder.parents and not any(p.startswith('.') for p in folder.relative_to(base).parts)
             for base in (ctx.root, _workspace(ctx)))):
         raise ValueError('来源必须是库内或本次补采的独立目录')
-    _check_source(folder)
+    _check_source(folder, supplement=supplement)
     sources = [folder / name for name in ('source.json', 'transcript.json', 'recipe.ai-review.json', 'dish-plan.json')]
+    if supplement:
+        if ctx.root not in folder.parents:
+            raise ValueError('仅能补充正式库中已分菜的来源')
+        sources.append(folder / 'job.json')
+        for child in iter_dish_output_folders(folder):
+            for name in ('source.json', 'transcript.json', 'recipe.json', 'recipe.ai-review.json', 'recipe.review.json'):
+                if (child / name).is_symlink():
+                    raise ValueError('原菜谱不允许符号链接')
+                sources.append(child / name)
     return [file_sha256(path) if path.is_file() else None for path in sources]
 
 
@@ -128,31 +144,78 @@ def _build_plan(dishes, transcript, metadata):
         entries.append(entry)
         contents.append(content)
     plan = dish_recognition._result('identified', '按核对过的字幕片段独立整理', entries)
-    return dish_recognition.validate_dish_plan(plan, transcript, metadata), contents
+    dish_recognition.validate_dish_plan(plan, transcript, metadata)
+    for entry, content in zip(plan['dishes'], contents):
+        for _, _, indices in content['steps']:
+            if not any(span['start_index'] <= indices[0] <= indices[-1] <= span['end_index']
+                       for span in entry['segment_ranges']):
+                raise ValueError('制作步骤不能跨越分菜片段')
+    return plan, contents
 
 
-def _bind(ctx, folder, dishes, media_batch, captions):
+def _check_additions(folder, metadata, transcript, additions):
+    """Only accept evidence in unassigned gaps of an intact, previously split video."""
+    original = read_json(folder / 'source.json', expected_type=dict)
+    if (original.get('video_sha256') and original['video_sha256'] != metadata.get('video_sha256')):
+        raise ValueError('补充菜品原片与原来源不一致')
+    old_lines = [TranscriptSegment.model_validate(row) for row in read_json(folder / 'transcript.json', expected_type=list)]
+    previous = dish_recognition.validate_dish_plan(load_dish_plan(folder), old_lines, original)
+    if previous.get('input_fingerprint') != _dish_plan_fingerprint(old_lines, original):
+        raise ValueError('原分菜计划已过期，请先核实原字幕')
+    children = {child.name: child for child in iter_dish_output_folders(folder)}
+    if len(children) < 2 or set(children) != {d['dish_id'] for d in previous['dishes']}:
+        raise ValueError('原有分菜目录与计划不一致')
+    taken, titles = [], set()
+    for dish in previous['dishes']:
+        child = children[dish['dish_id']]
+        recipe = read_json(child / 'recipe.json', expected_type=dict)
+        spans = dish_recognition.dish_source_ranges(old_lines, dish)
+        ranges = [dict(start=span['start'], end=span['end']) for span in spans]
+        if (recipe.get('source_url') != metadata['source_url'] or recipe.get('source_time_ranges') != ranges
+                or recipe.get('source_segment_ranges') != dish['segment_ranges']):
+            raise ValueError('原菜谱与原片的范围不一致')
+        taken.extend(ranges)
+        titles.update((dish['title'], recipe['title']))
+        reading = reading_review.load_reading(child)
+        if reading:
+            titles.add(reading['title'])
+    for dish in additions['dishes']:
+        if dish['dish_id'] in children or dish['title'] in titles:
+            raise ValueError('补充菜品与原菜谱重复')
+        for span in dish_recognition.dish_source_ranges(transcript, dish):
+            if (not 0 <= span['start'] < span['end'] <= metadata['duration']
+                    or any(span['start'] < old['end'] and old['start'] < span['end'] for old in taken)):
+                raise ValueError('补充菜品的原片范围为空、越界或与原有菜品重叠')
+
+
+def _bind(ctx, folder, dishes, media_batch, captions, *, supplement=False):
     # Include the old record even when a second transcription is used. An
     # intervening human decision or subtitle correction requires another look.
-    before = _source_revision(ctx, folder)
+    if type(supplement) is not bool or (supplement and not (captions and media_batch and dishes)):
+        raise ValueError('补充菜品必须有独立的画面字幕和原片批次')
+    before = _source_revision(ctx, folder, supplement=supplement)
     metadata, transcript = _inputs(ctx, folder, media_batch, captions)
-    if before != _source_revision(ctx, folder):
+    if before != _source_revision(ctx, folder, supplement=supplement):
         raise ValueError('核对期间来源已更改')
     if dishes:
         if not media_batch:
             raise ValueError('生成菜谱前必须先核实原片')
-        _build_plan(dishes, transcript, metadata)
+        plan, _ = _build_plan(dishes, transcript, metadata)
+        if supplement:
+            _check_additions(folder, metadata, transcript, plan)
     elif not isinstance(dishes, list) or ctx.root in folder.parents:
         raise ValueError('仅新补采的字幕可以单独发布')
     payload = dict(folder=str(folder), url=metadata['source_url'], media_batch=media_batch,
                    captions=deepcopy(captions), dishes=deepcopy(dishes))
+    if supplement:
+        payload['supplement'] = True
     payload['fingerprint'] = _digest([payload, metadata, [line.model_dump() for line in transcript], before])
     return payload, metadata, transcript
 
 
-def prepare_recovery(ctx, folder, dishes, *, media_batch=None, captions=None):
+def prepare_recovery(ctx, folder, dishes, *, media_batch=None, captions=None, supplement=False):
     """Bind the proposed dishes and line numbers to this exact source and optional video."""
-    return _bind(ctx, Path(folder).absolute(), dishes, media_batch, captions)[0]
+    return _bind(ctx, Path(folder).absolute(), dishes, media_batch, captions, supplement=supplement)[0]
 
 
 def start_recovery_batch(ctx, prepared):
@@ -210,7 +273,7 @@ def _generate(ctx, work, prepared, metadata, lines):
     return result.output_folder
 
 
-def _check_library(root, url):
+def _check_library(root, url, *, anchor=None):
     for folder in iter_source_output_folders(root):
         for name in ('source.json', 'job.json', 'recipe.json'):
             path = folder / name
@@ -225,7 +288,7 @@ def _check_library(root, url):
             except (OSError, ValueError):
                 continue
             if normalized == url:
-                _check_source(folder)
+                _check_source(folder, supplement=folder == anchor)
             break
 
 
@@ -248,7 +311,8 @@ def recover(ctx, operation_id, prepared):
     workspace = _workspace(ctx) / operation_id
     if workspace.resolve() != workspace:
         raise ValueError('补采目录不允许符号链接')
-    current, metadata, lines = _bind(ctx, folder, dishes, batch, captions)
+    supplement = prepared.get('supplement', False)
+    current, metadata, lines = _bind(ctx, folder, dishes, batch, captions, supplement=supplement)
     if current != prepared:
         raise ValueError('来源或整理内容已变化，请重新核实')
     title = '、'.join(item['title'] for item in dishes) or '补采字幕'
@@ -269,16 +333,18 @@ def recover(ctx, operation_id, prepared):
                 index_queue.notify(target / 'source.json', {})
                 return result
             raise ValueError('目标目录已存在，保留原始内容')
-        _check_library(ctx.root, url)
+        anchor = folder if supplement else None
+        _check_library(ctx.root, url, anchor=anchor)
         workspace.mkdir(parents=True, exist_ok=True)
         with TemporaryDirectory(dir=workspace) as tmp:
             output = _generate(ctx, Path(tmp) / 'raw', prepared, metadata, lines)
             _retarget(output, target)
             if not valid(output):
                 raise ValueError('生成结果不完整')
-            if prepare_recovery(ctx, folder, dishes, media_batch=batch, captions=captions) != prepared:
+            if prepare_recovery(ctx, folder, dishes, media_batch=batch, captions=captions,
+                                supplement=supplement) != prepared:
                 raise ValueError('生成期间来源已更改')
-            _check_library(ctx.root, url)
+            _check_library(ctx.root, url, anchor=anchor)
             target.parent.mkdir(parents=True, exist_ok=True)
             if target.resolve() != target or target.exists():
                 raise ValueError('发布路径已改变')

@@ -130,6 +130,10 @@ def test_raw_only_publication_and_invalid_inputs(raw):
     (ctx.root / 'shortcut').symlink_to(folder)
     with pytest.raises(ValueError, match='目录'):
         source_recovery.prepare_recovery(ctx, ctx.root / 'shortcut', [dish('鸡蛋', 0)], media_batch=batch)
+    crossing = dict(dish('鸡蛋', 0), ranges=[[0, 0], [2, 2]], cooking=[2],
+                    ingredients=[['鸡蛋', '', [0]]], steps=[['炒制', '下锅炒', [0, 2]]])
+    with pytest.raises(ValueError, match='跨越'):
+        source_recovery.prepare_recovery(ctx, folder, [crossing], media_batch=batch)
     entry = source_recovery.prepare_recovery(ctx, folder, [dish('鸡蛋', 0)], media_batch=batch)
     atomic_write_json(folder / 'transcript.json', [{**row, 'text': row['text'] + '。'} for row in LINES])
     with pytest.raises(ValueError, match='变化'):
@@ -137,3 +141,95 @@ def test_raw_only_publication_and_invalid_inputs(raw):
     atomic_write_json(folder / 'recipe.ai-review.json', {'visibility_override': 'hidden'})
     with pytest.raises(ValueError, match='决定'):
         source_recovery.prepare_recovery(ctx, folder, [dish('鸡蛋', 0)], media_batch=batch)
+
+
+def test_verified_temporary_footage_preserves_ranges_and_caption_instants(kitchen):
+    import av
+    from PIL import Image
+    from bili_recipe_notes import playback_stills
+    from bili_recipe_notes.file_cache import file_sha256
+
+    ctx, folder, _ = kitchen
+    vid = '7123456789012345678'
+    url = 'https://www.douyin.com/video/' + vid
+    original = ctx.store.project_root / 'data/tmp/playback' / (vid + '.mp4')
+    original.parent.mkdir(parents=True)
+    with av.open(str(original), 'w') as output:
+        stream = output.add_stream('mpeg4', rate=10)
+        stream.width, stream.height = 80, 64
+        for i in range(40):
+            frame = av.VideoFrame.from_image(Image.new('RGB', (80, 64), (20, 30, i * 6)))
+            frame.pts = i
+            for packet in stream.encode(frame):
+                output.mux(packet)
+        for packet in stream.encode():
+            output.mux(packet)
+    digest = file_sha256(original)
+    record = dict(source_url=url, platform='douyin', video_id=vid, duration=4, creator_uid='author',
+                  video_sha256=digest)
+    atomic_write_json(folder / 'source.json', record)
+    atomic_write_json(folder / 'job.json', record)
+    atomic_write_json(folder / 'recipe.json', dict(read_json(folder / 'recipe.json'), source_url=url))
+
+    before = {p: file_sha256(p) for p in folder.rglob('*') if p.is_file()}
+    with pytest.raises(ValueError, match='校验值'):
+        step_media.stage_checked_source(ctx, folder, original, sha256='0' * 64)
+    alias = original.parent / 'different.mp4'
+    alias.symlink_to(original)
+    with pytest.raises(ValueError, match='路径'):
+        step_media.stage_checked_source(ctx, folder, alias, sha256=digest)
+    for positions in ([1, 1], [1, 0], [True], [4], [], [float('nan')]):
+        with pytest.raises(ValueError, match='采样时间'):
+            step_media.stage_checked_source(ctx, folder, original, sha256=digest, positions=positions)
+    atomic_write_json(folder / 'job.json', dict(record, video_id='4'), backup=False)
+    with pytest.raises(ValueError, match='采集任务'):
+        step_media.stage_checked_source(ctx, folder, original, sha256=digest)
+    atomic_write_json(folder / 'job.json', record, backup=False)
+    batch = step_media.stage_checked_source(ctx, folder, original, sha256=digest, positions=[.1, 2.2])['id']
+    assert step_media.source_video(ctx, batch, url).samefile(original)
+    stage, manifest = step_media.candidates(ctx, batch, url)
+    lines, _ = source_recovery._captions(stage, manifest, [[0, '鸡蛋下锅炒']])
+    assert lines[0]['end'] == pytest.approx(.6)
+    with pytest.raises(ValueError, match='超出'):
+        playback_stills.sample(ctx, folder, [.4], media_batch=batch)
+    sample = playback_stills.sample(ctx, folder, [1.6], media_batch=batch)
+    cited = playback_stills.cite(folder, sample, [dict(index=0, text='鸡蛋下锅炒')])
+    assert cited['frames'][0]['time'] == pytest.approx(1.6)
+    assert before == {p: file_sha256(p) for p in folder.rglob('*') if p.is_file()}
+    original.write_bytes(b'changed')
+    with pytest.raises(ValueError, match='改变'):
+        playback_stills.sample(ctx, folder, [1.6], media_batch=batch)
+    step_media.discard_candidates(ctx, batch, url)
+    assert original.exists() and not stage.exists()
+
+
+def test_supplement_is_disjoint_and_preserves_existing_dishes(raw):
+    ctx, folder, batch = raw
+    # Two short sections leave an unassigned second between them.
+    original = source_recovery.prepare_recovery(
+        ctx, folder, [dish('鸡蛋', 0), dish('青菜', 2)], media_batch=batch,
+        captions=[[0, '炒鸡蛋'], [1, '鸡蛋下锅炒'], [4, '炒青菜'], [5, '青菜下锅炒']])
+    anchor = run(ctx, original)
+    before = {p: p.read_bytes() for p in anchor.rglob('*') if p.is_file()}
+    captions = [[2, '炒花螺'], [3, '花螺下锅炒']]
+    with pytest.raises(ValueError, match='重复'):
+        source_recovery.prepare_recovery(ctx, anchor, [dish('花螺', 0)], captions=captions, media_batch=batch)
+    with pytest.raises(ValueError, match='画面字幕'):
+        source_recovery.prepare_recovery(ctx, anchor, [dish('花螺', 0)], media_batch=batch, supplement=True)
+    with pytest.raises(ValueError, match='重复'):
+        source_recovery.prepare_recovery(ctx, anchor, [dish('鸡蛋', 0)], media_batch=batch, supplement=True,
+                                         captions=captions)
+    with pytest.raises(ValueError, match='重叠'):
+        source_recovery.prepare_recovery(ctx, anchor, [dish('花螺', 0)], media_batch=batch, supplement=True,
+                                         captions=[[1, '炒花螺'], [2, '花螺下锅炒']])
+    supplemental = source_recovery.prepare_recovery(
+        ctx, anchor, [dish('花螺', 0)], media_batch=batch, captions=captions, supplement=True)
+    new = run(ctx, supplemental)
+    assert new != anchor and new.parent == anchor.parent
+    assert read_json(new / 'recipe.json')['title'] == '炒花螺'
+    assert run(ctx, supplemental) == new
+    assert before == {p: p.read_bytes() for p in anchor.rglob('*') if p.is_file()}
+    assert ctx.store.index_recipes()['indexed'] == 4
+    atomic_write_json(next(anchor.glob('dishes/*/recipe.json')).parent / 'recipe.review.json', {'status': 'edited'})
+    with pytest.raises(ValueError, match='变化'):
+        source_recovery.recover(ctx, 'a' * 32, supplemental)

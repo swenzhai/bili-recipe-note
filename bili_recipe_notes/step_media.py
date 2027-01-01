@@ -9,6 +9,7 @@ import os
 import re
 import shutil
 import tempfile
+import uuid
 from contextlib import closing, suppress
 from pathlib import Path
 from urllib.parse import unquote, urlparse
@@ -78,21 +79,74 @@ def prepare_source_media(ctx, operation_id, url, *, interval=None, media_batch=N
             raise ValueError('补采任务原片与已核实的视频不一致')
     else:
         path = download_cover_video(url, stage, cookies=ctx.config().cookies)
+    return _index_source(stage, url, path, interval)
+
+
+def stage_checked_source(ctx, folder, video, *, sha256, positions=None):
+    """Reuse verified temporary Douyin footage for review without copying or keeping it in a recipe."""
+    from . import douyin, link_only
+
+    folder, video = Path(folder).absolute(), Path(video).absolute()
+    if (folder.resolve() != folder or ctx.root not in folder.parents or folder.parent.name == 'dishes'
+            or any(p.startswith('.') for p in folder.relative_to(ctx.root).parts)
+            or any((folder / name).is_symlink() for name in ('source.json', 'job.json'))):
+        raise ValueError('请指定库内原始视频来源')
+    metadata = read_json(folder / 'source.json', expected_type=dict)
+    job = read_json(folder / 'job.json', expected_type=dict)
+    source = parse_source(metadata.get('source_url') or '')
+    duration = metadata.get('duration')
+    if (source.platform != 'douyin' or not source.video_id or metadata.get('dish_id')
+            or any(row.get('video_id') != source.video_id or row.get('platform') != 'douyin'
+                   or row.get('source_url') != source.url or row.get('duration') != duration
+                   or row.get('creator_uid') != metadata.get('creator_uid') for row in (job, metadata))
+            or type(duration) not in (int, float) or not math.isfinite(duration) or duration <= 0
+            or link_only.reason_for(link_only.records(ctx.root), source.url)):
+        raise ValueError('原片与采集任务不匹配或不允许回看')
+    if (video.resolve() != video or (data_root(ctx.store.project_root) / 'tmp') not in video.parents
+            or video.name != f'{source.video_id}.mp4' or not video.is_file()
+            or file_sha256(video) != sha256 or metadata.get('video_sha256', sha256) != sha256
+            or job.get('video_sha256', sha256) != sha256):
+        raise ValueError('临时原片路径或校验值不一致')
+    if positions is not None and (not isinstance(positions, list) or not 1 <= len(positions) <= 300
+            or any(type(t) not in (int, float) or not 0 <= t < duration for t in positions)
+            or positions != sorted(set(positions))):
+        raise ValueError('原片采样时间须在片内且严格递增')
+    douyin._validate_media(video, duration)
+    operation_id = uuid.uuid4().hex
+    stage = _stage(ctx, operation_id, source.url)
+    stage.mkdir(parents=True)
+    try:
+        path = stage / video.name
+        os.link(video, path)
+        result = _index_source(stage, source.url, path, None, positions=positions)
+        if result['video_sha256'] != sha256:
+            raise ValueError('核对期间原片已更改')
+    except BaseException:
+        discard_candidates(ctx, operation_id, source.url)
+        raise
+    return {**result, 'id': operation_id, 'url': source.url}
+
+
+def _index_source(stage, url, path, interval, *, positions=None):
     if path.parent != stage or path.is_symlink():
         raise ValueError('下载文件必须在任务目录中')
     digest = file_sha256(path)
     entries = []
-    if interval is not None:
-        for image, entry in _frames(path, {}, interval):
+    if interval is not None or positions is not None:
+        for image, entry in _frames(path, {}, interval, positions=positions):
             with image:
+                if positions is not None and (not positions[len(entries)] <= entry['time'] < positions[len(entries)] + .5
+                        or entries and entries[-1]['time'] >= entry['time']):
+                    raise ValueError('原片回看位置与请求不一致')
                 content = optimize_screenshot_image(image)
             key = hashlib.sha256(content).hexdigest()
             atomic_write_bytes(stage / f'{key}.jpg', content, backup=False)
             entries.append({**entry, 'sha256': key})
-        if not entries or file_sha256(path) != digest:
+        if not entries or (positions is not None and len(entries) != len(positions)) or file_sha256(path) != digest:
             raise ValueError('原片已更改或没有可核对的画面')
     atomic_write_json(stage / 'index.json', {'recipe_id': url, 'video': path.name,
-                      'video_sha256': digest, 'frames': entries}, backup=False)
+                      'video_sha256': digest, 'frames': entries,
+                      **({'targeted': True} if positions is not None else {})}, backup=False)
     return {'count': len(entries), 'video_sha256': digest}
 
 

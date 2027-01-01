@@ -609,6 +609,10 @@ task = start_ai_review_batch(out_dir, provider="codex", correction_reviews={fold
 
 已核实有完整教学、仍未生成菜谱的来源可单独补采。用 `step_media.start_source_media_batch` 取得完整原片，核实字幕、各道菜的范围、菜名与做法证据后，调用 `source_recovery.prepare_recovery` 和 `start_recovery_batch`。任务在临时目录生成并验证，成功后发布到 `recipes/<作者>/<新菜名>--<视频标识>/`，保留旧失败目录。新目录中的来源、字幕、画面证据、各道菜和任务结果与普通菜谱一起长期备份。来源、旧审核或视频有变化时需重新核对。确认菜单、证据和备份均可用后，可移除对应的 `tmp/source-recovery/<任务ID>/`。失败或待续跑时保留输入。
 
+对已在本机核验的抖音视频，可用 `step_media.stage_checked_source(ctx, folder, video, sha256=..., positions=...)` 复用项目 `tmp` 下以作品编号命名的临时 MP4。服务核对采集记录、来源、作品编号、时长及摘要，通过硬链接暂存，按指定时间导出带实际 PTS 的候选帧。`playback_stills.sample` 可传入返回的 `media_batch` 编号，仍只允许引用当前菜的时间范围。核实并保留所需证据后，用 `step_media.discard_candidates` 释放暂存，再清理本次的临时原片。
+
+当完整的多菜视频漏掉一道独立的菜时，`prepare_recovery(..., supplement=True, media_batch=..., captions=...)` 可用核对过的原片字幕补充。新菜需要明确的身份与制作证据，范围不能覆盖原有菜品，发布前会再次核实原计划和审核记录。新菜放在独立目录，原有分菜和人工决定保持原样。
+
 封面需要分轮核对时，通过 `frame_review.start_review_batch` 准备原片和粗筛候选，核对两轮画面及字幕后，将批次标识作为 `review_batch` 交给选帧队列的 `reviewed` 后端。发布前重新验证原片、候选像素、上下文和 PTS，按原分辨率导出。确认正式图片可见且已入库后，调用 `step_media.discard_candidates`、`frame_review.discard` 清理对应的临时目录。各菜谱（包括多菜来源的子目录）的 `.step-media/` 随部署包和交接包迁移，应和审核快照、菜谱长期保留。只有确认展示、同步、当前审核和历史记录均不再引用，才可清理相应文件。
 
 分轮核对也支持数据根目录 `sources/` 内的本地 PDF。菜谱须用 `pdf_pages` 指定连续的 1 至 30 页。程序逐页渲染，预览中的 `page_number` 从 1 开始。用 `frame_review.assess` 提交逐页判断，精筛没有新增页面时可提交空字典。导出前核对原书哈希及所选原页的像素，保留原页尺寸，不支持手动裁切。没有匹配画面时保留原有最佳封面。确认任务已结束、结果已保存且不再需要重试后，可调用 `frame_review.discard` 移除临时文件。

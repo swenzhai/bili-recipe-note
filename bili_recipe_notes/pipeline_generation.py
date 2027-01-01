@@ -43,11 +43,6 @@ def _checked_generation(folder, metadata, transcript, dishes, model):
             or metadata.get('source_time_ranges') or folder.parent.name == 'dishes'):
         raise ValueError('请提供完整视频来源、抽取模型和分菜内容')
     plan, contents = _build_plan(dishes, transcript, metadata)
-    for entry, content in zip(plan['dishes'], contents):
-        for _, _, indices in content['steps']:
-            if not any(span['start_index'] <= indices[0] <= indices[-1] <= span['end_index']
-                       for span in entry['segment_ranges']):
-                raise ValueError('制作步骤不能跨越分菜片段')
     review = folder / 'recipe.ai-review.json'
     value = {'source_url': metadata['source_url'], 'model': model, 'dishes': deepcopy(dishes)}
     value['fingerprint'] = _digest([value, metadata, _dish_plan_fingerprint(transcript, metadata),

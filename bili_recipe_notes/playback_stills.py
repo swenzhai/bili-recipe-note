@@ -98,11 +98,13 @@ def checked_line(inputs, frame, *, transcript_archive=None):
             'start': frame['time'], 'end': frame['time'], **marker}
 
 
-def _playback(ctx, folder, inputs, positions):
+def _playback(ctx, folder, inputs, positions, *, media_batch=None):
     from . import douyin, link_only, step_media
 
     url = _source(inputs)
     source = parse_source(url)
+    if media_batch is not None and source.platform != 'douyin':
+        raise ValueError('仅支持复用已核对的抖音原片')
     if source.platform != 'douyin':
         yield from step_media._playback_frames(ctx, url, positions)
         return
@@ -111,6 +113,17 @@ def _playback(ctx, folder, inputs, positions):
     duration = inputs['source'].get('duration')
     if type(duration) not in (float, int) or not math.isfinite(duration) or duration <= 0:
         raise ValueError('缺少可核对的原片时长')
+    if media_batch is not None:
+        from .file_cache import file_sha256
+
+        video = step_media.source_video(ctx, media_batch, url)
+        expected = inputs['source'].get('video_sha256')
+        if expected and file_sha256(video) != expected:
+            raise ValueError('回看原片与来源校验值不一致')
+        douyin._validate_media(video, duration)
+        yield from step_media._frames(video, {}, None, positions=positions)
+        step_media.source_video(ctx, media_batch, url)
+        return
     saved = douyin.saved_video(folder, url)
     if saved:
         yield from step_media._frames(saved, {}, None, positions=positions)
@@ -123,7 +136,7 @@ def _playback(ctx, folder, inputs, positions):
         yield from step_media._frames(video, {}, None, positions=positions)
 
 
-def sample(ctx, folder: Path, times: list[float], *, raw_source: bool = False) -> dict:
+def sample(ctx, folder: Path, times: list[float], *, raw_source: bool = False, media_batch=None) -> dict:
     """Return unlabelled candidates for inspection. These are not evidence yet."""
     folder = Path(folder).absolute()
     if (folder.resolve() != folder or ctx.root not in folder.parents
@@ -146,7 +159,8 @@ def sample(ctx, folder: Path, times: list[float], *, raw_source: bool = False) -
         raise ValueError('同一时间点只能引用一次')
     positions = sorted(times)
     results = {}
-    for image, entry in _playback(ctx, folder, inputs, positions):
+    selection = {'media_batch': media_batch} if media_batch is not None else {}
+    for image, entry in _playback(ctx, folder, inputs, positions, **selection):
         with image:
             requested = positions[len(results)]
             if not requested <= entry['time'] < requested + .5:
