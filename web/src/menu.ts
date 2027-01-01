@@ -29,6 +29,12 @@ export function recipeOrderCategories(recipe: Recipe): OrderCategory[] {
   return ORDER_CATEGORIES.filter(item => item !== "全部" && result.has(item));
 }
 
+export function initialMenuQuery(search: string): string {
+  const params = new URLSearchParams(search);
+  if (params.get("view") !== "menu") return "";
+  return (params.get("q") || "").trim().slice(0, 120);
+}
+
 export function recipeSearchText(recipe: Recipe): string {
   return [recipe.title, recipe.category, recipe.cuisine, recipe.creator_name, recipe.uploader,
     ...(recipe.tags || []), ...(recipe.ingredients || []).map(item => item.name),

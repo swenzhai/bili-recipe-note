@@ -5,7 +5,7 @@ import {
   scaled, sortDishes, stepSupplies, timerLabel, timerOptions, totalMinutes,
 } from "../src/kitchen.ts";
 import { mealSupplies, shoppingList, standardName, suggest } from "../src/planning.ts";
-import { createMenuIndex, recipeOrderCategories } from "../src/menu.ts";
+import { createMenuIndex, initialMenuQuery, recipeOrderCategories } from "../src/menu.ts";
 import { downloadName, offlinePage, portableImages, groceryText } from "../src/offline.ts";
 
 const dish = { id: "egg", title: "番茄炒蛋", creator_name: "测试厨房", menu_revision: 7, total_time: "约20分钟",
@@ -143,4 +143,17 @@ test("drafts survive a reconnect in this tab and never offer admin recipes to fa
   assert.equal(readDraft(JSON.stringify({...entry,document:{...doc,ingredients:["raw"]}})),undefined);
   assert.deepEqual(sessionDrafts(store,false),[{id:"two",final:false}]);
   assert.deepEqual(sessionDrafts(store,true),[{id:"one",final:true},{id:"two",final:false}]);
+});
+
+test("a mobile cookbook link opens the creator search without changing other entry points", () => {
+  const query = initialMenuQuery("?owner=1&view=menu&q=" + encodeURIComponent("测试厨房"));
+  assert.equal(query, "测试厨房");
+  const lookup = createMenuIndex(standardName);
+  const selected = [dish, other].filter(recipe => queryMatches(parseQuery(query, standardName), lookup(recipe).search, recipe));
+  assert.deepEqual(selected.map(recipe => recipe.id), ["egg"]);
+  assert.equal(initialMenuQuery("?view=menu&q=" + encodeURIComponent("午饭 & 晚餐")), "午饭 & 晚餐");
+  assert.equal(initialMenuQuery("?view=menu&q=%20%20"), "");
+  assert.equal(initialMenuQuery("?view=menu&q=" + "a".repeat(300)).length, 120);
+  assert.equal(initialMenuQuery("?view=planner&q=煎鱼"), "");
+  assert.equal(initialMenuQuery("?pairing=first&q=鱼"), "");
 });

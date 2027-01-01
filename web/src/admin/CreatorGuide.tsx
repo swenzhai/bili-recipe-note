@@ -60,6 +60,7 @@ export default function CreatorGuide({ guide, name, additions, busy, checking, c
       <div><p className="adm-eyebrow">抖音 · 已核对的做饭视频</p>
         <h1>{name}{series && ` · ${series.name}`}</h1></div>
       <div className="adm-actions">
+        <a target="_blank" rel="noreferrer" href={`/?owner=1&view=menu&q=${encodeURIComponent(name)}`}>看已上架菜谱 ↗</a>
         {series && <a target="_blank" rel="noreferrer" href={safeUrl(series.url)}>原合集 ↗</a>}
         <a target="_blank" rel="noreferrer" href={safeUrl(guide.profile_url)}>作者主页 ↗</a>
         <button className="adm-btn small secondary" type="button" onClick={close}>收起</button>

@@ -773,6 +773,8 @@ test("Douyin picker has full video links and separate chapter cues without auto-
   assert.match(text, /从 00:00 看起 · 全长 02:36/);
   assert.match(text, /从 01:02 看起 · 全长 03:43/);
   assert.match(html, /待整理 1/);
+  assert.ok(html.includes('href="/?owner=1&amp;view=menu&amp;q=' + encodeURIComponent('厨房') + '"'));
+  assert.match(html, /看已上架菜谱/);
   assert.match(html, /href="https:\/\/www.douyin.com\/video\/123"/);
   assert.match(html, /disabled="">载入已选 0 条/);
   assert.equal(html.match(/type="checkbox"/g).length, 3);

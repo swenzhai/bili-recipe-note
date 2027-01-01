@@ -81,7 +81,7 @@ Python 3.10+。
 
 ### 抖音与本地视频
 
-在 **采集与生成** 中可混合粘贴 B 站和抖音链接，每行一条。抖音支持 `www.douyin.com/video/<数字ID>`、`v.douyin.com` 分享短链和含一条视频链接的分享文案。后台解析短链后按作品 ID 去重。管理页能直接刷新 B 站主页。已核对的抖音清单可从“已保存的链接清单”载入，包括[贾冰开饭啦](docs/learning/douyin-jiabing/README.md)和[林子聪的《煮父时间到！》与主页补充视频](docs/learning/douyin-linzicong/README.md)。点“挑选视频”可按菜名或集数搜索，勾选后再载入。合集中的时间点仅用于回看，不裁剪原始视频或限定每道菜的字幕范围。小红书链接暂未接入，已有授权的 MP4 可通过“添加本地 MP4 视频”导入，每次一份，最大 512 MiB。
+在 **采集与生成** 中可混合粘贴 B 站和抖音链接，每行一条。抖音支持 `www.douyin.com/video/<数字ID>`、`v.douyin.com` 分享短链和含一条视频链接的分享文案。后台解析短链后按作品 ID 去重。管理页能直接刷新 B 站主页。已核对的抖音清单可从“已保存的链接清单”载入，包括[贾冰开饭啦](docs/learning/douyin-jiabing/README.md)和[林子聪的《煮父时间到！》与主页补充视频](docs/learning/douyin-linzicong/README.md)。点“挑选视频”可按菜名或集数搜索，勾选后再载入。点“看已上架菜谱”可直接进入手机厨房，搜索该作者的菜谱。合集中的时间点仅用于回看，不裁剪原始视频或限定每道菜的字幕范围。小红书链接暂未接入，已有授权的 MP4 可通过“添加本地 MP4 视频”导入，每次一份，最大 512 MiB。
 
 使用抖音采集时，在运行服务的同一 Python 环境和账号下安装浏览器。已有兼容的 Chromium 时可将 `BILI_RECIPE_CHROMIUM` 设为其可执行文件的绝对路径。未指定时优先使用 Python 可执行文件同目录的 `chromium`，其次使用 Playwright 管理的浏览器。macOS 上若 Playwright 的浏览器未安装，会尝试使用「应用程序」中的 Microsoft Edge，仍使用独立的临时浏览器配置，不读取个人账号。
 

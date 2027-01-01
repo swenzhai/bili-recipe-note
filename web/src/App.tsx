@@ -13,7 +13,7 @@ import CookMode, { Supplies } from "./CookMode";
 import FinalEditor from "./FinalEditor";
 import PortableRecipe from "./PortableRecipe";
 import "./kitchen.css";
-import type { OrderCategory } from "./menu";
+import { initialMenuQuery, type OrderCategory } from "./menu";
 import { RecipeContent } from "./RecipeContent";
 import Planner from './Planner';
 import KitchenTimers, { type ShowTimers } from './KitchenTimers';
@@ -238,7 +238,7 @@ export default function App() {
   const [online, setOnline] = useState(navigator.onLine);
   const [notice, setNotice] = useState("");
   const [pendingActions, setPendingActions] = useState<Set<string>>(new Set());
-  const [query, setQuery] = useState("");
+  const [query, setQuery] = useState(() => initialMenuQuery(location.search));
   const [selectedCategory, setSelectedCategory] = useState<OrderCategory>("全部");
   const [tab, setTab] = useState<Tab>(() => {
     const requested = new URLSearchParams(location.search).get("view");
