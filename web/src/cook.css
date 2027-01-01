@@ -1,3 +1,5 @@
+/* Several dialogs can unmount together after a sync. Follow the remaining open dialogs. */
+body:has(dialog[open]:is(.recipeDialog,.candidateSheet,.finalDialog,.cookDialog)) {overflow:hidden}
 .cookDialog,.finalDialog {
   --cook-green:#214c3d; --cook-paper:#fffcf6; --cook-muted:#69665e; --cook-line:#e4e2d9;
   color:#1d3028; border:none; width:100%; max-width:760px; height:100dvh; max-height:100dvh; padding:0;

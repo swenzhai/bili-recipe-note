@@ -104,11 +104,9 @@ export default function CookMode({ recipe, initial, multiplier, remember, other,
   }
   useLayoutEffect(() => {
     const el = dialog.current;
-    const old = document.body.style.overflow;
-    document.body.style.overflow = "hidden";
     el?.showModal();
     showMethod();
-    return () => { el?.close(); document.body.style.overflow = old; };
+    return () => { el?.close(); };
   }, []);
   useEffect(() => {
     if (!ending) save.current({ signature, at: Date.now(), multiplier: amount, index, note });

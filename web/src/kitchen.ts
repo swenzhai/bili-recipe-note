@@ -231,6 +231,45 @@ export type FinalDoc = {
   ingredients: FinalMaterial[]; seasonings: FinalMaterial[]; steps: FinalStep[];
 };
 
+// Offer a whole material name, never the one-character diff between two titles.
+// All changes are opt-in and are confined to the owner's editable document.
+export function relatedRename(original: FinalDoc, title: string) {
+  const next = title.trim();
+  if (!next || next === original.title) return;
+  const names = new Set([...original.ingredients, ...original.seasonings].map(item => item.name));
+  const matches = [];
+  for (const name of names) {
+    if (name.length < 2 || next.includes(name)) continue;
+    const parts = original.title.split(name);
+    if (parts.length !== 2 || !next.startsWith(parts[0]) || !next.endsWith(parts[1])) continue;
+    const replacement = next.slice(parts[0].length, next.length - parts[1].length);
+    if (!/^[\p{Script=Han}a-zA-Z]{2,20}$/u.test(replacement) || names.has(replacement)) continue;
+    matches.push({ name, replacement });
+  }
+  if (matches.length !== 1) return;
+  const { name, replacement } = matches[0];
+  const preview: { location: string; before: string; after: string }[] = [];
+  function change(text: string, location: string) {
+    if (!text.includes(name)) return text;
+    const after = text.replaceAll(name, () => replacement);
+    preview.push({ location, before: text, after });
+    return after;
+  }
+  const materials = (items: FinalMaterial[], label: string) => items.map((item, i) => {
+    const location = label + (i + 1);
+    return { ...item, name: item.name === name ? change(item.name, location) : item.name,
+      note: change(item.note, location + "备注"), stage: change(item.stage, location + "用途") };
+  });
+  return { name, replacement, preview, document: {
+    ...original, title, ingredients: materials(original.ingredients, "食材"), seasonings: materials(original.seasonings, "调料"),
+    steps: original.steps.map((step, i) => {
+      const location = "第 " + (i + 1) + " 步";
+      return { ...step, title: change(step.title, location + "标题"), action: change(step.action, location),
+        tips: change(step.tips, location + "提示") };
+    }),
+  }};
+}
+
 export function practiceProposal(note: string, doc: FinalDoc) {
   // Only suggest a single explicit next-time value for a single unambiguous material.
   const matches = [...note.matchAll(/(?:下次|以后|改为|改成|改用|换成)/g)];

@@ -456,7 +456,55 @@ def set_ai_review_classification(output_folder: str | Path, classification: str 
     with file_lock(path):
         record = _manual_record(folder)
         archive_review(folder, load_review_record(folder), event="manual_classification")
+        record.pop("classification_override_source", None)
         record.update(classification_override=classification, classification_override_at=_now(), classification_override_comment=str(comment))
+        atomic_write_json(path, record, backup=False)
+    return record
+
+
+KITCHEN_REASONS = {"回顾盘点": "non_recipe", "广告推广": "non_recipe",
+                   "烹饪技巧": "technique", "其他非菜谱": "non_recipe"}
+
+
+def kitchen_removal(record: dict | None) -> dict | None:
+    """Only the shortcut's own active classification can be undone by the shortcut."""
+    if not record or record.get("classification_override_source") != "kitchen":
+        return None
+    manual = record.get("manual_review") or {}
+    reason = record.get("classification_override_comment")
+    at = record.get("classification_override_at")
+    if (isinstance(reason, str) and reason in KITCHEN_REASONS and isinstance(at, str) and at
+            and record.get("classification_override") == KITCHEN_REASONS[reason]
+            and not record.get("visibility_override") and isinstance(manual, dict) and not manual.get("completed_at")):
+        return {"reason": reason, "removed_at": at}
+    return None
+
+
+def change_kitchen_classification(folder: Path, *, reason: str | None = None, removed_at: str | None = None) -> dict:
+    """Record one explicit owner choice. Never replace another reviewer's decisions."""
+    path = folder / AI_REVIEW_FILE_NAME
+    with file_lock(path):
+        record = _manual_record(folder)
+        previous = load_review_record(folder)
+        manual = record.get("manual_review") or {}
+        if (path.exists() and not previous) or not isinstance(manual, dict):
+            raise ValueError("审核记录无法读取，请先在管理台核对")
+        if reason is not None:
+            if reason not in KITCHEN_REASONS or removed_at is not None:
+                raise ValueError("请选择移出原因")
+            if (record.get("visibility_override") or record.get("classification_override")
+                    or record.get("classification_override_comment") or manual.get("completed_at")):
+                raise ValueError("已有人工分类或展示决定，请到管理台核对后调整")
+            archive_review(folder, previous, event="kitchen_remove")
+            record.update(classification_override=KITCHEN_REASONS[reason], classification_override_at=_now(),
+                          classification_override_comment=reason, classification_override_source="kitchen")
+        else:
+            removal = kitchen_removal(record)
+            if not removal or removal["removed_at"] != removed_at:
+                raise ValueError("移出记录已变化，请刷新后重新核对")
+            archive_review(folder, previous, event="kitchen_restore")
+            record.pop("classification_override_source")
+            record.update(classification_override=None, classification_override_at=_now(), classification_override_comment="")
         atomic_write_json(path, record, backup=False)
     return record
 

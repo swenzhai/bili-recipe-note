@@ -280,7 +280,7 @@ def create_router(ctx: AdminContext) -> APIRouter:
                     "page_size": page_size, "categories": categories, "indexing": ctx.indexer.snapshot()}
         rows = ctx.store.list_management_cards()
         categories = sorted({row["category"] for row in rows if row["category"]})
-        terms = q.casefold().split()
+        terms = catalog.menu_search_name(q.casefold()).split()
         rows = [row for row in rows if (visibility == "all" or row["hidden"] == (visibility == "hidden"))
                 and (not category or row["category"] == category)
                 and (published == "all" or row["published"] == (published == "true"))
@@ -288,8 +288,8 @@ def create_router(ctx: AdminContext) -> APIRouter:
                 and (cover_status != "pending" or row.get("cover_verdict") != "matched")
                 and (cover_status != "reviewed" or row.get("cover_verdict") == "matched")
                 and (cover_status != "flagged" or row.get("cover_verdict") == "needs_review")
-                and all(term in " ".join([row["title"], row["creator_name"], row["category"], str(row["payload"].get("tags", [])),
-                                          row["ingredients"]]).casefold() for term in terms)]
+                and all(term in catalog.menu_search_name(" ".join([row["title"], row["creator_name"], row["category"],
+                    str(row["payload"].get("tags", [])), row["ingredients"]]).casefold()) for term in terms)]
         if review_status:
             for row in rows:
                 if row["review_state"] is None:

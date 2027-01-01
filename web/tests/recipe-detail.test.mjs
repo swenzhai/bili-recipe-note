@@ -10,6 +10,7 @@ import "./views.mjs";
 
 const { RecipeContent, safeSourceUrl, readingAmount } = await import("../src/RecipeContent.tsx");
 const { RecipeSupplies } = await import("../src/RecipeSupplies.tsx");
+const { RemoveCandidate, RemovedRecipes } = await import("../src/RecipeCandidates.tsx");
 const { ingredientIcon, ingredientIllustrations } = await import("../src/ingredients.ts");
 const { default: CookMode } = await import("../src/CookMode.tsx");
 const render = recipe => renderToStaticMarkup(React.createElement(RecipeContent, { recipe, renderImage: (digest, alt) => React.createElement("img", { src: `/test/${digest}`, alt }) }));
@@ -41,6 +42,8 @@ test("ingredient illustrations match whole names and preserve the distinct seaso
   }
   assert.equal(ingredientIcon(" 土豆（去皮前） "), "ingredient-icons.svg#potato");
   assert.equal(ingredientIcon("排骨(焯水)"), "ingredient-icons.svg#ribs");
+  assert.equal(ingredientIcon("八带鱼"), ingredientIcon("八爪鱼"));
+  assert.notEqual(ingredientIcon("带鱼"), ingredientIcon("八爪鱼"));
   assert.equal(ingredientIcon("排骨酱"), "seasoning-icons.svg#ribsauce");
   assert.equal(ingredientIcon("洋葱"), "ingredient-icons.svg#onionBulb");
   assert.equal(ingredientIcon("葱"), "seasoning-icons.svg#onion");
@@ -51,6 +54,23 @@ test("ingredient illustrations match whole names and preserve the distinct seaso
   for (const name of [undefined, null, "", "toString", "鸡子", "鸡蛋或豆腐", "土豆泥酱", "鸡蛋（破损", "蒜香排骨", "https://example.org/#egg"]) {
     assert.equal(ingredientIcon(name), undefined, name);
   }
+});
+
+test("recipe shortcuts keep a continuous method and require an explicit removal reason", () => {
+  const recipe = { id: "demo", menu_revision: 4, title: "蒜香虾", steps: [
+    { title: "处理虾", action: "去虾线" }, { title: "翻炒", action: "炒至变色" },
+  ] };
+  const owner = renderToStaticMarkup(React.createElement(RecipeContent, { recipe, compact: true, editStep: () => {} }));
+  assert.match(owner, /修改第 1 步.*去虾线.*修改第 2 步.*炒至变色/);
+  assert.doesNotMatch(render(recipe), /修改第|editStep/);
+  const confirm = renderToStaticMarkup(React.createElement(RemoveCandidate, { recipe, close() {}, removed() {} }));
+  assert.match(confirm, /蒜香虾/);
+  assert.match(confirm, /回顾盘点.*广告推广.*烹饪技巧.*其他非菜谱/);
+  assert.equal(confirm.match(/aria-pressed="false"/g).length, 4);
+  assert.match(confirm, /disabled="">确认移出/);
+  const restore = renderToStaticMarkup(React.createElement(RemovedRecipes, { close() {}, refresh() {} }));
+  assert.match(restore, /已移出的菜谱/);
+  assert.match(restore, /\/admin\/review\?scope=hidden/);
 });
 
 test("inline food icons preserve doses, stages, editing and the plain-text fallback", () => {

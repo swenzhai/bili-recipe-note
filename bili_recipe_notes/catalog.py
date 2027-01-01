@@ -91,6 +91,14 @@ def normalize(value: str) -> str:
     return value
 
 
+_OCTOPUS = re.compile(r'章鱼|八带(?:鱼|蛸|鮹)?')
+
+
+def menu_search_name(value: str) -> str:
+    """Fold regional names on lookup without re-labelling ingredients or old index entries."""
+    return _OCTOPUS.sub('八爪鱼', value)
+
+
 def _tokens(value: str) -> set[str]:
     return {word[index:index+2] for word in re.findall(r'[a-z0-9\u3400-\u9fff]+', value)
             for index in range(len(word) - 1)}
@@ -253,7 +261,13 @@ def browse(store, query, category, visibility, published, page, page_size, revie
             clauses.append('card.cover_verdict=?')
             params.append('matched' if cover_status == 'reviewed' else 'needs_review')
         tokens = set()
+        # Existing FTS tokens use the author's spelling. Only expand affected search terms
+        # and keep the other tokens eligible for the index, even in a mixed query.
         for term in normalize(query).split():
+            aliases = any(part in term for part in ('八带', '八爪', '章鱼', '带鱼'))
+            if aliases:
+                connection.create_function('menu_search_name', 1, menu_search_name, deterministic=True)
+            text = 'menu_search_name(card.search_text)' if aliases else 'card.search_text'
             minutes = re.fullmatch(r'(\d{1,4})分钟以内', term)
             if minutes:
                 clauses.append('card.minutes<=?')
@@ -262,15 +276,17 @@ def browse(store, query, category, visibility, published, page, page_size, revie
                 clauses.append('card.creator=?')
                 params.append(term[3:])
             elif term.startswith('食材:'):
-                clauses.append('card.id IN (SELECT recipe_id FROM recipe_ingredients WHERE name=?)')
-                params.append(term[3:])
+                field = 'menu_search_name(name)' if aliases else 'name'
+                clauses.append(f'card.id IN (SELECT recipe_id FROM recipe_ingredients WHERE {field}=?)')
+                params.append(menu_search_name(term[3:]))
             elif term.startswith('-') and len(term) > 1:
-                clauses.append('instr(card.search_text,?)=0')
-                params.append(term[1:])
+                clauses.append(f'instr({text},?)=0')
+                params.append(menu_search_name(term[1:]))
             else:
-                clauses.append('instr(card.search_text,?)>0')
-                params.append(term)
-                tokens.update(_tokens(term))
+                clauses.append(f'instr({text},?)>0')
+                params.append(menu_search_name(term))
+                if not aliases:
+                    tokens.update(_tokens(term))
         if tokens and has_search(connection):
             clauses.append('card.id IN (SELECT recipe_id FROM recipe_search JOIN recipe_search_keys '
                            'ON search_id=recipe_search.rowid WHERE recipe_search MATCH ?)')

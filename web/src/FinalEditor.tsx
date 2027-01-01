@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { api, ApiError, errorMessage } from "./admin/api";
 import { Icon } from "./RecipeControls";
-import { practiceProposal, readDraft, type FinalDoc, type FinalMaterial } from "./kitchen";
+import { practiceProposal, readDraft, relatedRename, type FinalDoc, type FinalMaterial } from "./kitchen";
 import "./cook.css";
 import "./final.css";
 
@@ -23,6 +23,8 @@ export default function FinalEditor({ id, seed = "", focus, close, saved }: {
   const [saving, setSaving] = useState(false);
   const [obsolete, setObsolete] = useState(false);
   const [retry, setRetry] = useState(0);
+  const [rename, setRename] = useState(focus === "title");
+  const [linked, setLinked] = useState(false);
   const [revisionAction, setRevisionAction] = useState<"reset" | number>();
   const [draft, setDraft] = useState<{ document: FinalDoc; revision: string }>();
   const endpoint = "/recipes/" + encodeURIComponent(id) + "/final";
@@ -31,26 +33,28 @@ export default function FinalEditor({ id, seed = "", focus, close, saved }: {
   const body = useRef<HTMLDivElement>(null);
   const dirty = !!state && JSON.stringify(state.document) !== JSON.stringify(doc);
   const proposal = doc && practiceProposal(note, doc);
+  const related = rename && doc && state ? relatedRename(state.document, doc.title) : undefined;
+  const canSubmit = !saving && !obsolete && !draft && !!state && !!doc &&
+    (rename ? !!doc.title.trim() && doc.title.trim() !== state.document.title : dirty || !!state.conflicts.length || !!revisionAction);
   useEffect(() => {
     const el = dialog.current;
-    const before = document.body.style.overflow;
-    document.body.style.overflow = "hidden";
     el?.showModal();
-    return () => { el?.close(); document.body.style.overflow = before; };
+    return () => { el?.close(); };
   }, []);
   useEffect(() => {
     const control = new AbortController();
     setError("");
     void api<State>(endpoint, { signal: control.signal }).then(next => {
       if (control.signal.aborted) return;
-      setState(next); setDoc(next.document); setObsolete(false);
+      setState(next); setDoc(next.document); setObsolete(false); setLinked(false);
+      if (next.conflicts.length) setRename(false);
       try {
         const copy = readDraft(sessionStorage.getItem(key));
-        if (copy && JSON.stringify(copy.document) !== JSON.stringify(next.document)) setDraft(copy);
+        if (copy && JSON.stringify(copy.document) !== JSON.stringify(next.document)) { setDraft(copy); setRename(false); }
         else { sessionStorage.removeItem(key); setDraft(undefined); }
       } catch { /* A missing draft never blocks access to the saved recipe. */ }
       if (focus) requestAnimationFrame(() => {
-        const field = body.current?.querySelector<HTMLInputElement>('[name="' + focus + '"]');
+        const field = body.current?.querySelector<HTMLInputElement | HTMLTextAreaElement>('[name="' + focus + '"]');
         field?.scrollIntoView({ block: "center" }); field?.focus();
       });
     }).catch(reason => { if (!control.signal.aborted) setError(errorMessage(reason)); });
@@ -76,12 +80,12 @@ export default function FinalEditor({ id, seed = "", focus, close, saved }: {
   const removeDraft = () => { try { sessionStorage.removeItem(key); } catch { /* Session storage disabled. */ } setDraft(undefined); };
   function leave() {
     if (saving) return;
-    if (dirty && !window.confirm("放弃本次未保存的修改？")) return;
+    if (dirty && !rename && !window.confirm("放弃本次未保存的修改？")) return;
     if (dirty || !draft) removeDraft();
     close();
   }
   async function submit() {
-    if (!state || !doc || saving) return;
+    if (!state || !doc || !canSubmit) return;
     setSaving(true); setError("");
     try {
       const next = await api<State>(endpoint, { method: "PUT", body: JSON.stringify({
@@ -97,14 +101,15 @@ export default function FinalEditor({ id, seed = "", focus, close, saved }: {
   function update(group: Section, i: number, field: keyof FinalMaterial, value: string) {
     if (doc) setDoc({ ...doc, [group]: doc[group].map((x,j) => j === i ? { ...x, [field]: value } : x) });
   }
-  return <dialog ref={dialog} className="finalDialog" aria-label="修改最终版"
+  const heading = rename ? "改菜名" : "修改最终版";
+  return <dialog ref={dialog} className={"finalDialog" + (rename ? " quickRename" : "")} aria-label={heading}
     onCancel={e => { e.preventDefault(); leave(); }}>
     <div className="finalStage">
       <div className="finalTop"><button aria-label="离开修改" onClick={leave}><Icon name="close"/></button>
-        <strong>修改最终版</strong><small>{state ? state.version ? "第 " + state.version + " 版" : "初次调整" : "载入中"}</small>
+        <strong>{heading}</strong><small>{state ? state.version ? "第 " + state.version + " 版" : "初次调整" : "载入中"}</small>
       </div>
       <div className="finalContent" ref={body}>
-        <p className="finalHint">保存后家人也会看到你的做法。草稿只留在此标签页，可在手机厨房的“我的”中继续。</p>
+        {!rename && <p className="finalHint">保存后家人也会看到你的做法。草稿只留在此标签页，可在手机厨房的“我的”中继续。</p>}
         {draft && state && <div className="finalNotice">
           {draft.revision === state.revision ? <>
             有未保存的草稿。<button onClick={() => { setDoc(draft.document); setDraft(undefined); }}>继续修改</button>
@@ -112,7 +117,25 @@ export default function FinalEditor({ id, seed = "", focus, close, saved }: {
             <Source doc={draft.document}/></details>}
           <button onClick={removeDraft}>舍弃草稿</button>
         </div>}
-        {state && doc && <fieldset disabled={saving || !!draft}>
+        {rename && state && doc && <fieldset disabled={saving}>
+          <label>家用菜名<input name="title" maxLength={200} value={doc.title} enterKeyHint="done"
+            onChange={e => { setLinked(false); setDoc({ ...state.document, title: e.target.value }); }}
+            onKeyDown={e => {
+              if (e.key === "Enter" && !e.nativeEvent.isComposing) void submit();
+            }}/></label>
+          <p className="finalHint">保存后全家都能看到。原稿保留，可从「改做法」恢复。</p>
+          {related && <div className="relatedRename">
+            <label><input type="checkbox" checked={linked} onChange={event => {
+              setLinked(event.target.checked);
+              setDoc(event.target.checked ? related.document : { ...state.document, title: doc.title });
+            }}/><span>同时把「{related.name}」改为「{related.replacement}」</span></label>
+            <details><summary>预览另外 {related.preview.length} 处修改</summary>
+              {related.preview.map(row => <p key={row.location}><b>{row.location}</b>
+                <del>{row.before}</del><ins>{row.after}</ins></p>)}
+            </details>
+          </div>}
+        </fieldset>}
+        {!rename && state && doc && <fieldset disabled={saving || !!draft}>
           {!!state.conflicts.length && <details className="finalNotice" open>
             <summary>底稿中的{state.conflicts.map(k => labels[k as keyof FinalDoc]).join("、")}有更新，已保留你的修改</summary>
             <p>核对下方新底稿后，保存即可采用编辑框里的内容。</p>
@@ -125,7 +148,7 @@ export default function FinalEditor({ id, seed = "", focus, close, saved }: {
             {proposal ? <button onClick={() => { update(proposal.group, proposal.i, "amount", proposal.amount); setNote(""); }}>
               将{proposal.name}改为 {proposal.amount}</button> : <small>只提取能明确对应的单项用量。保存前请核对。</small>}
           </details>
-          <label>菜名<input maxLength={200} value={doc.title} onChange={e => setDoc({ ...doc, title: e.target.value })}/></label>
+          <label>菜名<input name="title" maxLength={200} value={doc.title} onChange={e => setDoc({ ...doc, title: e.target.value })}/></label>
           <div className="finalColumns">
             {(["servings", "total_time"] as const).map(k =>
               <label key={k}>{labels[k]}<input value={doc[k]} onChange={e => setDoc({ ...doc, [k]: e.target.value })}/></label>)}
@@ -155,7 +178,7 @@ export default function FinalEditor({ id, seed = "", focus, close, saved }: {
               steps: doc.steps.map((s,j) => i === j ? { ...s, [field]: value } : s) });
             return <section className="finalStep" key={i}>
               <label>第 {i + 1} 步<input value={step.title} placeholder="步骤名" onChange={e => edit("title", e.target.value)}/></label>
-              <textarea rows={3} aria-label={"第" + (i+1) + "步做法"} value={step.action} onChange={e => edit("action",e.target.value)}/>
+              <textarea rows={3} name={"steps" + i} aria-label={"第" + (i+1) + "步做法"} value={step.action} onChange={e => edit("action",e.target.value)}/>
               <details><summary>火候、用时和提示</summary>
                 {(["heat","duration","tips"] as const).map((k,j) => <label key={k}>{["火候","用时","提示"][j]}
                   <input value={step[k]} onChange={e => edit(k,e.target.value)}/></label>)}
@@ -175,11 +198,11 @@ export default function FinalEditor({ id, seed = "", focus, close, saved }: {
       </p>}
       {revisionAction && <p className="finalNotice">确认恢复{revisionAction === "reset" ? "当前底稿" : "第 " + revisionAction + " 版"}？已保存版本可在历史中找回，未保存的修改将放弃。</p>}
       <div className="finalBottom">
-        {dirty && !draft && !revisionAction && <button className="saveLocal" disabled={saving}
+        {!rename && dirty && !draft && !revisionAction && <button className="saveLocal" disabled={saving}
           onClick={() => { if (keepDraft()) close(); }}>暂存草稿</button>}
         <button disabled={saving} onClick={() => revisionAction ? setRevisionAction(undefined) : leave()}>取消</button>
-        <button className="cookNext" disabled={saving || obsolete || !!draft || !state || (!dirty && !state.conflicts.length && !revisionAction)}
-          onClick={() => void submit()}>{saving ? "正在保存" : revisionAction ? "确认恢复" : "保存最终版"}</button>
+        <button className="cookNext" disabled={!canSubmit}
+          onClick={() => void submit()}>{saving ? "正在保存" : revisionAction ? "确认恢复" : rename ? linked ? "保存修改" : "保存菜名" : "保存最终版"}</button>
       </div>
     </div>
   </dialog>;

@@ -1,6 +1,7 @@
 import type { ReactNode, Ref } from "react";
 import type { FrameNote, Recipe, TranscriptNote } from "./sync";
 import { RecipeSupplies } from "./RecipeSupplies";
+import { Icon } from "./RecipeControls";
 export { readingAmount } from "./RecipeSupplies";
 
 export function noteReference(note: FrameNote) {
@@ -119,8 +120,8 @@ export function ReadingNotes({ points, book, scaled, className, collapsed }: {
   </details>;
 }
 
-export function RecipeContent({ recipe, renderImage, compact, editAmount, stepsHeading }: {
-  compact?: boolean; editAmount?: (field: string) => void; recipe: Recipe;
+export function RecipeContent({ recipe, renderImage, compact, editAmount, editStep, stepsHeading }: {
+  compact?: boolean; editAmount?: (field: string) => void; editStep?: (index: number) => void; recipe: Recipe;
   stepsHeading?: Ref<HTMLHeadingElement>; renderImage?: (digest: string, alt: string) => ReactNode }) {
   const issues = originalIssues(recipe, recipe.pending_item_ids);
   const info = !recipe.kitchen_edition && Boolean(recipe.reading_suggestion) === Boolean(recipe.dish_info?.based_on_reading || recipe.dish_info?.checked_for_reading) ? recipe.dish_info : undefined;
@@ -198,7 +199,9 @@ export function RecipeContent({ recipe, renderImage, compact, editAmount, stepsH
           <span className="stepNumber" aria-hidden="true">{index + 1}</span>
           <div>
             <h3>{step.title || `第 ${index + 1} 步`}
-              {issues.items.has(`steps:${index}`) && <small className="needsCheck">待核对</small>}</h3>
+              {issues.items.has(`steps:${index}`) && <small className="needsCheck">待核对</small>}
+              {editStep && <button type="button" className="editStep" aria-label={"修改第 " + (index + 1) + " 步"}
+                onClick={() => editStep(index)}><Icon name="edit" size={14}/></button>}</h3>
             {beside && <div className="stepPhoto">{pictures}</div>}
             {step.action && <p>{step.action}</p>}
             {(step.heat || step.duration) && <p className="stepTiming">{[step.heat, step.duration].filter(Boolean).join(" · ")}</p>}

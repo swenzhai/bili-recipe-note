@@ -13,7 +13,7 @@ from . import catalog, index_checkpoint, index_queue, link_only, sync_identity
 from .video_sources import platform_identity
 from .cover_policy import has_manually_approved_cover
 from .file_cache import file_fingerprint, file_sha256, read_json_cached
-from .review_policy import get_review_state, resolve_recipe_visibility, resolve_record_visibility
+from .review_policy import get_review_state, kitchen_removal, resolve_recipe_visibility, resolve_record_visibility
 from .output_layout import iter_output_folders, load_dish_plan, source_output_folder
 from .storage import FileLockTimeout, atomic_write_json, database_index_lock
 from .sync_assets import reconcile_assets
@@ -48,6 +48,7 @@ def _recipe_card(recipe_id: str, payload: dict, review: dict | None) -> dict:
     # Leave old zero-correction cards byte-identical. Evidence stays in the private review.
     if review and review.get("ai_corrected_count"):
         summary["ai_corrected_count"] = review["ai_corrected_count"]
+    removal = kitchen_removal((review or {}).get("record"))
     cover = payload.get("cover_image_sha256")
     if not cover and payload.get("cover_image_status") not in {"no_suitable", "unavailable"}:
         cover = next((
@@ -61,6 +62,7 @@ def _recipe_card(recipe_id: str, payload: dict, review: dict | None) -> dict:
         "ingredients": str(payload.get("ingredients", [])),
         "cover_version": cover, "cover_image_path": payload.get("cover_image_path") if not payload.get("cover_image_sha256") else None,
         "review_state": summary,
+        **({"kitchen_removal": removal} if removal else {}),
         **{k: payload[k] for k in ("taste_rating", "kitchen_edition", "kitchen_conflicts") if payload.get(k)},
         **(catalog.review_attention(review, payload if payload.get('reading_suggestion') else None) if review else {}),
         **({'cover_verdict': checked['verdict']} if checked else {}),

@@ -220,7 +220,10 @@ export default function ReviewPage({ navigate }: PageProps) {
   useEffect(() => {
     if (!selectedId) { setData(null); return; }
     const controller = new AbortController(); setLoading(true); setError(''); setSyncWarning(''); setData(null); setCandidate(null); setExtras([]); setHistory([]); setComment(''); setRowFilter(null);
-    api<RecipeDetail>(`/recipes/${encodeURIComponent(selectedId)}`, { signal: controller.signal }).then(value => { setData(value); setClassification(String(value.review?.classification || 'uncertain')); }).catch(error => { if (error.name !== 'AbortError') setError(errorMessage(error)); }).finally(() => { if (!controller.signal.aborted) setLoading(false); });
+    api<RecipeDetail>(`/recipes/${encodeURIComponent(selectedId)}`, { signal: controller.signal }).then(value => {
+      setData(value); setClassification(String(value.review?.classification || 'uncertain'));
+      setComment(value.review?.record?.classification_override_comment || '');
+    }).catch(error => { if (error.name !== 'AbortError') setError(errorMessage(error)); }).finally(() => { if (!controller.signal.aborted) setLoading(false); });
     return () => controller.abort();
   }, [selectedId]);
   useEffect(() => {

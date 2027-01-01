@@ -12,6 +12,11 @@ export function standardName(value: string) {
     .replaceAll('花椰菜', '菜花').replaceAll('凤梨','菠萝');
 }
 
+// Expand regional names only for lookup. Procurement keeps the recipe's own label.
+export function menuSearchName(value: string) {
+  return standardName(value).replace(/章鱼|八带(?:鱼|蛸|鮹)?/g, '八爪鱼');
+}
+
 function words(...values: string[]) {
   return [...new Set(standardName(values.join(' ')).split(/[、，,；;\s]+/).filter(Boolean))];
 }

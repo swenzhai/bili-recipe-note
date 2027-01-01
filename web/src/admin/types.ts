@@ -50,7 +50,7 @@ export type ReviewState = {
     item_checks?: { id: string; verdict: string; reason: string }[];
   };
   cover_review?: { verdict: "matched" | "needs_review"; source_kind: string; reason: string; title: string } | null;
-  record?: { visibility_override?: string; classification_override?: string };
+  record?: { visibility_override?: string; classification_override?: string; classification_override_comment?: string };
 };
 
 export type RecipeSummary = {

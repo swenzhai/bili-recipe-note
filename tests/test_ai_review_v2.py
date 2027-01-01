@@ -86,6 +86,21 @@ def test_rereview_history_preserves_old_configuration_and_human_decisions(monkey
     assert result["manual_review"] == before["manual_review"]
 
 
+def test_owner_removal_survives_rereview_and_undo_follows_current_ai_evidence(monkeypatch, tmp_path):
+    folder = write_recipe(tmp_path)
+    mock_answer(monkeypatch, answer())
+    ai_review.review_recipe(folder)
+    removed = policy.change_kitchen_classification(folder, reason="回顾盘点")
+    ai_review.review_recipe(folder, only_pending=False)
+    state = policy.get_review_state(folder)
+    assert state["hidden"] and state["ai_review"]["classification"] == "recipe"
+    assert policy.kitchen_removal(state["record"]) == dict(reason="回顾盘点", removed_at=removed["classification_override_at"])
+    assert not state["manual_completed"]
+    policy.change_kitchen_classification(folder, removed_at=removed["classification_override_at"])
+    assert not policy.get_review_state(folder)["hidden"]
+    assert [entry["event"] for entry in policy.list_review_history(folder)][0] == "kitchen_restore"
+
+
 def test_manual_review_can_complete_without_ai_and_expires_on_content_change(monkeypatch, tmp_path):
     folder = write_recipe(tmp_path)
     originals = {path.name: path.read_bytes() for path in folder.iterdir()}

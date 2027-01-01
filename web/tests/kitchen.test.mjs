@@ -2,9 +2,9 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import {
   blankMeta, cookSignature, discover, kitchenMeta, matchesFilter, newUuid, parseQuery, practiceProposal, queryMatches,
-  scaled, sortDishes, stepSupplies, timerLabel, timerOptions, totalMinutes,
+  relatedRename, scaled, sortDishes, stepSupplies, timerLabel, timerOptions, totalMinutes,
 } from "../src/kitchen.ts";
-import { mealSupplies, shoppingList, standardName, suggest } from "../src/planning.ts";
+import { mealSupplies, menuSearchName, shoppingList, standardName, suggest } from "../src/planning.ts";
 import { createMenuIndex, initialMenuQuery, recipeOrderCategories } from "../src/menu.ts";
 import { downloadName, offlinePage, portableImages, groceryText } from "../src/offline.ts";
 
@@ -15,6 +15,42 @@ const dish = { id: "egg", title: "番茄炒蛋", creator_name: "测试厨房", m
 const other = { ...dish, id: "egg-2", creator_name: "其他作者", ingredients: [{ name: "番茄", amount: "60克" }] };
 const state = { owner: true, records: { egg: ["ready", "2026-12-20", 7, true], "egg-2": ["reference", "2026-12-21", 6, false] },
   preferences: { egg: { rating: 5, version: 2, wanted: false }, "egg-2": { rating: 1, version: 1, wanted: true } } };
+
+test("regional octopus names preserve both dishes and their original shopping labels", () => {
+  const index = createMenuIndex(menuSearchName);
+  const recipes = ["八带鱼", "八爪鱼", "带鱼"].map((name, id) => ({ id, title: name + "红烧肉", ingredients: [{ name }] }));
+  const find = q => recipes.filter(r => queryMatches(parseQuery(q, menuSearchName), index(r).search, r)).map(r => r.title);
+  for (const q of ["八带鱼红烧肉", "八爪鱼红烧肉", "章鱼和红烧肉", "八带"]) {
+    assert.deepEqual(find(q), ["八带鱼红烧肉", "八爪鱼红烧肉"]);
+  }
+  assert.deepEqual(find("带鱼"), ["带鱼红烧肉"]);
+  assert.deepEqual(find("红烧肉 -八爪鱼"), ["带鱼红烧肉"]);
+  assert.ok(recipeOrderCategories({ title: "唐海馇八带" }).includes("海鲜"));
+  assert.equal(mealSupplies([{ recipe: recipes[0], multiple: 1 }], "")[0].name, "八带鱼");
+});
+
+test("title correction proposes one exact material name and previews text fields without touching measures", () => {
+  const doc = {
+    title: "八带鱼红烧肉", servings: "4人", total_time: "半小时",
+    ingredients: [{ name: "八带鱼", amount: "2只", note: "八带鱼洗净", stage: "" },
+      { name: "猪肉", amount: "一块", note: "", stage: "" }], seasonings: [],
+    steps: [{ title: "处理八带鱼", action: "八带鱼入锅，带皮猪肉切块。", tips: "八带鱼去牙", duration: "1分钟", heat: "中火" }],
+  };
+  const before = structuredClone(doc);
+  const target = relatedRename(doc, "八爪鱼红烧肉");
+  assert.equal(target.name, "八带鱼");
+  assert.equal(target.replacement, "八爪鱼");
+  assert.equal(target.preview.length, 5);
+  assert.equal(target.document.steps[0].action, "八爪鱼入锅，带皮猪肉切块。");
+  assert.equal(target.document.steps[0].duration, "1分钟");
+  assert.equal(target.document.ingredients[0].amount, "2只");
+  assert.deepEqual(doc, before);
+  for (const title of ["八带鱼红烧肉", "家常八带鱼红烧肉", "红烧肉", "猪肉红烧肉", "3个红烧肉", ""]) {
+    assert.equal(relatedRename(doc, title), undefined);
+  }
+  assert.equal(relatedRename({ ...doc, ingredients: [{ name: "带" }] }, "八爪鱼红烧肉"), undefined);
+  assert.equal(relatedRename({ ...doc, ingredients: [...doc.ingredients, { name: "八带" }] }, "八爪鱼红烧肉"), undefined);
+});
 
 test("stars, old favorites, want-to-cook, practice outcomes and source assessments stay independent", () => {
   const logs = [2, 5, 4].map((rating, i) => ({ cooked_on: "2026-12-2" + (3-i), recipe_id: "egg", rating }));

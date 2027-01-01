@@ -283,7 +283,8 @@ def review_recipe(
                 if key in current:
                     payload[key] = current[key]
         if current.get("classification_override") in ("recipe", "non_recipe", "technique", "uncertain", None):
-            for key in ("classification_override", "classification_override_at", "classification_override_comment"):
+            for key in ("classification_override", "classification_override_at", "classification_override_comment",
+                        "classification_override_source"):
                 if key in current:
                     payload[key] = current[key]
         if isinstance(current.get("manual_review"), dict):

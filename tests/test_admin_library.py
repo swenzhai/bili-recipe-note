@@ -58,6 +58,34 @@ def test_browser_requests_require_same_origin_and_cannot_fall_through_to_spa(lib
     assert client.get(ROOT + "/recipes/missing").status_code == 404
 
 
+@pytest.mark.parametrize("indexed", [True, False])
+def test_octopus_search_preserves_spellings_and_excludes_ribbonfish(library, monkeypatch, indexed):
+    from bili_recipe_notes import catalog
+
+    app, client, _, _ = library
+    store = app.state.store
+    for index, name in enumerate(("八带鱼", "八爪鱼", "带鱼")):
+        folder = make_recipe(store.out_dir, name + "红烧肉", f"BV1demoX{index:04}")
+        source = folder / "recipe.json"
+        original = json.loads(source.read_text())
+        original["ingredients"] = [{"name": name}]
+        source.write_text(json.dumps(original, ensure_ascii=False))
+    store.index_recipes()
+    if not indexed:
+        monkeypatch.setattr(catalog, "browse", lambda *args: None)
+
+    def titles(query):
+        return {r["title"] for r in client.get(ROOT + "/recipes", params={"q": query}).json()["items"]}
+
+    both = {"八带鱼红烧肉", "八爪鱼红烧肉"}
+    for q in ("八带鱼红烧肉", "八爪鱼红烧肉", "章鱼", "八带 红烧肉"):
+        assert titles(q) == both
+    assert titles("带鱼") == {"带鱼红烧肉"}
+    if indexed:
+        assert titles("食材:八爪鱼") == both
+        assert titles("红烧肉 -八带") == {"带鱼红烧肉"}
+
+
 def test_sql_search_incremental_retry_and_shared_assets(library, monkeypatch):
     from bili_recipe_notes.storage import atomic_write_json
 

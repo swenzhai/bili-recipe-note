@@ -9,7 +9,7 @@ export function recipeOrderCategories(recipe: Recipe): OrderCategory[] {
   const text = [title, category, ...(recipe.tags || []), ...(recipe.ingredients || []).map(item => item.name || "")].join(" ");
   const result = new Set<OrderCategory>();
   if (recipe.recommended) result.add("主厨推荐");
-  const seafood = /(鱼|虾|蟹|贝|蚝|螺|鱿|鳝|海鲜|海胆|鲍|瑶柱|带子|龙虾|多宝鱼|生蚝)/;
+  const seafood = /(鱼|虾|蟹|贝|蚝|螺|鱿|鳝|海鲜|海胆|鲍|瑶柱|带子|龙虾|多宝鱼|生蚝|八带)/;
   const meat = /(猪|牛|羊|鸡|鸭|鹅|鸽|排骨|肉|叉烧|肥肠|生肠|牛杂|牛腩|牛展|乳鸽|猪手)/;
   const noodle = /(炒面|汤面|拌面|伊面|面条|河粉|米粉|粉面|云吞|粉皮|牛河)/;
   const staple = /(炒饭|煲仔饭|牛肉饭|米饭|砂锅粥|白粥|云吞|炒面|汤面|拌面|伊面|面条|河粉|米粉|牛河)/;

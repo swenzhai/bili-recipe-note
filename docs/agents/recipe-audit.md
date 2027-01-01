@@ -85,6 +85,7 @@
 | `reviewed_at`、`provider`、`model_config` | 审核时间和本次使用的 LLM 配置 |
 | `visibility_override`、`override_at` | 人工展示决定与设置时间；AI 不得自行新增或覆盖人工决定 |
 | `classification_override`、`classification_override_at`、`classification_override_comment` | 人工分类、时间和依据；AI 不得自行新增或覆盖 |
+| `classification_override_source` | 手机厨房管理员明确移出时写入 `kitchen`，标识可从手机撤销的分类。复审保留该标记，管理台另作分类时清除 |
 | `manual_review` | 绑定内容指纹的人工逐项结论、证据、备注和完成状态 |
 
 逐项审核通过 `id` 对应源数组位置，例如 `ingredients:0`、`seasonings:0`、`steps:0`；`verdict` 为 `supported` 或 `needs_review`，`reason` 说明证据是否足够。判为 `supported` 时，应在 `reason` 内使用中文双引号逐字引用字幕，例如 `字幕“先准备鸡蛋和番茄”支持食材名称，原项未声明用量。`。程序会核查引文，无法核查时降为 `needs_review` 并保留展示。缺项、非法类型或无法核查的输出必须交由程序报错或保守标记待确认，不能通过补造内容让校验通过。

@@ -1,0 +1,52 @@
+.recipeDialog .dishIdentity .renameDish {
+  color:inherit;background:none;text-align:left;padding:0;border:0;font:inherit;letter-spacing:inherit;
+  min-height:34px;max-width:100%;overflow-wrap:anywhere
+}
+.renameDish svg {margin-left:6px;color:var(--deep);vertical-align:baseline}
+.recipeDialog .recipeSteps .editStep {
+  background:none;border:0;padding:0;vertical-align:middle;width:36px;height:36px;
+  margin:-7px 0;color:var(--muted);border-radius:8px
+}
+.candidateSheet {
+  width:min(100%,460px);max-width:100%;max-height:85dvh;overflow:auto;overscroll-behavior:contain;
+  color:var(--ink);background:var(--card);border:0;border-radius:24px;
+  padding:0;box-shadow:0 12px 60px #10281d26
+}
+.candidateSheet::backdrop {background:#12251e83;backdrop-filter:blur(2px)}
+.candidateSheet>div {padding:12px 20px calc(20px + env(safe-area-inset-bottom))}
+.candidateSheet header,.candidateSheet footer,.candidateSheet article {display:flex;align-items:center;justify-content:space-between;gap:10px}
+.candidateSheet h2 {font-size:22px;margin:0}
+.candidateSheet p {font-size:14px;line-height:1.6;color:var(--muted);margin:8px 0 16px}
+.candidateSheet p.candidateTitle {color:var(--ink);font-weight:650;font-size:17px;margin-bottom:4px}
+.candidateSheet [role=alert] {color:var(--red)}
+.candidateSheet a {color:var(--deep);text-underline-offset:3px}
+.candidateSheet button,.removalNotice button {
+  display:inline-flex;justify-content:center;align-items:center;gap:4px;min-height:44px;
+  border:0;background:var(--tint);color:var(--deep);font-size:15px;font-weight:600;
+  border-radius:12px;padding:8px 14px;flex-shrink:0
+}
+.candidateSheet header button {background:none;margin-right:-10px}
+.candidateSheet fieldset {border:0;display:grid;grid-template-columns:repeat(2,1fr);gap:8px;padding:0;margin:16px 0 20px;min-width:0}
+.candidateSheet legend {font-size:14px;margin-bottom:10px;font-weight:650}
+.candidateSheet fieldset button {background:transparent;border:1px solid var(--line);color:var(--ink);padding-inline:6px}
+.candidateSheet button[aria-pressed=true] {background:var(--tint);border-color:var(--deep);color:var(--deep)}
+.candidateSheet button.removeConfirm {background:var(--red);color:white;flex:1.5}
+.candidateSheet footer button {flex:1;min-height:48px;font-size:16px}
+.candidateSheet article {border-top:1px solid var(--line);padding:12px 0}
+.candidateSheet article small {display:block;font-size:13px;color:var(--muted);margin-top:4px}
+.candidateSheet input {padding:10px;border:1px solid var(--line);border-radius:12px;font:inherit;font-size:16px;width:100%;margin-bottom:12px}
+.removalNotice {
+  position:fixed;z-index:9;left:50%;bottom:calc(var(--nav-h) + 16px);transform:translateX(-50%);
+  width:max-content;max-width:calc(100% - 28px);display:flex;align-items:center;padding:4px 6px 4px 16px;
+  font-size:15px;background:#193b2f;color:white;border-radius:16px;box-shadow:0 8px 30px #14332729
+}
+.removalNotice span {display:-webkit-box;-webkit-line-clamp:3;-webkit-box-orient:vertical;overflow:hidden}
+.removalNotice button {background:none;color:#fff3b7;padding-inline:10px}
+.removalNotice button:last-child {color:white}
+@media(max-width:600px) {
+  .candidateSheet {border-radius:24px 24px 0 0;margin:auto auto 0;width:100%}
+}
+@media(max-width:359px) {
+  .recipeDialog .detailToolbar {padding-inline:6px}
+  .recipeDialog .detailToolbar button {padding-inline:5px}
+}

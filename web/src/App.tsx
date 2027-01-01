@@ -12,6 +12,7 @@ import { Shopping } from "./Shopping";
 import CookMode from "./CookMode";
 import { RecipeSupplies } from "./RecipeSupplies";
 import FinalEditor from "./FinalEditor";
+import { RemoveCandidate, RemovalNotice, type Removal } from "./RecipeCandidates";
 import PortableRecipe from "./PortableRecipe";
 import "./kitchen.css";
 import { initialMenuQuery, type OrderCategory } from "./menu";
@@ -238,6 +239,7 @@ export default function App() {
   const pageRef = useRef<MenuPage | undefined>(undefined);
   const [online, setOnline] = useState(navigator.onLine);
   const [notice, setNotice] = useState("");
+  const [removal, setRemoval] = useState<{ item: Removal; warning?: string }>();
   const [pendingActions, setPendingActions] = useState<Set<string>>(new Set());
   const [query, setQuery] = useState(() => initialMenuQuery(location.search));
   const [selectedCategory, setSelectedCategory] = useState<OrderCategory>("全部");
@@ -249,6 +251,7 @@ export default function App() {
   const showTimers = useRef<ShowTimers>(() => {});
   function navigate(next: Tab, preset?: Filter, by?: Sort) {
     if (tab === next || (dirtyPlan && !window.confirm('放弃未保存的家庭计划修改？'))) return;
+    setRemoval(undefined);
     if (next === "menu" && preset) {
       setSelectedCategory("全部"); setFilter(preset); setQuery(""); setSort(by || "title");
     }
@@ -263,6 +266,7 @@ export default function App() {
   useEffect(() => { if (selectedId && !selected) setSelectedId(null); }, [selectedId, selected]);
   const openDish: OpenDish = (id, mode = "detail") => {
     if (!selectedId) window.history.pushState({ kitchenDish: true }, "");
+    setRemoval(undefined);
     setSelectedId(id); setView(mode);
   };
   const closeDish = () => {
@@ -579,6 +583,9 @@ export default function App() {
       </button>])}
     </nav>
     {selected && <RecipeDetail key={selected.id} kitchen={kitchen} mode={view} setMode={setView}
+      removed={(item, warning) => {
+        closeDish(); setRemoval({ item, warning }); void sync(); kitchen.refresh();
+      }}
       other={availableRecipes.filter(r => r.id !== selected.id && (kitchen.progress[r.id] || totalQuantity(r.id)))}
       choose={id => openDish(id, "cook")} reload={() => { void sync(); kitchen.refresh(); }}
       timers={preset => showTimers.current(preset)} recipe={selected}
@@ -589,7 +596,10 @@ export default function App() {
         !meal.dish_states.find(s => s.recipe_id === selected.id)?.cook_completed
         ? () => void enqueue({ ...mealOp("set_dish_stage_completed", meal, { recipe_id: selected.id, stage: "cooking", completed: true }), entity_type: "meal_dish_state" })
         : undefined}/>}
-    {notice && <div className="notice" role="status">{notice}</div>}
+    {removal && kitchen.owner ? <RemovalNotice key={removal.item.removed_at} {...removal}
+      close={() => setRemoval(undefined)} restored={message => {
+        setRemoval(undefined); flash(message); void sync(); kitchen.refresh();
+      }}/> : notice && <div className="notice" role="status">{notice}</div>}
   </main>;
 }
 
@@ -704,9 +714,10 @@ function MealView({ meal, recipes, inventory, browse, plans, device, server, enq
   </>;
 }
 
-function RecipeDetail({ recipe, practices, server, token, close, submit, canOrder, add, quantity, timers,
+function RecipeDetail({ recipe, practices, server, token, close, removed, submit, canOrder, add, quantity, timers,
   kitchen, mode, setMode, other, choose, reload, completeStage }: {
   recipe: Recipe; practices: Practice[]; server: string; token: string; close: () => void;
+  removed: (item: Removal, warning?: string) => void;
   submit: (operation: Operation) => Promise<void>; canOrder: boolean; add: () => void; quantity: number;
   timers: ShowTimers; kitchen: Kitchen; mode: "detail" | "cook" | "practice";
   setMode: (mode: "detail" | "cook" | "practice") => void; other: Recipe[]; choose: (id: string) => void;
@@ -717,6 +728,7 @@ function RecipeDetail({ recipe, practices, server, token, close, submit, canOrde
   const stepsHeading = useRef<HTMLHeadingElement>(null);
   const [mounted, setMounted] = useState(false);
   const [editing, setEditing] = useState<{ focus?: string; seed?: string }>();
+  const [removing, setRemoving] = useState(false);
   const [saving, setSaving] = useState(false);
   const [saveError, setSaveError] = useState("");
   const [notice, setNotice] = useState("");
@@ -739,11 +751,9 @@ function RecipeDetail({ recipe, practices, server, token, close, submit, canOrde
   };
   useEffect(() => {
     const previous = document.activeElement instanceof HTMLElement ? document.activeElement : null;
-    const overflow = document.body.style.overflow;
-    document.body.style.overflow = "hidden";
     const element = dialog.current;
     element?.showModal(); setMounted(true);
-    return () => { element?.close(); document.body.style.overflow = overflow; previous?.focus({ preventScroll: true }); };
+    return () => { element?.close(); previous?.focus({ preventScroll: true }); };
   }, []);
   useEffect(() => {
     if (mode === "practice" && mounted) {
@@ -794,13 +804,18 @@ function RecipeDetail({ recipe, practices, server, token, close, submit, canOrde
           <div>
             {kitchen.owner && <button onClick={() => setEditing({ seed: note })}><Icon name="edit" size={16}/>改做法</button>}
             <button onClick={() => timers()}><Icon name="clock" size={17}/>计时</button>
+            {kitchen.owner && <button aria-label="移出菜谱" onClick={() => setRemoving(true)}>
+              <Icon name="exclude" size={17}/>移出</button>}
           </div>
         </div>
         <div className="detailBody">
           <div className="detailHeading">
             {cover && <div className="detailCover"><AuthenticatedImage digest={cover} server={server} token={token} size={320} alt={recipe.title}/></div>}
             <div className="dishIdentity">
-              <h1 id="recipe-detail-title">{recipe.title}</h1>
+              <h1 id="recipe-detail-title">{kitchen.owner ?
+                <button className="renameDish" aria-label={"改菜名，" + recipe.title} onClick={() => setEditing({ focus: "title" })}>
+                  {recipe.title}<Icon name="edit" size={16}/>
+                </button> : recipe.title}</h1>
               <div className="detailByline"><Readiness recipe={recipe} meta={meta}/>
                 <small>{recipe.creator_name || recipe.uploader}</small>
                 {recipe.cover_source_kind === "ai_generated" && <small>AI 生成示意图 · 非实拍</small>}
@@ -826,6 +841,7 @@ function RecipeDetail({ recipe, practices, server, token, close, submit, canOrde
             </div>}
           {recipe.summary_only ? <p role="status">正在加载详细做法，连接恢复后会自动重试…</p> :
             <RecipeContent compact recipe={recipe} renderImage={image} stepsHeading={stepsHeading}
+              editStep={kitchen.owner ? index => setEditing({ focus: "steps" + index }) : undefined}
               editAmount={kitchen.owner ? focus => setEditing({ focus }) : undefined}/>}
           {meta.pending && kitchen.owner && <QuestionPanel id={recipe.id} refresh={reload}/>}
           <div className="practiceShortcuts">
@@ -891,6 +907,7 @@ function RecipeDetail({ recipe, practices, server, token, close, submit, canOrde
         if (text) rememberNote([note,text].filter(Boolean).join("\n"));
         setFinishedDish(true); setMode("practice"); completeStage?.();
       }}/>}
+    {removing && kitchen.owner && <RemoveCandidate recipe={recipe} close={() => setRemoving(false)} removed={removed}/>}
     {editing && kitchen.owner && <FinalEditor id={recipe.id} focus={editing.focus} seed={editing.seed}
       close={() => setEditing(undefined)} saved={() => { setEditing(undefined); setNotice("最终版已保存，菜单正在更新"); reload(); }}/>}
   </>;

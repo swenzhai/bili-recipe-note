@@ -224,6 +224,30 @@ def _latest(connection, identity):
                               (identity,)).fetchone()
 
 
+def _same_steps_after_rename(base, edited):
+    """Recognize old step anchors with one material renamed, independent of the dish's display name."""
+    pairs = set()
+    for group in ("ingredients", "seasonings"):
+        if len(base[group]) != len(edited[group]):
+            return False
+        for old, new in zip(base[group], edited[group]):
+            if old["name"] != new["name"]:
+                pairs.add((old["name"], new["name"]))
+    if len(pairs) != 1:
+        return False
+    before, after = pairs.pop()
+    if not before or not after or before in after:
+        return False
+    anchors = [row["title"].replace(before, after) for row in base["steps"]]
+    if anchors != [row["title"] for row in edited["steps"]]:
+        return False
+    if all(anchors) and len(set(anchors)) == len(anchors):
+        return True
+    # Repeated or missing headings are ambiguous. Require the entire action sequence to agree.
+    return [row["action"].replace(before, after) for row in base["steps"]] == [
+        row["action"] for row in edited["steps"]]
+
+
 def project(candidate, row):
     if row is None or row["base_json"] == row["edited_json"]:
         return candidate
@@ -242,7 +266,8 @@ def project(candidate, row):
         if group == "steps":
             titles = [i["title"] for i in source[group]]
             aligned = (aligned and titles == [i["title"] for i in base[group]]
-                       and titles == [i["title"] for i in values[group]]
+                       and (titles == [i["title"] for i in values[group]]
+                            or (source[group] == base[group] and _same_steps_after_rename(base, edited)))
                        and not ("steps" in conflicts and (not all(titles) or len(set(titles)) < len(titles))))
         else:
             aligned = aligned and [i["name"] for i in values[group]] == [i["name"] for i in source[group]]

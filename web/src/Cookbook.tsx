@@ -1,8 +1,9 @@
 import { useEffect, useMemo, useState, type ReactNode } from "react";
 import { MENU_PAGE_SIZE, ORDER_CATEGORIES, createMenuIndex, recipeOrderCategories, type OrderCategory } from "./menu";
-import { standardName, suggest, type Household } from "./planning";
+import { menuSearchName, suggest, type Household } from "./planning";
 import { discover, sessionDrafts, localDate, matchesFilter, parseQuery, queryMatches, sortDishes, type Filter, type Meta, type Sort } from "./kitchen";
 import FinalEditor from "./FinalEditor";
+import { RemovedRecipes } from "./RecipeCandidates";
 import QuestionPanel from "./QuestionPanel";
 import { Icon, Stars } from "./RecipeControls";
 import type { Kitchen } from "./useKitchen";
@@ -20,7 +21,7 @@ type Browse = Shared & {
   query: string; search: (query: string) => void; filter: Filter; setFilter: (filter: Filter) => void;
   sort: Sort; setSort: (sort: Sort) => void; category: OrderCategory; setCategory: (value: OrderCategory) => void;
 };
-const menuIndex = createMenuIndex(standardName);
+const menuIndex = createMenuIndex(menuSearchName);
 const options: [Filter, string][] = [
   ["all", "全部"], ["ready", "可照做"], ["wanted", "想做"], ["5", "5 星"], ["top", "4 星以上"],
   ["unrated", "未评级"], ["untried", "想做未做"], ["cooked", "做过"], ["regular", "拿手菜"], ["missed", "好久没做"], ["changes", "我的修改"], ["reference", "仅供参考"],
@@ -67,7 +68,7 @@ export function Library(props: Browse) {
   const [limit, setLimit] = useState(MENU_PAGE_SIZE);
   const choices: [Filter, string][] = kitchen.owner ? [...options, ["conflict", "对照底稿"]]
     : options.map(([key,label]) => [key, key === "changes" ? "家用版" : label]);
-  const parsed = useMemo(() => parseQuery(query, standardName), [query]);
+  const parsed = useMemo(() => parseQuery(query, menuSearchName), [query]);
   const { items, counts } = useMemo(() => {
     const counts = new Map<OrderCategory, number>();
     const selected: Recipe[] = [];
@@ -223,6 +224,7 @@ export function Mine({ recipes, kitchen, picture, open, go, practices, logout, n
   practices: Practice[]; refresh: () => void; logout: () => void; name: string;
 }) {
   const [editing, setEditing] = useState("");
+  const [removed, setRemoved] = useState(false);
   const [drafts, setDrafts] = useState<ReturnType<typeof sessionDrafts>>([]);
   useEffect(() => {
     const read = () => {
@@ -252,6 +254,7 @@ export function Mine({ recipes, kitchen, picture, open, go, practices, logout, n
     </section>}
     {editing && kitchen.owner && <FinalEditor id={editing} close={() => setEditing("")}
       saved={() => { setEditing(""); refresh(); }}/>}
+    {removed && kitchen.owner && <RemovedRecipes close={() => setRemoved(false)} refresh={refresh}/>}
     <section className="ratingBoard"><h2>我的喜爱程度</h2>
       {[5,4,3,2,1,0].map(n => <button key={n} onClick={() => go("menu", n === 0 ? "unrated" : String(n) as Filter)}>
         <span>{n > 0 ? "★".repeat(n) : <small>未评级</small>}</span>
@@ -270,6 +273,7 @@ export function Mine({ recipes, kitchen, picture, open, go, practices, logout, n
       <button onClick={() => go("planner")}>家庭计划与库存 <Icon name="arrow" size={17}/></button>
       {kitchen.owner && <>
         <button onClick={() => go("menu","changes")}>修改过的菜谱 <Icon name="arrow" size={17}/></button>
+        <button onClick={() => setRemoved(true)}>已移出的菜谱 <Icon name="arrow" size={17}/></button>
         {!!conflicts && <button onClick={() => go("menu","conflict")}>底稿变化，需核对家用版 · {conflicts} 道 <Icon name="arrow" size={17}/></button>}
       </>}
       {kitchen.owner && <><a href="/admin/tasks">处理进度 <Icon name="arrow" size={17}/></a>

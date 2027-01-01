@@ -15,6 +15,134 @@ def _join(client):
     return {"Authorization": "Bearer " + join.json()["access_token"]}
 
 
+def test_owner_removal_restore_keeps_source_edition_preferences_and_sync(library, monkeypatch):
+    from bili_recipe_notes.review_policy import AI_REVIEW_FILE_NAME, get_review_state, list_review_history
+    from test_ai_correction_display import _prepare_reading
+
+    app, client, folder, identity = library
+    store = app.state.store
+    headers = _join(client)
+    _prepare_reading(folder, monkeypatch, notes=True)
+    store.index_recipes()
+    original = {p: p.read_bytes() for p in folder.rglob("*") if p.is_file() and p.name != AI_REVIEW_FILE_NAME}
+    previous = get_review_state(folder)["record"]
+    path = ROOT + "/recipes/" + identity
+    listing = ROOT + "/kitchen/removed"
+    assert client.get(listing).json()["items"] == []
+    initial = client.get(path + "/final").json()
+    stale = store.current_revision()
+    initial["document"]["title"] = "家里常做的蛋"
+    assert client.put(path + "/final", json={"revision": initial["revision"], "document": initial["document"]}).is_success
+    assert client.put(path + "/preference", json=dict(version=0, rating=4, wanted=True, owner=True)).is_success
+    before = client.get("/api/v1/kitchen", headers=headers).json()
+    revision = store.recipe_details([identity])[0]["menu_revision"]
+    body = dict(menu_revision=revision, reason="回顾盘点")
+    assert client.post(path + "/remove", json={**body, "menu_revision": stale}).status_code == 409
+    assert client.post(path + "/remove", json={**body, "reason": "recipe"}).status_code == 422
+    assert client.post(path + "/remove", json={**body, "manual_review": {}}).status_code == 422
+    assert get_review_state(folder)["record"] == previous
+    response = client.post(path + "/remove", json=body)
+    assert response.status_code == 200, response.text
+    result = response.json()
+    assert result["visibility"]["hidden"] and result["visibility"]["published"] and not result["sync_warning"]
+    assert result["visibility"]["classification"] == "non_recipe"
+    assert list_review_history(folder)[0]["review"] == previous
+    assert not get_review_state(folder)["manual_completed"]
+    assert client.get(ROOT + "/recipes").json()["total"] == 0
+    assert store.recipe_details([identity]) == []
+    assert client.get(path + "/final").status_code == 404
+    assert client.get("/api/v1/kitchen", params={"since": before["stamp"]}, headers=headers).json()["records"] == {}
+    sync = dict(cursor=revision, operations=[], capabilities=["recipe"], prefer_summaries=True)
+    delta = client.post("/api/v1/sync", headers=headers, json=sync).json()["changes"]
+    assert len(delta) == 1 and delta[0]["payload"]["deleted_at"]
+    assert store.index_recipes()["changed"] == 0
+    removed = client.get(listing).json()["items"]
+    assert removed == [dict(id=identity, title="家里常做的蛋", creator_name="测试厨房", reason="回顾盘点",
+                            removed_at=result["removed_at"])]
+    sync["cursor"] = store.current_revision()
+    undo = dict(removed_at=result["removed_at"])
+    assert client.post(path + "/restore", json={"removed_at": "过期"}).status_code == 409
+    assert client.post(path + "/restore", json=undo).json()["visibility"]["visible"]
+    assert client.get(listing).json()["items"] == []
+    delta = client.post("/api/v1/sync", headers=headers, json=sync).json()["changes"][0]["payload"]
+    assert delta["title"] == initial["document"]["title"] and "kitchen_removal" not in delta
+    assert client.get("/api/v1/kitchen", headers=headers).json()["preferences"] == before["preferences"]
+    assert get_review_state(folder)["ai_review"]["classification"] == previous["classification"]
+    assert list_review_history(folder)[0]["event"] == "kitchen_restore"
+    assert all(p.read_bytes() == content for p, content in original.items())
+    # A delayed undo for the first removal cannot undo a subsequent owner decision.
+    next_body = dict(menu_revision=store.current_revision(), reason="烹饪技巧")
+    assert client.post(path + "/remove", json=next_body).json()["visibility"]["classification"] == "technique"
+    assert client.post(path + "/restore", json=undo).status_code == 409
+
+
+def test_removal_requires_owner_and_never_overwrites_decisions(library, monkeypatch):
+    from bili_recipe_notes.review_policy import set_ai_review_classification, set_ai_review_visibility
+
+    app, client, folder, identity = library
+    store = app.state.store
+    path = ROOT + "/recipes/" + identity
+    body = dict(menu_revision=store.current_revision(), reason="广告推广")
+    with TestClient(app, headers={"X-Admin-Request": "1"}) as guest:
+        assert guest.post(path + "/remove", json=body).status_code == 401
+        assert guest.post(path + "/restore", json={"removed_at": "x"}).status_code == 401
+        assert guest.get(ROOT + "/kitchen/removed").status_code == 401
+    assert client.post(path + "/remove", headers={"X-Admin-Request": ""}, json=body).status_code == 403
+    set_ai_review_visibility(folder, "visible")
+    assert client.post(path + "/remove", json=body).status_code == 409
+    set_ai_review_visibility(folder, None)
+    set_ai_review_classification(folder, "recipe", comment="赞助节目里有完整菜谱")
+    assert client.post(path + "/remove", json=body).status_code == 409
+    set_ai_review_classification(folder, None)
+    with monkeypatch.context() as patch:
+        patch.setattr(store, "index_recipes", lambda **kwargs: {"errors": ["重试"]})
+        result = client.post(path + "/remove", json=body).json()
+        assert result["sync_warning"] and result["visibility"]["hidden"]
+    store.set_recipe_publications({identity: False})
+    assert store.index_recipes(pending_only=True)["deleted"] == 1
+    restored = client.post(path + "/restore", json={"removed_at": result["removed_at"]}).json()["visibility"]
+    assert not restored["hidden"] and not restored["visible"] and not restored["published"]
+    store.set_recipe_publications({identity: True})
+    body["menu_revision"] = store.current_revision()
+    result = client.post(path + "/remove", json=body).json()
+    set_ai_review_classification(folder, "non_recipe", comment="另有审核决定")
+    assert client.post(path + "/restore", json={"removed_at": result["removed_at"]}).status_code == 409
+    assert store.index_recipes(pending_only=True)["changed"] == 0
+    assert not client.get(ROOT + "/kitchen/removed").json()["items"]
+
+
+def test_renaming_a_material_preserves_aligned_step_images_but_not_reordered_ones(library):
+    app, client, folder, identity = library
+    store = app.state.store
+    path = ROOT + "/recipes/" + identity + "/final"
+    source = folder / "recipe.json"
+    raw = json.loads(source.read_bytes())
+    raw.update(title="八带鱼红烧肉", ingredients=[{"name": "八带鱼", "amount": "两只"}])
+    raw["steps"][0].update(title="处理八带鱼", action="八带鱼去牙", evidence="原片八带鱼")
+    raw["steps"].append({"title": "炖肉", "action": "炖肉", "start_time": 2})
+    atomic_write_json(source, raw)
+    store.index_recipes(pending_only=True)
+    before = source.read_bytes()
+    frame = store.recipe_details([identity])[0]["steps"][0]["image_sha256"]
+    state = client.get(path).json()
+    state["document"]["title"] = "家常八带鱼红烧肉"
+    state = client.put(path, json=dict(revision=state["revision"], document=state["document"])).json()
+    modified = json.loads(json.dumps(state["document"], ensure_ascii=False).replace("八带鱼", "八爪鱼"))
+    state = client.put(path, json=dict(revision=state["revision"], document=modified)).json()
+    assert store.index_recipes()["changed"] == 0
+    detail = store.recipe_details([identity])[0]
+    assert detail["title"] == "家常八爪鱼红烧肉"
+    assert detail["steps"][0]["image_sha256"] == frame
+    assert detail["steps"][0]["action"] == "八爪鱼去牙" and "evidence" not in detail["steps"][0]
+    assert source.read_bytes() == before
+    raw["steps"].reverse()
+    atomic_write_json(source, raw)
+    store.index_recipes(pending_only=True)
+    detail = store.recipe_details([identity])[0]
+    assert "steps" in detail["kitchen_conflicts"]
+    assert all("image_sha256" not in step for step in detail["steps"])
+
+
 def test_preferences_scoped_versioned_and_hidden(library, monkeypatch):
     app, client, folder, identity = library
     store = app.state.store
