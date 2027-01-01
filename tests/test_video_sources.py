@@ -218,7 +218,8 @@ def test_public_embed_checks_identity_and_media(tmp_path, change, error):
     source = video_sources.douyin_source(VIDEO)
     embed = dict(uploader_id="MS4cook", uploader="家庭厨房", title="煲汤", duration=60, width=1080, height=1920)
     address = douyin._embed_url(source)
-    data = dict(src="https://cdn.example/video", width=540, height=960, duration=59.8, restricted=False, cues=[])
+    data = dict(src="https://cdn.example/video", width=540, height=960, duration=59.8, restricted=False,
+                ended=False, error=False, cues=[])
     data.update(change)
     response = SimpleNamespace(ok=True, status=200, request=SimpleNamespace(resource_type="media"),
                                url=data["src"], headers={"content-type": "video/mp4", "content-length": "4"},
@@ -241,6 +242,76 @@ def test_public_embed_checks_identity_and_media(tmp_path, change, error):
         info = douyin._read_player(page, source, movie, embed=embed)
         assert info["id"] == source.video_id and info["uploader_id"] == "MS4cook"
         assert info["title"] == "煲汤" and movie.read_bytes() == b"test"
+
+
+@pytest.mark.parametrize('covered', (False, True))
+def test_public_embed_starts_once_through_visible_overlay(tmp_path, covered):
+    pytest.importorskip("playwright.sync_api")
+    source = video_sources.douyin_source(VIDEO)
+    embed = dict(uploader_id="MS4cook", uploader="家庭厨房", title="煲汤", duration=60, width=1080, height=1920)
+    data = dict(src="https://cdn.example/video", width=540, height=960, duration=60, restricted=False,
+                ended=False, error=False, cues=[])
+    clicks, waits = [], []
+    response = SimpleNamespace(ok=True, status=200, request=SimpleNamespace(resource_type="media"),
+                               url=data['src'], headers={"content-type": "video/mp4", "content-length": "4"},
+                               body=lambda: b"test")
+    def evaluate(script, *args):
+        if script == 'video => video.paused':
+            return True
+        if 'elementFromPoint' in script:
+            assert args == (douyin._embed_url(source),)
+            return None if covered else dict(x=300, y=320)
+        return data if not args else True
+    player = SimpleNamespace(evaluate=evaluate)
+    def wait(script, **kwargs):
+        waits.append(script)
+        return player
+    page = SimpleNamespace(on=lambda name, listener: listener(response), title=lambda: "播放器",
+        url=douyin._embed_url(source), goto=lambda *a, **kw: SimpleNamespace(status=200),
+        wait_for_function=wait, evaluate=lambda script: {} if '/user/' in script else 'hidden',
+        mouse=SimpleNamespace(click=lambda x, y: clicks.append((x, y))))
+    if covered:
+        with pytest.raises(ValueError, match='播放区域'):
+            douyin._read_player(page, source, tmp_path / 'movie.mp4', embed=embed)
+        assert not clicks and not list(tmp_path.iterdir())
+        return
+    douyin._read_player(page, source, tmp_path / 'movie.mp4', embed=embed)
+    assert clicks == [(300, 320)]
+    assert 'Number.isFinite(videos[0].duration)' in waits[0]
+
+
+def test_public_embed_never_clicks_restricted_media(tmp_path):
+    pytest.importorskip("playwright.sync_api")
+    source = video_sources.douyin_source(VIDEO)
+    embed = dict(uploader_id="MS4cook", duration=60, width=1080, height=1920)
+    player = SimpleNamespace(evaluate=lambda *a: dict(restricted=True))
+    page = SimpleNamespace(on=lambda *a: None, url=douyin._embed_url(source),
+        goto=lambda *a, **kw: SimpleNamespace(status=200), wait_for_function=lambda *a, **kw: player,
+        evaluate=lambda *a: 'hidden', mouse=SimpleNamespace(click=lambda *a: pytest.fail('clicked restricted video')))
+    with pytest.raises(ValueError, match='受限'):
+        douyin._read_player(page, source, tmp_path / 'movie.mp4', embed=embed)
+
+
+def test_public_buffering_error_shares_size_without_private_url(tmp_path):
+    api = pytest.importorskip("playwright.sync_api")
+    source = video_sources.douyin_source(VIDEO)
+    media = dict(src='https://cdn.example/file?secret', width=540, height=960, duration=600, restricted=False)
+    response = SimpleNamespace(ok=True, request=SimpleNamespace(resource_type='media'), url=media['src'],
+                               status=206, headers={'content-range': 'bytes 0-104857599/104857600'})
+    player = SimpleNamespace(evaluate=lambda script, *args: True if args else media)
+
+    def wait(script, **kwargs):
+        if 'buffered' in script:
+            raise api.TimeoutError('secret')
+        return player
+
+    page = SimpleNamespace(url=VIDEO, on=lambda name, listener: listener(response),
+                           goto=lambda *a, **kw: SimpleNamespace(status=200),
+                           wait_for_function=wait, evaluate=lambda script: {})
+    with pytest.raises(RuntimeError, match=r'收到 1 个对应响应，100\.0 MiB') as failure:
+        douyin._read_player(page, source, tmp_path / 'movie.mp4')
+    assert 'secret' not in str(failure.value)
+    assert not list(tmp_path.iterdir())
 
 
 def test_douyin_guest_landing_reopens_only_the_original_post(tmp_path, monkeypatch):
@@ -384,7 +455,7 @@ def test_conflicting_public_tracks_are_discarded_before_one_verified_embed(tmp_p
             return script != 'video => video.paused'
         src = ('blob:https://www.douyin.com/test' if page.url == VIDEO else
                'blob:https://open.douyin.com/test' if scenario == 'embed_conflict' else 'https://cdn.example/ok')
-        return dict(src=src, restricted=scenario == 'restricted', duration=95 if scenario == 'duration' else 60,
+        return dict(src=src, restricted=scenario == 'restricted', ended=False, error=False, duration=95 if scenario == 'duration' else 60,
                     width=540, height=960, cues=[])
 
     page.goto = navigate

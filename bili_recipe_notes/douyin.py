@@ -36,21 +36,109 @@ def workspace(url: str):
         yield Path(directory) / "video.mp4"
 
 
-def _complete_media(response) -> bytes:
+def _complete_length(response, limit: int) -> int:
     headers = response.headers
     size = headers.get("content-length", "")
-    if not size.isdecimal() or int(size) <= 0 or headers.get("content-type", "").split(";")[0] != "video/mp4":
+    if (not size.isascii() or not size.isdecimal() or len(size) > 12 or int(size) <= 0
+            or headers.get("content-type", "").split(";")[0] != "video/mp4"
+            or headers.get("content-encoding", "identity") != "identity"):
         raise ValueError("抖音播放器未提供可校验的 MP4 文件")
     length = int(size)
-    if length > MAX_VIDEO_BYTES:
-        raise ValueError("抖音单条视频超过 96 MiB 限制")
+    if length > limit:
+        raise ValueError(f"抖音单条视频超过 {limit // 1024**2} MiB 限制")
     complete_range = f"bytes 0-{length - 1}/{length}"
-    if response.status != 200 and not (response.status == 206 and headers.get("content-range") == complete_range):
-        raise ValueError("抖音仅提供部分视频，无法确认完整性")
+    if not (response.status == 200 and not headers.get("content-range")
+            or response.status == 206 and headers.get("content-range") == complete_range):
+        raise ValueError("抖音仅提供部分视频，或声明范围不完整")
+    return length
+
+
+def _complete_media(response) -> bytes:
+    length = _complete_length(response, MAX_VIDEO_BYTES)
     data = response.body()
     if len(data) != length:
         raise ValueError("抖音视频接收不完整，请重试")
     return data
+
+
+def _stream_public_file(page, player, source, media, response, destination):
+    """Stream only the exact public MP4 already playing on a checked embed.
+
+    Chromium buffers a moving window of a long recording. Waiting for the end
+    of the buffer and asking Playwright to copy the entire body is unreliable.
+    """
+    from http.client import HTTPException, HTTPSConnection
+
+    address = urlsplit(response.url)
+    if (not media.get("embedded") or media["restricted"] or response.request.resource_type != "media"
+            or response.url != media["src"] or address.scheme != 'https'
+            or not re.fullmatch(r'[a-z0-9-]+\.douyinvod\.com', address.netloc)
+            or not address.path.startswith('/') or address.path.startswith('//') or address.fragment):
+        raise ValueError("未核对到当前抖音作品的公开单文件")
+    length = _complete_length(response, MAX_TRACK_BYTES)
+    version = {key: response.headers[key] for key in ('etag', 'last-modified', 'content-md5')
+               if response.headers.get(key)}
+    if not version:
+        raise ValueError("抖音公开单文件缺少可核对的版本标识")
+    if shutil.disk_usage(destination.parent).free < length + 64 * 1024**2:
+        raise ValueError("临时目录空间不足，无法完整保存抖音视频")
+    _check_player(page, player, source, media)
+    _check_landing(page, None)
+    client = HTTPSConnection(address.netloc, timeout=25)
+    try:
+        # No credentials, no redirects, no synthetic byte ranges or other URLs.
+        try:
+            client.request("GET", address.path + ("?" + address.query if address.query else ""))
+            stream = client.getresponse()
+        except (OSError, HTTPException, ValueError):
+            raise RuntimeError("抖音公开单文件连接失败") from None
+        if stream.status != 200 or _complete_length(stream, MAX_TRACK_BYTES) != length:
+            raise ValueError("抖音公开单文件与播放器所示长度或响应不符")
+        if any(value != stream.headers.get(key) for key, value in version.items()):
+            raise ValueError("抖音公开单文件与播放器所示版本不符")
+        deadline = time.monotonic() + 600
+        with tempfile.TemporaryDirectory(dir=destination.parent) as temp:
+            path = Path(temp) / "public.mp4"
+            with path.open("xb") as out:
+                next_check = 0
+                while out.tell() < length:
+                    if time.monotonic() >= deadline:
+                        raise RuntimeError("抖音公开单文件接收超时")
+                    if out.tell() >= next_check:
+                        next_check = out.tell() + 8 * 1024**2
+                        _check_player(page, player, source, media)
+                        _check_landing(page, None)
+                    chunk = stream.read(min(length - out.tell(), 1024**2))
+                    if not chunk or len(chunk) > length - out.tell():
+                        raise ValueError("抖音公开单文件接收不完整")
+                    out.write(chunk)
+                if stream.read(1):
+                    raise ValueError("抖音公开单文件长度超过声明")
+            _check_player(page, player, source, media)
+            _check_landing(page, None)
+            _validate_public_file(path, media)
+            path.replace(destination)
+    except (OSError, HTTPException):
+        raise RuntimeError("抖音公开单文件接收或保存失败") from None
+    finally:
+        client.close()
+
+
+def _validate_public_file(path, media):
+    import av
+
+    with av.open(str(path), format="mp4") as video:
+        if (len(video.streams.video) != 1 or len(video.streams.audio) != 1 or not video.duration
+                or abs(video.duration / av.time_base - media["duration"]) > 0.5):
+            raise ValueError("抖音单文件的音视频或时长与播放器不符")
+        track = video.streams.video[0]
+        if (track.width, track.height) != (media["width"], media["height"]):
+            raise ValueError("抖音单文件的画面尺寸与播放器不符")
+        if next(video.decode(video=0), None) is None:
+            raise ValueError("抖音单文件画面无法解码")
+        video.seek(0)
+        if next(video.decode(audio=0), None) is None:
+            raise ValueError("抖音单文件音频无法解码")
 
 
 def _validate_media(path: Path, expected_duration: float) -> None:
@@ -172,8 +260,9 @@ def _same_post(address, source, media):
 
 
 def _check_player(page, player, source, media):
-    if not _same_post(page.url, source, media) or not player.evaluate('''(video, src) => video.isConnected &&
-        video.currentSrc === src && !video.mediaKeys && !video.controlsList.contains('nodownload')''', media['src']):
+    if not _same_post(page.url, source, media) or not player.evaluate("""(video, src) => video.isConnected &&
+        video.currentSrc === src && !video.error && !video.mediaKeys && !video.controlsList.contains('nodownload')
+        && (""" + _POST_PLAYER + """)() === video""", media['src']):
         raise ValueError('抖音页面切换了视频或播放受限，已停止采集')
 
 
@@ -375,28 +464,61 @@ def _read_player(page, source, destination, *, embed=None):
         navigation = page.goto(_embed_url(source) if embed else source.url, wait_until="domcontentloaded", timeout=30000)
     except TimeoutError:
         raise RuntimeError("抖音作品页加载超时，请稍后重试") from None
+    embed_ready = False
     try:
         if embed:
             if page.url != _embed_url(source):
                 raise ValueError("抖音公开播放器跳转，未读取其他页面")
             _check_landing(page, navigation)
-            # The official player starts paused. Click its visible playback area once.
+            # Wait for metadata before interacting: the visible element can precede
+            # the player's controls and even belong to a still-loading video.
             visible = page.wait_for_function("""() => {
                 const videos = (""" + _VISIBLE_VIDEOS + """)();
-                return videos.length === 1 && videos[0];
+                return videos.length === 1 && Number.isFinite(videos[0].duration) &&
+                    videos[0].videoWidth && videos[0].videoHeight && videos[0];
             }""", timeout=15000)
             _check_landing(page, navigation)
             if page.url != _embed_url(source):
                 raise ValueError("抖音公开播放器切换了视频")
+            metadata = visible.evaluate("""video => ({duration: video.duration, width: video.videoWidth,
+                height: video.videoHeight, restricted: !!video.mediaKeys ||
+                    video.controlsList.contains('nodownload'), ended: video.ended, error: !!video.error})""")
+            if metadata['restricted']:
+                raise ValueError("该视频受限或没有公开的完整视频文件")
+            if (metadata['ended'] or metadata['error'] or not math.isfinite(metadata['duration'])
+                    or abs(metadata['duration'] - embed['duration']) > 1.5
+                    or not metadata['width'] or not metadata['height']
+                    or abs(metadata['width'] / metadata['height'] - embed['width'] / embed['height']) > 0.01):
+                raise ValueError("抖音公开播放器与已核对作品的时长或画面比例不符")
+            embed_ready = True
             if visible.evaluate("video => video.paused"):
-                visible.as_element().click(timeout=5000)
+                # A play overlay may receive the click instead of the video.
+                # Don't click through a dialog, a link, or unrelated controls.
+                center = visible.evaluate("""(video, address) => {
+                    if (location.href !== address || !video.isConnected || !video.paused ||
+                        video.mediaKeys || video.error || video.ended || video.controlsList.contains('nodownload'))
+                        return null;
+                    const r = video.getBoundingClientRect();
+                    const x = r.left + r.width / 2, y = r.top + r.height / 2;
+                    const hit = document.elementFromPoint(x, y);
+                    if (!hit || hit.closest('a, [role=link], form, iframe, input, dialog, [role=dialog], [aria-modal=true]'))
+                        return null;
+                    const control = hit.closest('button, [role=button]');
+                    if (control && !/^(播放|播放视频|play|play video)$/i.test(
+                        (control.getAttribute('aria-label') || control.title || control.innerText || '').trim()))
+                        return null;
+                    return {x, y};
+                }""", _embed_url(source))
+                if not center or page.url != _embed_url(source):
+                    raise ValueError("抖音公开播放器未显示可核对的播放区域")
+                page.mouse.click(center['x'], center['y'])
         # Avoid waiting on, or accepting media from, an unrelated recommendation.
         waiting = """() => (location.origin === 'https://www.douyin.com'
             && location.pathname === '/jingxuan') || (""" + _POST_PLAYER + """)()"""
         try:
             player = page.wait_for_function(waiting, timeout=35000)
         except TimeoutError:
-            if not _resume_checked_player(page, source, embed, navigation):
+            if embed or not _resume_checked_player(page, source, embed, navigation):
                 raise
             player = page.wait_for_function(waiting, timeout=12000)
         current = urlsplit(page.url)
@@ -411,6 +533,9 @@ def _read_player(page, source, destination, *, embed=None):
         videos = page.evaluate("""() => (""" + _VISIBLE_VIDEOS + """)().map(v => v.paused)""")
         if not videos:
             reason = _missing_player_reason(page, navigation)
+        elif embed and not embed_ready:
+            _check_landing(page, navigation)
+            reason = "尚未取得唯一主视频的时长和画面尺寸"
         elif all(videos):
             reason = "主视频处于暂停状态"
         else:
@@ -460,9 +585,26 @@ def _read_player(page, source, destination, *, embed=None):
                 raise
             page.remove_listener("response", on_response)
             return _read_embed(page, source, destination, item)
+    elif (embed and re.fullmatch(r'[a-z0-9-]+\.douyinvod\.com', urlsplit(media["src"]).netloc)):
+        matching = [item for item in responses if item.url == media["src"] and item.request.resource_type == 'media']
+        if len(matching) != 1:
+            raise ValueError("无法唯一确定抖音公开单文件响应")
+        _stream_public_file(page, player, source, media, matching[0], destination)
     else:
-        page.wait_for_function("""video => video.buffered.length &&
-            video.buffered.end(video.buffered.length - 1) >= video.duration - 0.1""", arg=player, timeout=60000)
+        try:
+            page.wait_for_function("""video => video.buffered.length &&
+                video.buffered.end(video.buffered.length - 1) >= video.duration - 0.1""", arg=player, timeout=60000)
+        except TimeoutError:
+            _check_player(page, player, source, media)
+            matching = [item for item in responses if item.url == media["src"] and item.request.resource_type == 'media']
+            sizes = set()
+            for item in matching:
+                size = (item.headers.get('content-range', '').rsplit('/', 1)[-1] if item.status == 206
+                        else item.headers.get('content-length', ''))
+                if size.isascii() and size.isdecimal() and len(size) < 13:
+                    sizes.add(int(size))
+            total = f'{sizes.pop() / 1024**2:.1f} MiB' if len(sizes) == 1 else '大小未确定'
+            raise RuntimeError(f"抖音单文件播放缓冲超时，收到 {len(matching)} 个对应响应，{total}") from None
         response = next((item for item in responses if item.url == media["src"] and item.request.resource_type == 'media'), None)
         if response is None:
             raise ValueError("未获取到当前抖音视频的公开播放内容")
