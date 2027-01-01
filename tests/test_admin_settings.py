@@ -123,6 +123,37 @@ def test_storage_breaks_down_staging_and_counts_shared_footage_once(setup):
         assert groups[label]['files'] == 1
 
 
+def test_shared_media_attribution_stays_stable_across_directory_orders(tmp_path, monkeypatch):
+    from bili_recipe_notes import storage_usage
+
+    data = tmp_path / "data"
+    library = data / "recipes"
+    library.mkdir(parents=True)
+    original = data / "tmp/step-media/clip.mkv"
+    original.parent.mkdir(parents=True)
+    original.write_bytes(b"x" * 5000)
+    for area in ("frame-review", "source-recovery"):
+        copy = data / "tmp" / area / "clip.mkv"
+        copy.parent.mkdir()
+        copy.hardlink_to(original)
+    info = original.stat()
+    size = info.st_blocks * 512 if hasattr(info, "st_blocks") else info.st_size
+    walk = storage_usage.os.walk
+    for reverse in (False, True):
+        def ordered(root, **kwargs):
+            for parent, dirs, files in walk(root, **kwargs):
+                dirs.sort(reverse=reverse)
+                yield parent, dirs, files
+        monkeypatch.setattr(storage_usage.os, "walk", ordered)
+        report = storage_usage.storage_usage(data, library)
+        assert report["total"] == size
+        assert report["groups"] == [{"name": "原片与补图临时文件", "bytes": size, "files": 1}]
+    # Retained media must not look like reclaimable staging space.
+    (library / "saved.mkv").hardlink_to(original)
+    report = storage_usage.storage_usage(data, library)
+    assert report["groups"] == [{"name": "菜谱与来源记录", "bytes": size, "files": 1}]
+
+
 def test_media_queue_checks_free_space_before_each_item_and_resumes(setup, monkeypatch):
     from bili_recipe_notes import admin_tasks, step_media, storage_usage
 

@@ -595,13 +595,34 @@ def test_staged_raw_video_bound_to_source_and_reusable_by_selector(kitchen, monk
     assert step_media.source_video(ctx, 'c' * 32, url).samefile(path)
     assert len(step_media.candidates(ctx, 'c' * 32, url)[1]['frames']) == 16
     step_media.discard_candidates(ctx, 'c' * 32, url)
-    frame_review.prepare(ctx, 'a' * 32, folder, media_batch=batch, interval=1, top_k=2, fine_limit=4,
-                         fine_fps=5, coarse_limit=8, requirement=frame_selection_service.frame_selection.DEFAULT_REQUIREMENT)
+    review = 'a' * 32
+    key = frame_selection_service._locations(ctx.root, folder)[-1]
+    stage = frame_review._stage(key, review, ctx.store.project_root)
+
+    def prepare():
+        return frame_review.prepare(ctx, review, folder, media_batch=batch, interval=1, top_k=2, fine_limit=4,
+                                    fine_fps=5, coarse_limit=8,
+                                    requirement=frame_selection_service.frame_selection.DEFAULT_REQUIREMENT)
+
+    # A checkout without the optional private selector must report the missing dependency,
+    # never fabricate a successful sample. Installed selectors must complete real sampling.
+    module = Path(frame_review.__file__).resolve().parents[1] / 'external/video-frame-choose/video_frame_choose'
+    if module.is_dir():
+        assert prepare()['count'] > 0
+        with frame_review.staged_video(ctx, folder, review) as reused:
+            assert reused.samefile(path)
+    else:
+        with pytest.raises(frame_selection_service.FrameSelectionConfigurationError, match='请安装视频选帧子模块'):
+            prepare()
+        assert not (stage / 'index.json').exists()
+    assert (stage / 'download' / path.name).samefile(path)
     path.write_bytes(b'changed')
     with pytest.raises(ValueError, match='原片'):
         step_media.source_video(ctx, batch, url)
+    frame_review.discard(ctx, review, identity)
+    assert not stage.exists() and path.exists()
     step_media.discard_candidates(ctx, batch, url)
-    assert source.exists()
+    assert not path.exists() and source.exists()
 
 
 def test_queue_captures_verified_frames_in_range_and_continues_after_error(kitchen):

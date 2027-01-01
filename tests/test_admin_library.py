@@ -837,6 +837,7 @@ def test_cover_assessment_binds_display_without_changing_manual_decisions_or_mob
 
 
 def test_archive_picture_expires_and_recovers_in_admin_and_incremental_menu(library, monkeypatch):
+    import os
     from datetime import datetime
     from shutil import copytree
 
@@ -852,7 +853,9 @@ def test_archive_picture_expires_and_recovers_in_admin_and_incremental_menu(libr
     recipe = json.loads((other / 'recipe.json').read_text())
     recipe['steps'][0]['screenshot_time'] = 2.5
     (other / 'recipe.json').write_text(json.dumps(recipe))
-    (folder / 'recipe.json').touch()
+    # These copies share a menu ID. Back-to-back writes can have the same timestamp on Linux.
+    os.utime(other / 'recipe.json', (100, 100))
+    os.utime(folder / 'recipe.json', (200, 200))
     image = other / 'images/step.jpg'
     Image.new('RGB', (100, 55), 'blue').save(image)
     originals = {p: p.read_bytes() for root in (folder, other) for p in root.rglob('*') if p.is_file()}

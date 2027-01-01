@@ -24,7 +24,18 @@ def media_space_warning(directory: Path, project_root: Path | None = None) -> st
 def storage_usage(data: Path, library: Path) -> dict:
     data, library = data.resolve(), library.resolve()
     groups = defaultdict(lambda: {"bytes": 0, "files": 0})
-    seen_links = set()
+    # A shared video belongs to its retained source, then to the original staging area.
+    # Directory enumeration order differs across filesystems and must not move bytes between groups.
+    shared: dict[tuple[int, int], tuple[int, str, int]] = {}
+    staging_order = {'step-media': 2, 'source-recovery': 3, 'frame-review': 4}
+
+    def link_priority(path: Path) -> int:
+        if path.is_relative_to(data / "tmp"):
+            parts = path.relative_to(data / "tmp").parts
+            return staging_order.get(parts[0], 5) if parts else 5
+        return int(path.is_relative_to(library / ".frame-selection" / "runs")
+                   or path.is_relative_to(library / ".frame-selection" / "tmp"))
+
     finished_runs = {}
     errors = 0
 
@@ -80,13 +91,17 @@ def storage_usage(data: Path, library: Path) -> dict:
                     continue
                 if not stat.S_ISREG(info.st_mode):
                     continue
+                label = category(path)
+                size = info.st_blocks * 512 if hasattr(info, 'st_blocks') else info.st_size
                 if info.st_nlink > 1:
                     identity = (info.st_dev, info.st_ino)
-                    if identity in seen_links:
-                        continue
-                    seen_links.add(identity)
-                group = groups[category(path)]
-                group['bytes'] += info.st_blocks * 512 if hasattr(info, 'st_blocks') else info.st_size
-                group['files'] += 1
+                    owner = (link_priority(path), label, size)
+                    shared[identity] = min(owner, shared.get(identity, owner))
+                    continue
+                groups[label]['bytes'] += size
+                groups[label]['files'] += 1
+    for _, label, size in shared.values():
+        groups[label]['bytes'] += size
+        groups[label]['files'] += 1
     return {'total': sum(group['bytes'] for group in groups.values()), 'errors': errors,
             'groups': sorted(({'name': name, **group} for name, group in groups.items()), key=lambda group: -group['bytes'])}
