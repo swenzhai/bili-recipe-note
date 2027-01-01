@@ -105,6 +105,10 @@ def _indexed_media_end(header: bytes, total: int) -> int:
     return total
 
 
+class _TrackConflict(ValueError):
+    """Discard this entire playback. No track may be selected by guesswork."""
+
+
 def _append_segment(response, tracks, directory, *, defer_gaps=False):
     """Append a verified contiguous segment, returning False only for a deferred gap."""
     parsed = urlsplit(response.url)
@@ -122,12 +126,12 @@ def _append_segment(response, tracks, directory, *, defer_gaps=False):
     # and the exact byte count below are mandatory for every response.
     stated = response.headers.get("content-length")
     if stated is not None and stated != str(end - start + 1):
-        raise ValueError("抖音媒体分段声明长度与字节范围不符")
+        raise _TrackConflict("抖音媒体分段声明长度与字节范围不符")
     if end - start + 1 > MAX_VIDEO_BYTES:
         raise ValueError("抖音单个媒体分段超过 96 MiB 限制")
     if response.url not in tracks:
         if len(tracks) >= 2:
-            raise ValueError('无法唯一确认当前抖音视频的音视频轨道')
+            raise _TrackConflict('无法唯一确认当前抖音视频的音视频轨道')
         combined = sum(size for _, size, _ in tracks.values()) + total
         if combined > MAX_TRACK_BYTES:
             raise ValueError('抖音音视频轨道合计超过 512 MiB 限制')
@@ -307,9 +311,15 @@ def _embed_details(source, item):
         client.close()
 
 
+def _read_embed(page, source, destination, item):
+    details = _embed_details(source, item)
+    # No active listener or incomplete tracks from the previous page.
+    page.goto("about:blank", wait_until="load", timeout=5000)
+    return _read_player(page, source, destination, embed=details)
+
+
 def _public_player(context, source, destination):
     from .creator_lists import checked_collection_video
-
     page = context.new_page()
     try:
         for attempt in range(2):
@@ -326,10 +336,7 @@ def _public_player(context, source, destination):
                 item = checked_collection_video(source.url)
                 if not item:
                     raise
-                details = _embed_details(source, item)
-                # Leave the feed before attaching another media listener.
-                page.goto("about:blank", wait_until="load", timeout=5000)
-                return _read_player(page, source, destination, embed=details)
+                return _read_embed(page, source, destination, item)
     finally:
         page.close()
 
@@ -408,8 +415,23 @@ def _read_player(page, source, destination, *, embed=None):
     if embed and author.get("id") and author["id"] != embed["uploader_id"]:
         raise ValueError("抖音公开播放器作者与已核对清单不符")
     if segmented:
-        paths = _collect_tracks(page, player, source, media, responses, destination.parent)
-        _merge_tracks(paths, media, destination)
+        from .creator_lists import checked_collection_video
+
+        try:
+            with tempfile.TemporaryDirectory(dir=destination.parent) as tracks:
+                paths = _collect_tracks(page, player, source, media, responses, Path(tracks))
+                _merge_tracks(paths, media, destination)
+        except _TrackConflict:
+            if embed:
+                raise
+            _check_player(page, player, source, media)
+            _check_landing(page, navigation)
+            item = checked_collection_video(source.url)
+            if (not item or not math.isfinite(media['duration']) or abs(media['duration'] - item['duration']) > 1.5
+                    or author.get('id') and author['id'] != item['uploader_id']):
+                raise
+            page.remove_listener("response", on_response)
+            return _read_embed(page, source, destination, item)
     else:
         page.wait_for_function("""video => video.buffered.length &&
             video.buffered.end(video.buffered.length - 1) >= video.duration - 0.1""", arg=player, timeout=60000)

@@ -290,6 +290,69 @@ def media_segment(start, content, total, track='picture'):
     )
 
 
+@pytest.mark.parametrize('scenario', [
+    'third', 'length', 'unlisted', 'other_author', 'duration', 'challenge', 'restricted', 'embed_conflict',
+])
+def test_conflicting_public_tracks_are_discarded_before_one_verified_embed(tmp_path, monkeypatch, scenario):
+    pytest.importorskip('playwright.sync_api')
+    from bili_recipe_notes import creator_lists
+
+    source = video_sources.douyin_source(VIDEO)
+    item = dict(uploader_id='MS4cook', uploader='作者', duration=60)
+    monkeypatch.setattr(creator_lists, 'checked_collection_video', lambda url: None if scenario == 'unlisted' else item)
+    monkeypatch.setattr(douyin, '_embed_details', lambda *a: {**item, 'width': 540, 'height': 960, 'title': '煲汤'})
+    listeners, opened = [], []
+    page = SimpleNamespace(
+        on=lambda _, fn: listeners.append(fn), remove_listener=lambda _, fn: listeners.remove(fn),
+        wait_for_timeout=lambda _: None, wait_for_function=lambda *a, **kw: player,
+        evaluate=lambda script: ({'id': 'other' if scenario == 'other_author' else 'MS4cook'}
+                                 if '/user/' in script else 'challenge' if scenario == 'challenge' else 'hidden'),
+        title=lambda: '煲汤',
+    )
+
+    def navigate(target, **kw):
+        page.url = target
+        if target == 'about:blank':
+            assert not listeners and not list(tmp_path.iterdir())
+            return
+        opened.append(target)
+        assert len(listeners) == 1
+        if target == VIDEO or scenario == 'embed_conflict':
+            segments = [media_segment(0, b'clip', 8), media_segment(0, b'a', 3, 'sound'),
+                        media_segment(0, b'other', 10, 'extra')]
+            if scenario == 'length':
+                segments[2].headers['content-length'] = '3'
+            for segment in segments:
+                segment.ok = True
+                listeners[0](segment)
+        else:
+            listeners[0](SimpleNamespace(request=SimpleNamespace(resource_type='media'), ok=True, status=200,
+                                         url='https://cdn.example/ok', body=lambda: b'good',
+                                         headers={'content-type': 'video/mp4', 'content-length': '4'}))
+        return SimpleNamespace(status=200)
+
+    def evaluate(script, *args):
+        if args or script == 'video => video.paused':
+            return script != 'video => video.paused'
+        src = ('blob:https://www.douyin.com/test' if page.url == VIDEO else
+               'blob:https://open.douyin.com/test' if scenario == 'embed_conflict' else 'https://cdn.example/ok')
+        return dict(src=src, restricted=scenario == 'restricted', duration=95 if scenario == 'duration' else 60,
+                    width=540, height=960, cues=[])
+
+    page.goto = navigate
+    player = SimpleNamespace(evaluate=evaluate)
+    destination = tmp_path / 'result.mp4'
+    if scenario in ('length', 'third'):
+        assert douyin._read_player(page, source, destination)['uploader_id'] == 'MS4cook'
+        assert destination.read_bytes() == b'good'
+        assert opened == [VIDEO, douyin._embed_url(source)]
+    else:
+        with pytest.raises((ValueError, RuntimeError)):
+            douyin._read_player(page, source, destination)
+        assert not list(tmp_path.iterdir())
+        assert opened == ([VIDEO, douyin._embed_url(source)] if scenario == 'embed_conflict' else [VIDEO])
+
+
 @pytest.mark.parametrize('version', [0, 1])
 def test_complete_indexed_segments_exclude_only_unplayed_trailer(version):
     body = bytes([version]) + bytes(11) + bytes(16 if version else 8) + struct.pack('>HH', 0, 2)
