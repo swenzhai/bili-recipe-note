@@ -104,8 +104,100 @@ def test_douyin_mac_can_use_isolated_edge_only_when_chromium_is_missing(tmp_path
     assert calls == ["configured", None]
 
 
+def test_public_embed_matches_exact_post_and_never_navigates_to_api_supplied_urls(monkeypatch):
+    import http.client
+
+    source = video_sources.douyin_source(VIDEO)
+    address = f"https://open.douyin.com/player/video?vid={source.video_id}&autoplay=0"
+    data = dict(video_title="一桌菜", iframe_code=f'<iframe src="{address}"></iframe>',
+                video_width=1080, video_height=1920)
+    closed = []
+    requests = []
+
+    def client(host, timeout):
+        assert host == "open.douyin.com" and timeout > 0
+        return SimpleNamespace(
+            request=lambda method, path: requests.append((method, path)),
+            getresponse=lambda: SimpleNamespace(status=200,
+                read=lambda size: json.dumps({"err_no": 0, "data": data}).encode()[:size]),
+            close=lambda: closed.append(1))
+
+    monkeypatch.setattr(http.client, "HTTPSConnection", client)
+    item = dict(duration=66, uploader_id="MS4cook", uploader="家常厨房")
+    assert douyin._embed_details(source, item) == {**item, "title": "一桌菜", "width": 1080, "height": 1920}
+    assert requests == [("GET", "/api/douyin/v1/video/get_iframe_by_video?video_id=" + source.video_id)]
+    assert douyin._same_post(address, source, {"embedded": True})
+    assert not douyin._same_post(address, source, {})
+    for other in (address.replace(source.video_id, "9"), address + "&vid=3",
+                  address.replace("open.douyin.com", "example.org"), VIDEO):
+        data["iframe_code"] = f'<iframe src="{other}"></iframe>'
+        assert not douyin._same_post(other, source, {"embedded": True})
+        with pytest.raises(RuntimeError, match="公开嵌入"):
+            douyin._embed_details(source, item)
+    assert len(closed) == len(requests) == 5
+
+
+def test_public_embed_only_after_two_plain_landings(tmp_path, monkeypatch):
+    from bili_recipe_notes import creator_lists
+
+    source = video_sources.douyin_source(VIDEO)
+    attempts = []
+    page = SimpleNamespace(goto=lambda *a, **kw: None, wait_for_load_state=lambda *a, **kw: None,
+                           wait_for_timeout=lambda _: None, evaluate=lambda _: "hidden", close=lambda: None)
+    context = SimpleNamespace(new_page=lambda: page)
+    item = dict(uploader_id="MS4cook", duration=66)
+    monkeypatch.setattr(creator_lists, "checked_collection_video", lambda url: item if url == VIDEO else None)
+    monkeypatch.setattr(douyin, "_embed_details", lambda requested, data: {**data, "id": requested.video_id})
+
+    def read(tab, requested, destination, *, embed=None):
+        assert tab is page and requested == source
+        attempts.append(embed)
+        if not embed:
+            raise douyin._LandingPage("推荐页")
+        return embed
+
+    monkeypatch.setattr(douyin, "_read_player", read)
+    assert douyin._public_player(context, source, tmp_path / "movie.mp4") == {**item, "id": source.video_id}
+    assert attempts == [None, None, {**item, "id": source.video_id}]
+
+
+@pytest.mark.parametrize("change, error", [
+    ({"duration": 12}, "时长"), ({"height": 256}, "比例"), ({"restricted": True}, "受限"),
+    ({"redirect": True}, "跳转"), ({"creator": "MS4other"}, "作者"), ({}, None),
+])
+def test_public_embed_checks_identity_and_media(tmp_path, change, error):
+    pytest.importorskip("playwright.sync_api")
+    source = video_sources.douyin_source(VIDEO)
+    embed = dict(uploader_id="MS4cook", uploader="家庭厨房", title="煲汤", duration=60, width=1080, height=1920)
+    address = douyin._embed_url(source)
+    data = dict(src="https://cdn.example/video", width=540, height=960, duration=59.8, restricted=False, cues=[])
+    data.update(change)
+    response = SimpleNamespace(ok=True, status=200, request=SimpleNamespace(resource_type="media"),
+                               url=data["src"], headers={"content-type": "video/mp4", "content-length": "4"},
+                               body=lambda: b"test")
+    player = SimpleNamespace(evaluate=lambda script, *args: False if script == "video => video.paused"
+                             else True if args else data)
+    page = SimpleNamespace(
+        on=lambda name, listener: listener(response), title=lambda: "播放器",
+        url=VIDEO if change.get("redirect") else address,
+        goto=lambda target, **kw: SimpleNamespace(status=200),
+        wait_for_function=lambda *args, **kw: player,
+        evaluate=lambda script: {"id": change.get("creator")} if "/user/" in script else "hidden",
+    )
+    movie = tmp_path / "movie.mp4"
+    if error:
+        with pytest.raises(ValueError, match=error):
+            douyin._read_player(page, source, movie, embed=embed)
+        assert not movie.exists()
+    else:
+        info = douyin._read_player(page, source, movie, embed=embed)
+        assert info["id"] == source.video_id and info["uploader_id"] == "MS4cook"
+        assert info["title"] == "煲汤" and movie.read_bytes() == b"test"
+
+
 def test_douyin_guest_landing_reopens_only_the_original_post(tmp_path, monkeypatch):
     pytest.importorskip("playwright.sync_api")
+    monkeypatch.setenv("BILI_RECIPE_DATA_DIR", str(tmp_path / "data"))
     source = video_sources.douyin_source(VIDEO)
     urls, closed = [], []
     def page():
@@ -129,6 +221,12 @@ def test_douyin_guest_landing_reopens_only_the_original_post(tmp_path, monkeypat
         douyin._public_player(context, source, tmp_path / "video.mp4")
     assert urls == [VIDEO]
     assert len(closed) == 2
+    urls.clear()
+    reasons = iter(["作品页未显示内容", "作品页提示需要登录才能观看"])
+    monkeypatch.setattr(douyin, "_missing_player_reason", lambda *args: next(reasons))
+    with pytest.raises(RuntimeError, match="需要登录"):
+        douyin._public_player(context, source, tmp_path / "video.mp4")
+    assert urls == [VIDEO] and len(closed) == 3
 
 
 def test_mixed_sources_and_share_text():
@@ -225,6 +323,31 @@ def test_collect_only_complete_player_tracks(tmp_path):
     player.evaluate = lambda *args: False
     with pytest.raises(ValueError, match='受限'):
         douyin._check_player(page, player, video_sources.douyin_source(VIDEO), {'src': 'blob:test'})
+
+
+def test_collect_reordered_and_replayed_ranges_only_with_identical_overlap(tmp_path):
+    responses = [
+        media_segment(5, b'ata', 8), media_segment(0, b'init', 8),
+        media_segment(0, b'init', 8), media_segment(2, b'itd', 8),
+        media_segment(0, b'sound', 5, 'audio')]
+    page = SimpleNamespace(url=VIDEO, wait_for_timeout=lambda delay: None)
+    player = SimpleNamespace(evaluate=lambda *args: True)
+    paths = douyin._collect_tracks(page, player, video_sources.douyin_source(VIDEO),
+                                   {'src': 'blob:https://www.douyin.com/abc', 'duration': 3}, responses, tmp_path)
+    assert [path.read_bytes() for path in paths] == [b'initdata', b'sound']
+    assert not responses
+
+
+def test_collection_cannot_finish_with_missing_first_segment(tmp_path, monkeypatch):
+    responses = [media_segment(1, b'data', 5), media_segment(0, b'sound', 5, 'audio')]
+    responses[0].body = lambda: pytest.fail("no buffering before a gap has been resolved")
+    ticks = iter([0, 1, 60])
+    monkeypatch.setattr(douyin, 'time', SimpleNamespace(monotonic=lambda: next(ticks)))
+    with pytest.raises(ValueError, match="缺失"):
+        douyin._collect_tracks(SimpleNamespace(url=VIDEO, wait_for_timeout=lambda delay: None),
+                               SimpleNamespace(evaluate=lambda *args: True), video_sources.douyin_source(VIDEO),
+                               {"src": "blob:test", "duration": 3}, responses, tmp_path)
+    assert not (tmp_path / 'track-0.mp4').exists()
 
 
 @pytest.mark.parametrize('start,total', [(0, 8), (3, 8), (5, 8), (4, 9), (4, 5)])

@@ -187,8 +187,27 @@ def checked_collection_author(info: dict, url: str) -> str | None:
         return None
     root = creators_dir()
     folder = creator_directory(root, info)
+    item = _collection_item(root, folder, uid, url)
+    return item["uploader"] if item else None
+
+
+def checked_collection_video(url: str) -> dict | None:
+    """An embedded post must uniquely match a checked creator, link and duration."""
+    root = creators_dir()
+    if root.is_symlink():
+        return None
+    items = []
+    for folder in root.glob("douyin-*--*"):
+        if not (match := re.fullmatch(r"douyin-(MS4[A-Za-z0-9_-]{1,117})--.+", folder.name)):
+            continue
+        if item := _collection_item(root, folder, match[1], url):
+            items.append(item)
+    return items[0] if len(items) == 1 and items[0]["duration"] else None
+
+
+def _collection_item(root: Path, folder: Path, uid: str, url: str) -> dict | None:
     manifest_path, link_path = folder / "creator.json", folder / "video_links.txt"
-    if (folder.parent != root or folder.is_symlink() or manifest_path.is_symlink() or link_path.is_symlink()
+    if (root.is_symlink() or folder.parent != root or folder.is_symlink() or manifest_path.is_symlink() or link_path.is_symlink()
             or not manifest_path.is_file() or not link_path.is_file()):
         return None
     try:
@@ -197,9 +216,13 @@ def checked_collection_author(info: dict, url: str) -> str | None:
             return None
         urls = link_path.read_text(encoding="utf-8-sig").splitlines()
         name = manifest.get("uploader")
-        if (url in urls and douyin_guide(manifest, urls) and isinstance(name, str)
+        guide = douyin_guide(manifest, urls) if url in urls else None
+        if (guide and isinstance(name, str)
                 and name.strip() and name.isprintable() and len(name) <= 100):
-            return name
+            matches = [v for v in guide["videos"] if v["url"] == url]
+            if len(matches) == 1:
+                return {"uploader": name, "uploader_id": uid,
+                        "duration": matches[0].get("chapter", {}).get("duration")}
     except (OSError, ValueError):
         pass
     return None

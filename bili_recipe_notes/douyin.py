@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 import math
 import os
 import re
@@ -11,7 +12,7 @@ import tempfile
 import time
 from contextlib import contextmanager
 from pathlib import Path
-from urllib.parse import urlsplit
+from urllib.parse import parse_qs, urlsplit
 
 from .automation import resource_slot
 from .data_paths import data_root
@@ -104,7 +105,8 @@ def _indexed_media_end(header: bytes, total: int) -> int:
     return total
 
 
-def _append_segment(response, tracks, directory):
+def _append_segment(response, tracks, directory, *, defer_gaps=False):
+    """Append a verified contiguous segment, returning False only for a deferred gap."""
     parsed = urlsplit(response.url)
     if (parsed.scheme != 'https' or not re.fullmatch(r'[a-z0-9-]+\.douyinvod\.com', parsed.netloc)
             or response.status != 206 or response.request.resource_type != 'fetch'
@@ -134,19 +136,39 @@ def _append_segment(response, tracks, directory):
             raise ValueError('临时目录空间不足，无法完整保存并合并抖音音视频轨道')
         tracks[response.url] = (directory / f'track-{len(tracks)}.mp4', total, total)
     path, size, _ = tracks[response.url]
-    if total != size or start != (path.stat().st_size if path.exists() else 0):
+    offset = path.stat().st_size if path.exists() else 0
+    if total != size:
+        raise ValueError('抖音媒体轨道总长度不一致')
+    if start > offset:
+        if defer_gaps:
+            return False
         raise ValueError('抖音媒体分段不连续或总长度不一致')
     content = response.body()
     if len(content) != end - start + 1:
         raise ValueError('抖音媒体分段接收不完整')
-    if not start:
+    # Browser retries can replay a range or begin within the previous one.
+    # Verify all duplicate bytes before accepting any suffix.
+    if start < offset:
+        overlap = min(offset - start, len(content))
+        with path.open('rb') as previous:
+            previous.seek(start)
+            if previous.read(overlap) != content[:overlap]:
+                raise ValueError('抖音媒体重叠分段内容不一致')
+        if overlap == len(content):
+            return
+        content = content[overlap:]
+    if not offset:
         tracks[response.url] = (path, size, _indexed_media_end(content, total))
     with path.open('ab') as stream:
         stream.write(content)
 
 
+def _same_post(address, source, media):
+    return address == _embed_url(source) if media.get('embedded') else douyin_source(address) == source
+
+
 def _check_player(page, player, source, media):
-    if douyin_source(page.url) != source or not player.evaluate('''(video, src) => video.isConnected &&
+    if not _same_post(page.url, source, media) or not player.evaluate('''(video, src) => video.isConnected &&
         video.currentSrc === src && !video.mediaKeys && !video.controlsList.contains('nodownload')''', media['src']):
         raise ValueError('抖音页面切换了视频或播放受限，已停止采集')
 
@@ -158,11 +180,20 @@ def _collect_tracks(page, player, source, media, responses, directory):
     deadline = time.monotonic() + min(media['duration'], 600) + 45
     while time.monotonic() < deadline:
         _check_player(page, player, source, media)
-        while responses:
-            _append_segment(responses.pop(0), tracks, directory)
-        if len(tracks) == 2 and all(path.stat().st_size in (size, end) for path, size, end in tracks.values()):
+        # HTTP/2 may deliver a later range first. Hold only response handles,
+        # never body bytes, and never finish if any range is still missing.
+        for _ in range(len(responses)):
+            response = responses.pop(0)
+            if _append_segment(response, tracks, directory, defer_gaps=True) is False:
+                responses.append(response)
+        if len(responses) > 32:
+            raise ValueError('抖音媒体分段不连续，已停止等待缺段')
+        if (not responses and len(tracks) == 2
+                and all(path.stat().st_size in (size, end) for path, size, end in tracks.values())):
             return [path for path, _, _ in tracks.values()]
         page.wait_for_timeout(500)
+    if responses:
+        raise ValueError('抖音媒体分段不连续，未等到缺失的分段')
     raise ValueError('抖音未能完整播放两条媒体轨道')
 
 
@@ -241,23 +272,69 @@ class _LandingPage(RuntimeError):
     """Fresh guest sessions can land on the recommendations page before playback starts."""
 
 
+def _check_landing(page, navigation):
+    reason = _missing_player_reason(page, navigation)
+    if reason not in {"未显示主视频", "作品页未加载播放器", "作品页未显示内容"}:
+        raise RuntimeError(f"抖音未打开指定作品，{reason}")
+
+
+def _embed_url(source):
+    return f"https://open.douyin.com/player/video?vid={source.video_id}&autoplay=0"
+
+
+def _embed_details(source, item):
+    """Use the documented public iframe API. Never load HTML or URLs supplied by the response."""
+    from http.client import HTTPException, HTTPSConnection
+
+    client = HTTPSConnection("open.douyin.com", timeout=12)
+    try:
+        client.request("GET", "/api/douyin/v1/video/get_iframe_by_video?video_id=" + source.video_id)
+        response = client.getresponse()
+        body = response.read(64 * 1024 + 1)
+        if response.status != 200 or len(body) > 64 * 1024:
+            raise ValueError
+        result = json.loads(body)
+        data = result["data"]
+        title = data["video_title"]
+        if (type(result["err_no"]) is not int or result["err_no"] != 0 or not isinstance(title, str) or not title.strip()
+                or re.findall(r'\ssrc="([^"]+)"', data["iframe_code"]) != [_embed_url(source)]
+                or any(type(data[k]) is not int or data[k] <= 0 for k in ("video_width", "video_height"))):
+            raise ValueError
+        return {**item, "title": title.strip(), "width": data["video_width"], "height": data["video_height"]}
+    except (OSError, HTTPException, ValueError, KeyError, TypeError):
+        raise RuntimeError("抖音未提供可核对的公开嵌入播放器") from None
+    finally:
+        client.close()
+
+
 def _public_player(context, source, destination):
+    from .creator_lists import checked_collection_video
+
     page = context.new_page()
     try:
-        try:
-            return _read_player(page, source, destination)
-        except _LandingPage:
-            # Keep the same anonymous tab as a second ordinary visit. Leave the
-            # recommendation before attaching the next post's media listener.
-            page.wait_for_load_state("domcontentloaded", timeout=15000)
-            page.wait_for_timeout(3000)
-            page.goto("about:blank", wait_until="load", timeout=5000)
-            return _read_player(page, source, destination)
+        for attempt in range(2):
+            try:
+                return _read_player(page, source, destination)
+            except _LandingPage:
+                page.wait_for_load_state("domcontentloaded", timeout=15000)
+                page.wait_for_timeout(3000)
+                # Sign-in/verification notices can render after initial navigation.
+                _check_landing(page, None)
+                if attempt == 0:
+                    page.goto("about:blank", wait_until="load", timeout=5000)
+                    continue
+                item = checked_collection_video(source.url)
+                if not item:
+                    raise
+                details = _embed_details(source, item)
+                # Leave the feed before attaching another media listener.
+                page.goto("about:blank", wait_until="load", timeout=5000)
+                return _read_player(page, source, destination, embed=details)
     finally:
         page.close()
 
 
-def _read_player(page, source, destination):
+def _read_player(page, source, destination, *, embed=None):
     responses = []
 
     def on_response(response):
@@ -267,20 +344,35 @@ def _read_player(page, source, destination):
     page.on("response", on_response)
     from playwright.sync_api import TimeoutError
     try:
-        navigation = page.goto(source.url, wait_until="domcontentloaded", timeout=30000)
+        navigation = page.goto(_embed_url(source) if embed else source.url, wait_until="domcontentloaded", timeout=30000)
     except TimeoutError:
         raise RuntimeError("抖音作品页加载超时，请稍后重试") from None
     try:
+        if embed:
+            if page.url != _embed_url(source):
+                raise ValueError("抖音公开播放器跳转，未读取其他页面")
+            _check_landing(page, navigation)
+            # The official player starts paused. Click its visible playback area once.
+            visible = page.wait_for_function("""() => {
+                const videos = (""" + _VISIBLE_VIDEOS + """)();
+                return videos.length === 1 && videos[0];
+            }""", timeout=15000)
+            _check_landing(page, navigation)
+            if page.url != _embed_url(source):
+                raise ValueError("抖音公开播放器切换了视频")
+            if visible.evaluate("video => video.paused"):
+                visible.as_element().click(timeout=5000)
         # Avoid waiting on, or accepting media from, an unrelated recommendation.
         player = page.wait_for_function("""() => (location.origin === 'https://www.douyin.com'
             && location.pathname === '/jingxuan') || (""" + _POST_PLAYER + """)()""", timeout=35000)
         current = urlsplit(page.url)
         if (current.scheme, current.netloc, current.path) == ("https", "www.douyin.com", "/jingxuan"):
-            reason = _missing_player_reason(page, navigation)
-            if reason in {"未显示主视频", "作品页未加载播放器", "作品页未显示内容"}:
-                page.remove_listener("response", on_response)
-                raise _LandingPage("抖音跳转到推荐页，未播放指定作品")
-            raise RuntimeError(f"抖音未打开指定作品，{reason}")
+            page.remove_listener("response", on_response)
+            _check_landing(page, navigation)
+            modal = parse_qs(current.query, keep_blank_values=True).get("modal_id")
+            hint = ("作品弹窗仍未进入详情页" if modal == [source.video_id]
+                    else "作品编号不符" if modal else "推荐页没有作品编号")
+            raise _LandingPage(f"抖音跳转到推荐页，未播放指定作品（{hint}）")
     except TimeoutError:
         videos = page.evaluate("""() => (""" + _VISIBLE_VIDEOS + """)().map(v => v.paused)""")
         if not videos:
@@ -297,11 +389,24 @@ def _read_player(page, source, destination):
             restricted: !!video.mediaKeys || video.controlsList.contains('nodownload'),
             cues: Array.from(track?.cues || [], cue => ({start: cue.startTime, end: cue.endTime, text: cue.text}))};
     }""")
-    segmented = media['src'].startswith('blob:https://www.douyin.com/')
+    if embed:
+        if (not math.isfinite(media['duration']) or abs(media['duration'] - embed['duration']) > 1.5
+                or abs(media['width'] / media['height'] - embed['width'] / embed['height']) > 0.01):
+            raise ValueError("抖音公开播放器与已核对作品的时长或画面比例不符")
+        media['embedded'] = True
+    origin = 'open.douyin.com' if embed else 'www.douyin.com'
+    segmented = media['src'].startswith(f'blob:https://{origin}/')
     if media["restricted"] or (not segmented and urlsplit(media["src"]).scheme != "https"):
         raise ValueError("该视频受限或没有公开的完整视频文件")
-    if douyin_source(page.url) != source:
+    if not _same_post(page.url, source, media):
         raise ValueError('抖音页面切换了视频，已停止采集')
+    author = page.evaluate("""() => {
+        const link = Array.from(document.querySelectorAll('[data-e2e="video-author-info"] a, [data-e2e="user-info"] a'))
+            .find(link => link.pathname?.startsWith('/user/') && link.pathname !== '/user/self' && link.innerText.trim());
+        return link ? {name: link.innerText.trim().split('\\n')[0], id: link.pathname.split('/')[2]} : {};
+    }""")
+    if embed and author.get("id") and author["id"] != embed["uploader_id"]:
+        raise ValueError("抖音公开播放器作者与已核对清单不符")
     if segmented:
         paths = _collect_tracks(page, player, source, media, responses, destination.parent)
         _merge_tracks(paths, media, destination)
@@ -313,17 +418,14 @@ def _read_player(page, source, destination):
             raise ValueError("未获取到当前抖音视频的公开播放内容")
         destination.write_bytes(_complete_media(response))
     _check_player(page, player, source, media)
-    author = page.evaluate("""() => {
-        const link = Array.from(document.querySelectorAll('[data-e2e="video-author-info"] a, [data-e2e="user-info"] a'))
-            .find(link => link.pathname?.startsWith('/user/') && link.pathname !== '/user/self' && link.innerText.trim());
-        return link ? {name: link.innerText.trim().split('\\n')[0], id: link.pathname.split('/')[2]} : {};
-    }""")
     info = {
         "id": source.video_id, "platform": "douyin", "duration": media["duration"],
         "title": page.title().removesuffix(" - 抖音").strip() or f"抖音视频 {source.video_id}",
         "uploader": (author.get("name") or "").removeprefix("@")[:100] or None,
         "uploader_id": author.get("id"), "captions": media["cues"],
     }
+    if embed:
+        info.update({key: embed[key] for key in ("uploader_id", "uploader", "title")})
     return info
 
 

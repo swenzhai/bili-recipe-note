@@ -120,6 +120,23 @@ def series_data():
     }
 
 
+def test_public_player_requires_unique_checked_collection_and_duration(tmp_path, monkeypatch):
+    monkeypatch.setenv("BILI_RECIPE_DATA_DIR", str(tmp_path / "data"))
+    upload = lists.CheckedUploads(**series_data())
+    lists.archive_checked_uploads(tmp_path, DOUYIN, upload)
+    video = "https://www.douyin.com/video/"
+    assert lists.checked_collection_video(video + "3") == {
+        "duration": 65, "uploader": "家常厨房", "uploader_id": "MS4cook"}
+    assert lists.checked_collection_video(video + "4") is None  # Missing duration
+    assert lists.checked_collection_video(video + "5")["duration"] == 60  # Supplement
+    assert lists.checked_collection_video(video + "6") is None
+    lists.archive_checked_uploads(tmp_path, DOUYIN + "other", upload)
+    assert lists.checked_collection_video(video + "3") is None
+    for path in (tmp_path / "data/creators").glob("*/video_links.txt"):
+        path.write_text(video + "3\n", encoding="utf8")
+    assert lists.checked_collection_video(video + "3") is None
+
+
 def test_collection_can_grow_and_promote_supplements_without_losing_cues(tmp_path, monkeypatch):
     monkeypatch.setenv("BILI_RECIPE_DATA_DIR", str(tmp_path / "data"))
     data = series_data()
