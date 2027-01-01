@@ -97,6 +97,23 @@ def test_one_independently_cooked_dish_can_be_identified():
     assert run(rows, identified(dish))["status"] == "identified"
 
 
+def test_early_screen_instruction_can_be_cited_in_next_dish_without_sharing_a_segment():
+    from bili_recipe_notes.video_ocr import combine_captions
+
+    spoken = [TranscriptSegment(start=0, end=2, text="节瓜放蒸炉"),
+              TranscriptSegment(start=2, end=4, text="现在做蒸鱼")]
+    screen = [TranscriptSegment(start=.2, end=1.8, text="蒸30分钟"),
+              TranscriptSegment(start=1.8, end=3.1, text="鱼片摆盘")]
+    rows = [TranscriptSegment.model_validate(row) for row in combine_captions(spoken, screen)]
+    melon = candidate("蒸节瓜", [(0, 0)], [(0, "节瓜", "identity"), (0, "蒸30分钟", "cooking")])
+    fish = candidate("蒸鱼", [(1, 1)], [(1, "蒸鱼", "identity"), (1, "鱼片摆盘", "cooking")])
+    result = run(rows, identified(melon, fish))
+    assert result["status"] == "identified"
+    assert "鱼片" not in rows[0].text and "蒸30分钟" not in rows[1].text
+    fish["evidence"][1]["quote"] = "蒸30分钟"
+    assert run(rows, identified(melon, fish))["status"] == "needs_review"
+
+
 @pytest.mark.parametrize("mutation", [
     lambda dish: dish.update(confidence=0.89),
     lambda dish: dish.update(confidence=True),

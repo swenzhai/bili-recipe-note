@@ -692,6 +692,57 @@ def test_collection_caption_overlay_keeps_spoken_words_times_and_silent_instruct
         "【画面识别】倒入淀粉水", "【画面识别】大火收汁"]
 
 
+@pytest.mark.parametrize("cut, end, old, new, first, second, cue_start, cue_end", [
+    (314, 315, "蒸氣爐蒸三十分鐘", "魚也醃好了", "蒸汽炉蒸30分钟", "鱼也腌好了", 313.833, 315.033),
+    (345.64, 347.64, "现在放入鲜鱼", "热水15分钟", "撒点葱", "现在把猪肝放进空气炸锅", 345.633, 348.033),
+])
+def test_early_caption_at_dish_change_stays_separate_from_previous_instruction(
+        cut, end, old, new, first, second, cue_start, cue_end):
+    speech = [TranscriptSegment(start=cut - 2, end=cut, text=old),
+              TranscriptSegment(start=cut, end=end, text=new)]
+    screen = [TranscriptSegment(start=cut - 1.9, end=cue_start, text=first),
+              TranscriptSegment(start=cue_start, end=cue_end, text=second)]
+    rows = video_ocr.combine_captions(speech, screen)
+    assert [row["screen"] for row in rows] == [[cue.model_dump()] for cue in screen]
+    assert [row["text"] for row in rows] == [old + "【画面识别】" + first, new + "【画面识别】" + second]
+    assert [(row["start"], row["end"], row["speech"]) for row in rows] == [
+        (cut - 2, cut, old), (cut, end, new)]
+
+
+@pytest.mark.parametrize("following, label, stop, other", [
+    (2, "撒葱", 3.25, None),          # Already present in the spoken words.
+    (2, "撒 葱", 3.25, None),
+    (2, "最后再撒葱花", 3.25, None),     # Similar speech with an inserted word.
+    (2, "切成丝", 3.25, None),          # Minor OCR variation of the previous cue.
+    (2, "切丝，摆盘", 3.25, None),     # Continuation of the previous caption.
+    (2, "煎鱼", 2.25, None),          # Equal overlap.
+    (2, "煎鱼", 7, None),             # No single utterance covers most of the caption.
+    (2.1, "煎鱼", 3.25, None),        # Gap between utterances.
+    (2, "煎鱼", 3.25, "鸡肉入锅"),   # The next utterance already has its own cue.
+])
+def test_ambiguous_boundary_does_not_reassign_or_duplicate_caption(following, label, stop, other):
+    speech = [TranscriptSegment(start=0, end=2, text="最后撒葱"),
+              TranscriptSegment(start=following, end=4, text="开始煎")]
+    screen = [TranscriptSegment(start=.2, end=1.6, text="切丝"),
+              TranscriptSegment(start=1.75, end=stop, text=label)]
+    if other:
+        screen.append(TranscriptSegment(start=3.3, end=3.9, text=other))
+    rows = video_ocr.combine_captions(speech, screen)
+    assert rows[0]["screen"] == [cue.model_dump() for cue in screen[:2]]
+    assert rows[1].get("screen", []) == [cue.model_dump() for cue in screen[2:]]
+
+
+@pytest.mark.parametrize("starts", [[1.8], [.2, 1.6]])
+def test_single_or_well_established_caption_stays_with_its_first_utterance(starts):
+    speech = [TranscriptSegment(start=0, end=2, text="用小火"),
+              TranscriptSegment(start=2, end=4, text="翻面")]
+    screen = [TranscriptSegment(start=t, end=1 if t < 1 else 4, text="倒油" if t < 1 else "鸡块下锅")
+              for t in starts]
+    first, second = video_ocr.combine_captions(speech, screen)
+    assert first["screen"] == [cue.model_dump() for cue in screen]
+    assert second == speech[1].model_dump()
+
+
 @pytest.mark.parametrize("ocr_failure", [False, True])
 def test_checked_collection_uses_speech_and_screen_without_replacing_the_original(
         monkeypatch, tmp_path, ocr_failure):

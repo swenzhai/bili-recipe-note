@@ -2,10 +2,14 @@ from __future__ import annotations
 
 import re
 from collections import Counter
+from difflib import SequenceMatcher
+from math import isclose
 from pathlib import Path
 
 from .automation import resource_slot
 from .recipe_models import TranscriptSegment
+
+_SUPPLEMENT_INTERVAL = 0.6
 
 
 def meaningful_segments(segments: list[TranscriptSegment]) -> list[TranscriptSegment]:
@@ -58,11 +62,38 @@ def _caption_lines(engine, frame):
         yield text, float(score), confirmed
 
 
+def _align_early_cues(spoken: list[TranscriptSegment], groups: list[list[TranscriptSegment]]) -> None:
+    """Separate a new instruction that appears just before the speech changes."""
+    for index, following in enumerate(spoken[1:]):
+        current = spoken[index]
+        cues = groups[index]
+        if len(cues) < 2 or groups[index + 1] or current.end != following.start:
+            continue
+        previous, cue = cues[-2:]
+        # Limit this adjustment to half a normal collection sampling interval.
+        if previous.end > cue.start or current.end - cue.start > _SUPPLEMENT_INTERVAL / 2:
+            continue
+        # The next utterance must cover most of the entire cue, even when
+        # the cue runs past that utterance. Keep ties and repetitions in place.
+        overlap = min(cue.end, following.end) - following.start
+        half = (cue.end - cue.start) / 2
+        if overlap <= half or isclose(overlap, half):
+            continue
+        # Small OCR variations can make a continuing instruction look new.
+        # Similarity can veto a move, never substitute words or drop a cue.
+        text = "".join(cue.text.split())
+        prior = ("".join(line.text.split()) for line in (current, previous))
+        if any(text in old or old in text or SequenceMatcher(None, old, text).ratio() >= 0.5 for old in prior):
+            continue
+        groups[index + 1].append(cues.pop())
+
+
 def combine_captions(spoken: list[TranscriptSegment], captions: list[TranscriptSegment]) -> list[dict]:
     """Retain speech verbatim and keep OCR timestamps, including actions during silence."""
     from bisect import bisect_right
 
     rows = [line.model_dump() for line in spoken]
+    groups: list[list[TranscriptSegment]] = [[] for _ in spoken]
     starts = [line.start for line in spoken]
     if starts != sorted(starts):
         raise ValueError("口播时间乱序，不能对齐画面字幕")
@@ -71,15 +102,21 @@ def combine_captions(spoken: list[TranscriptSegment], captions: list[TranscriptS
             continue
         next_index = bisect_right(starts, caption.start)
         if next_index and caption.start < spoken[next_index - 1].end:
-            row = rows[next_index - 1]
-            row.setdefault("speech", spoken[next_index - 1].text)
+            groups[next_index - 1].append(caption)
         else:
             end = min(caption.end, starts[next_index]) if next_index < len(starts) else caption.end
-            row = {"start": caption.start, "end": end, "text": ""}
-            rows.append(row)
-        row.setdefault("screen", []).append(caption.model_dump())
-        if not row["text"] or re.sub(r"\s", "", caption.text) not in re.sub(r"\s", "", row["text"]):
-            row["text"] += "【画面识别】" + caption.text.strip()
+            rows.append({"start": caption.start, "end": end, "text": ""})
+            groups.append([caption])
+    _align_early_cues(spoken, groups)
+    for index, (row, cues) in enumerate(zip(rows, groups, strict=True)):
+        if not cues:
+            continue
+        if index < len(spoken):
+            row["speech"] = row["text"]
+        row["screen"] = [cue.model_dump() for cue in cues]
+        for cue in cues:
+            if re.sub(r"\s", "", cue.text) not in re.sub(r"\s", "", row["text"]):
+                row["text"] += "【画面识别】" + cue.text.strip()
     return sorted(rows, key=lambda row: row["start"])
 
 
@@ -91,7 +128,7 @@ def read_captions(video: Path, duration: float, *, supplement: bool = False) -> 
         stream = container.streams.video[0]
         offset = float((stream.start_time or 0) * stream.time_base)
         # Short ingredient labels in multi-dish clips often appear for less than one second.
-        interval = max(0.6, duration / 1500) if supplement else max(0.5, duration / 120)
+        interval = max(_SUPPLEMENT_INTERVAL, duration / 1500) if supplement else max(0.5, duration / 120)
         target = 0.0
         for frame in container.decode(stream):
             if frame.time is None or frame.time - offset < target:
