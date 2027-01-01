@@ -1,6 +1,13 @@
-import { useEffect, useState } from "react";
+import { useEffect, useState, useRef } from "react";
 import { EvidenceText, FrameNotes, originalIssues, readingAmount, ReadingNotes, TranscriptNotes } from "../RecipeContent";
-import { api, errorMessage, safeUrl } from "./api";
+import { api, errorMessage, post, safeUrl } from "./api";
+import CookMode from "../CookMode";
+import FinalEditor from "../FinalEditor";
+import KitchenTimers, { type ShowTimers } from "../KitchenTimers";
+import { OwnerPreference } from "../RecipeControls";
+import { localDate, newUuid, type Progress } from "../kitchen";
+import type { Recipe } from "../sync";
+import "../planning.css";
 import { CookingAssessment } from "./CookingAssessment";
 import { currentEvidence } from "./ReviewCorrections";
 import type { AiCorrection, DishInfo, PageProps, RecipeDetail, RecipeDocument, RecipeIngredient, RecipeStep } from "./types";
@@ -8,7 +15,7 @@ import type { AiCorrection, DishInfo, PageProps, RecipeDetail, RecipeDocument, R
 export function scaledAmount(amount: string | null | undefined, multiplier: number): string {
   if (!amount) return "未注明";
   if (multiplier === 1) return amount;
-  const match = amount.match(/^\s*(\d+(?:\.\d+)?)(\s*(?:g|kg|ml|l|克|千克|毫升|升|斤|两|个|只|枚|根|片|颗|勺|小勺|大勺|汤匙|茶匙|杯))\s*$/i);
+  const match = amount.match(/^\s*(\d+(?:\.\d+)?)(\s*(?:g|kg|ml|l|克|千克|毫升|升|斤|两|个|只|枚|根|片|颗|勺|小勺|大勺|茶勺|瓣|汤匙|茶匙|杯))\s*$/i);
   if (!match) return amount;
   return `${Math.round(Number(match[1]) * multiplier * 100) / 100}${match[2]}`;
 }
@@ -76,7 +83,7 @@ export function RecipeContents({ recipe, info: introduction, images = [], multip
   const corrections = recipe.reading_suggestion ? {} : currentEvidence(review, "ai_corrections");
   const verifications = recipe.reading_suggestion ? {} : currentEvidence(review, "ai_verifications");
   const issues = originalIssues(recipe, pendingIds?.filter(id => !corrections[id] && !verifications[id]));
-  const info = Boolean(recipe.reading_suggestion) === Boolean(introduction?.based_on_reading || introduction?.checked_for_reading) ? introduction : null;
+  const info = !recipe.kitchen_edition && Boolean(recipe.reading_suggestion) === Boolean(introduction?.based_on_reading || introduction?.checked_for_reading) ? introduction : null;
   if (recipe.reading_suggestion && !recipe.steps?.length) return <section className="adm-panel">
     {recipe.source_url?.startsWith("pdf:")
       ? <><h2>书页内容待核对</h2><p>现有书页不足以整理出完整做法，已保留原稿供对照。</p></>
@@ -96,7 +103,7 @@ export function RecipeContents({ recipe, info: introduction, images = [], multip
       {corrections[`steps:${index}`]
         ? <CorrectedStep step={step} correction={corrections[`steps:${index}`]} multiplier={multiplier}/>
         : <><p>{step.action}</p>{(step.heat || step.duration) && <div className="adm-actions"><span className="adm-badge">{[step.heat, step.duration].filter(Boolean).join(" · ")}</span></div>}{step.tips && <p className="adm-step-tip">小提示：{step.tips}</p>}</>}
-      {Boolean(recipe.reading_suggestion) && step.evidence && <details className="adm-muted"><summary>{recipe.source_url?.startsWith("pdf:") ? "核对书页" : "核对字幕"}{step.start_time != null && ` · ${Math.floor(step.start_time / 60)}:${String(Math.floor(step.start_time % 60)).padStart(2, "0")}`}</summary><p><EvidenceText text={step.evidence}/></p></details>}
+      {!recipe.kitchen_edition && Boolean(recipe.reading_suggestion) && step.evidence && <details className="adm-muted"><summary>{recipe.source_url?.startsWith("pdf:") ? "核对书页" : "核对字幕"}{step.start_time != null && ` · ${Math.floor(step.start_time / 60)}:${String(Math.floor(step.start_time % 60)).padStart(2, "0")}`}</summary><p><EvidenceText text={step.evidence}/></p></details>}
       <StepImages recipe={recipe} images={images} index={index}/>
     </div></li>)}</ol> : <p className="adm-muted">这道菜暂时没有详细步骤。</p>}</section>
     {Boolean(recipe.summary_tips?.length) && <section className="adm-panel adm-tips"><h2>厨房小贴士</h2><ul>{recipe.summary_tips!.map((tip, index) => <li key={index}>{tip}</li>)}</ul></section>}
@@ -105,74 +112,214 @@ export function RecipeContents({ recipe, info: introduction, images = [], multip
   </>;
 }
 
+export function cookingDocument(id: string, doc: RecipeDocument): Recipe {
+  const materials = (items: RecipeIngredient[] = []) => items.map(displayIngredient).map(item => ({
+    name: item.name, amount: item.amount || "", stage: item.stage, note: item.note || "",
+  }));
+  return { id, title: doc.title, source_url: doc.source_url, ingredients: materials(doc.ingredients),
+    seasonings: materials(doc.seasonings), prep_items: doc.prep_items, uncertain_points: doc.uncertain_points,
+    steps: doc.steps?.map(({ title, action, heat, duration, tips, start_time }) => ({
+      title, action, heat: heat || "", duration: duration || "", tips: tips || "", start_time,
+    })) };
+}
+
+function PracticePanel({ detail, seed, saved, edit }: {
+  detail: RecipeDetail; seed?: string; saved: () => void; edit: (note: string) => void;
+}) {
+  const [note, setNote] = useState(seed || "");
+  const [open, setOpen] = useState(seed !== undefined);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  const form = useRef<HTMLFormElement>(null);
+  useEffect(() => {
+    if (open) form.current?.scrollIntoView({ block: "center" });
+  }, [open]);
+  async function submit(data: FormData) {
+    if (!note.trim() || busy) return;
+    setBusy(true); setError("");
+    try {
+      await post("/recipes/" + encodeURIComponent(detail.id) + "/practice", {
+        cooked_on: data.get("date"), rating: Number(data.get("rating")) || null, notes: note.trim(),
+      });
+      saved();
+    } catch (cause) { setError(errorMessage(cause)); }
+    finally { setBusy(false); }
+  }
+  return <section className="adm-panel adm-practice-entry">
+    <div className="adm-section-head"><h2>下厨心得</h2>
+      <button className="adm-text-button" onClick={() => setOpen(v => !v)}>{open ? "收起" : "＋ 记一下"}</button></div>
+    {open && <form ref={form} onSubmit={e => { e.preventDefault(); void submit(new FormData(e.currentTarget)); }}>
+      <label className="adm-field">下厨日期<input name="date" type="date" defaultValue={localDate()} required/></label>
+      <label className="adm-field">这次效果<select name="rating" defaultValue="">
+        <option value="">先不打分</option>{[5,4,3,2,1].map(n => <option key={n} value={n}>{n} 星</option>)}
+      </select></label>
+      <label className="adm-field">心得<textarea required maxLength={5000} placeholder="实际放了多少？下次想怎么改？"
+        value={note} onChange={e => setNote(e.target.value)}/></label>
+      <small>心得与这次效果会分享给家人，不影响个人喜爱星级。</small>
+      {error && <p className="adm-error" role="alert">{error}</p>}
+      <button className="adm-btn primary" disabled={busy || !note.trim()}>{busy ? "保存中…" : "保存心得"}</button>
+    </form>}
+    {(detail.practices || []).map(item => <article key={item.id}>
+      <small className="adm-muted">{item.cooked_on}{item.rating && " · 这次效果 " + item.rating + " 星"}</small>
+      <p>{item.notes}</p>
+      {!detail.visibility?.hidden && <button className="adm-text-button" onClick={() => edit(item.notes)}>调整最终版用量 →</button>}
+    </article>)}
+    {!detail.practices?.length && !open && <small className="adm-muted">记录用量和口味，下次做菜时就能看到。</small>}
+  </section>;
+}
+
+type View = "final" | "reading" | "original";
+
 export default function RecipePage({ navigate }: PageProps) {
   const id = decodeURIComponent(window.location.pathname.split("/")[3] || "");
+  const path = encodeURIComponent(id);
   const [detail, setDetail] = useState<RecipeDetail | null>(null);
   const [error, setError] = useState("");
+  const [message, setMessage] = useState("");
   const [revision, refresh] = useState(0);
   const [multiplier, setMultiplier] = useState(1);
   const [cooking, setCooking] = useState(false);
-  const [original, setOriginal] = useState(false);
-  const [stepIndex, setStepIndex] = useState(0);
+  const [version, setVersion] = useState<View>();
+  const [editing, setEditing] = useState<string>();
+  const [practice, setPractice] = useState<{ seed: string; at: number }>();
+  const [progress, setProgress] = useState<Progress>();
+  const showTimers = useRef<ShowTimers>(() => {});
+  const progressKey = "admin-cook:" + id;
   useEffect(() => {
-    const controller = new AbortController(); setDetail(null); setError(""); setStepIndex(0);
-    setOriginal(false); setCooking(false); setMultiplier(1);
-    api<RecipeDetail>(`/recipes/${encodeURIComponent(id)}`, { signal: controller.signal }).then(setDetail).catch(error => { if (!controller.signal.aborted) setError(errorMessage(error)); });
+    const controller = new AbortController();
+    setDetail(null); setError(""); setVersion(undefined); setCooking(false); setMultiplier(1);
+    setEditing(undefined); setPractice(undefined);
+    try { setProgress(JSON.parse(sessionStorage.getItem(progressKey) || "null") || undefined); }
+    catch { setProgress(undefined); }
+    api<RecipeDetail>("/recipes/" + path, { signal: controller.signal })
+      .then(result => { if (!controller.signal.aborted) setDetail(result); })
+      .catch(error => { if (!controller.signal.aborted) setError(errorMessage(error)); });
     return () => controller.abort();
-  }, [id, revision]);
-  if (error) return <div className="adm-empty" role="alert"><h2>这道菜暂时无法打开</h2><p>{error}</p><div className="adm-actions"><button className="adm-btn" onClick={() => navigate("/library")}>回到菜谱库</button><button className="adm-btn primary" onClick={() => refresh(value => value + 1)}>重试</button></div></div>;
-  if (!detail) return <div className="adm-loading" role="status"><span className="adm-spinner"/>正在准备菜谱…</div>;
-  const reading = !original && detail.reading_recipe;
-  const recipe = reading || detail.recipe;
+  }, [path, revision, progressKey]);
+  if (error) return <div className="adm-empty" role="alert"><h2>这道菜暂时无法打开</h2><p>{error}</p>
+    <div className="adm-actions"><button className="adm-btn" onClick={() => navigate("/library")}>回到菜谱库</button>
+      <button className="adm-btn primary" onClick={() => refresh(value => value + 1)}>重试</button></div></div>;
+  if (!detail || detail.id !== id) return <div className="adm-loading" role="status"><span className="adm-spinner"/>正在准备菜谱…</div>;
+  const preferred = detail.final_recipe ? "final" : detail.reading_recipe ? "reading" : "original";
+  const view = version || preferred;
+  const original = view === "original", final = view === "final" && detail.final_recipe;
+  const recipe = final || (view === "reading" && detail.reading_recipe) || detail.recipe;
+  const reading = !!recipe.reading_suggestion;
   const corrections = currentEvidence(detail.review, "ai_corrections");
   const correctedCount = Object.keys(corrections).length;
-  const verifications = currentEvidence(detail.review, "ai_verifications");
-  const verifiedCount = Object.keys(verifications).length;
-  const stepCorrection = !reading && corrections[`steps:${stepIndex}`];
-  const originalImages = reading ? (recipe.steps || []).flatMap((item, index) => {
+  const verifiedCount = Object.keys(currentEvidence(detail.review, "ai_verifications")).length;
+  const remap = !original && detail.reading_recipe;
+  const originalImages = remap ? (remap.steps || []).flatMap((item, index) => {
     const image = detail.step_images?.find(candidate => candidate.index === item.original_step_index);
     return image ? [{ ...image, index }] : [];
   }) : detail.step_images;
-  const images = [...(originalImages || []), ...(original ? [] : detail.supplemental_images || [])];
+  const conflicts = final && final.kitchen_conflicts?.length;
+  const sourceSteps = (detail.reading_recipe || detail.recipe).steps || [];
+  const detached = final && (final.kitchen_conflicts?.includes("steps") || sourceSteps.length !== final.steps?.length
+    || sourceSteps.some((step, i) => (step.title || "").trim() !== (final.steps?.[i].title || "").trim()));
+  const images = detached ? [] :
+    [...(originalImages || []), ...(original ? [] : detail.supplemental_images || [])];
   const sourceUrl = safeUrl(recipe.source_url);
-  const fromBook = recipe.source_url?.startsWith("pdf:");
-  const step = recipe.steps?.[stepIndex];
-  const task = (kind: string) => navigate(`/tasks?create=${kind}&recipe_ids=${encodeURIComponent(id)}`);
+  const hidden = !!detail.visibility?.hidden;
+  const review = () => navigate("/review?scope=all&id=" + path);
+  const task = (kind: string) => navigate("/tasks?create=" + kind + "&recipe_ids=" + path);
+  const assessment = detail.cooking_review;
+  const reference = assessment?.verdict === "reference";
+  const warning = conflicts ? "底稿有变动，已保留你的修改，请核对。" : reference ?
+    assessment.reason ? "底稿提示　" + assessment.reason : "底稿仅供参考，请核对用量和做法。" : detail.review?.needs_confirmation ? "原稿仍有待核实内容，开做前请查看整理说明。" : "";
   const returnToLibrary = () => {
     let target = "/library";
-    try { const previous = sessionStorage.getItem("admin-library-location"); if (previous && /^\/library(?:\?|$)/.test(previous)) target = previous; } catch { /* Use the default library. */ }
+    try { const previous = sessionStorage.getItem("admin-library-location"); if (previous && /^\/library(?:\?|$)/.test(previous)) target = previous; } catch { /* Default library */ }
     navigate(target);
   };
+  const saved = (text: string) => { setMessage(text); refresh(v => v + 1); };
+  const versions: [View, string][] = [["final", "家用版"], ["reading", "AI 整理稿"], ["original", "原始生成稿"]];
   return <div className="adm-page adm-recipe-detail">
-    <CookingAssessment assessment={detail.cooking_review} reading={!!reading}/>
-    {(correctedCount > 0 || verifiedCount > 0) && <div className="adm-actions">
-      {correctedCount > 0 && <strong className="adm-corrected-label">原稿 · AI 已纠正 {correctedCount} 项</strong>}
-      {verifiedCount > 0 && <strong className="adm-badge verified">原稿 · AI 已核实 {verifiedCount} 项</strong>}
-      {detail.review?.needs_confirmation && <span className="adm-badge warning">仍有待核实内容</span>}
-      <button className="adm-text-button" onClick={() => navigate(`/review?scope=${correctedCount ? "corrected" : "all"}&id=${encodeURIComponent(id)}`)}>{correctedCount ? "查看纠正内容和依据" : "查看核实依据"} →</button>
-    </div>}
-    {detail.reading_recipe && <section className="adm-panel adm-section-head">
-      <div><strong>{reading ? "AI 整理稿" : "原始生成稿"}</strong>
-        <p className="adm-muted">{reading ? (fromBook ? "已按书页整理，用量与步骤可对照原书摘图。编辑和审核仍以原稿为准。" : "已按字幕提炼。用量与步骤请对照原视频，编辑和审核仍以原稿为准。") : "这里保留了最初生成的内容。"}</p>
+    <div className="adm-detail-topline">
+      <button className="adm-text-button" onClick={returnToLibrary}>← 返回菜谱库</button>
+      <div className="adm-actions">
+        <KitchenTimers deviceId="admin" newId={newUuid} register={showTimers}/>
+        {!hidden && <button className="adm-btn" onClick={() => setEditing("")}>修改最终版</button>}
+        {view === preferred && <button className="adm-btn primary" disabled={!recipe.steps?.length || hidden}
+          onClick={() => setCooking(true)}>{progress ? "继续烹饪" : "开始烹饪"}</button>}
       </div>
-      <button type="button" className="adm-btn secondary" onClick={() => { setOriginal(!original); setStepIndex(0); setCooking(false); setMultiplier(1); }}>{reading ? "查看原稿" : "查看整理稿"}</button>
-    </section>}
-    {!detail.reading_recipe && detail.recipe.extraction_method === 'rule' && <section className="adm-notice">这份口播稿尚未整理。 <button className="adm-text-button" onClick={() => navigate(`/tasks?create=review&mode=reading&recipe_ids=${encodeURIComponent(id)}`)}>整理标题、用料与步骤</button></section>}
-    {detail.quality && <details className="adm-panel"><summary>原稿质量 {detail.quality.score} 分 · {detail.quality.summary}</summary>
-      <p className="adm-muted">{fromBook ? "用量、温度和时长请以原书为准。" : "检查字幕可读性、用量、步骤与配图等。用量、时长和火候请以原视频为准。"}</p>
-      <ul>{detail.quality.issues.map((issue, index) => <li key={index}>{issue.message}</li>)}</ul></details>}
-    {sourceUrl && <button className="adm-text-button" onClick={() => navigate(`/settings?link_only=${encodeURIComponent(sourceUrl)}`)}>将此视频标记为仅保留链接</button>}
-    <div className="adm-detail-topline"><button className="adm-text-button" onClick={returnToLibrary}>← 返回菜谱库</button><div className="adm-actions"><button className="adm-btn" onClick={() => navigate(`/recipes/${encodeURIComponent(id)}/edit`)}>编辑菜谱</button><button className="adm-btn primary" disabled={!recipe.steps?.length} onClick={() => setCooking(!cooking)}>{cooking ? "退出烹饪模式" : "开始烹饪"}</button></div></div>
-    <section className="adm-detail-hero"><div className="adm-detail-hero-copy"><span className="adm-eyebrow">{recipe.category || "MY RECIPE"}{recipe.cuisine && recipe.cuisine !== "未分类" ? ` / ${recipe.cuisine}` : ""}</span><h1>{recipe.title}</h1><p className="adm-muted">来自 {recipe.creator_name || recipe.uploader || "我的厨房收藏"}</p><div className="adm-actions">{recipe.total_time && <span className="adm-badge">◷ {recipe.total_time}</span>}{recipe.servings && <span className="adm-badge">{recipe.servings}</span>}{recipe.difficulty && <span className="adm-badge">{recipe.difficulty}</span>}{detail.visibility?.hidden && <span className="adm-badge warning">已隐藏</span>}</div><div className="adm-tags">{recipe.tags?.map(tag => <span key={tag}>#{tag}</span>)}</div>{sourceUrl && <a className="adm-text-button" href={sourceUrl} target="_blank" rel="noreferrer">查看原视频 ↗</a>}</div>{detail.cover_url && <img className="adm-detail-cover" src={detail.cover_url} alt={`${recipe.title}成品图`}/>}</section>
-    {cooking && step && <section className="adm-cooking-focus" aria-label="烹饪模式"><div className="adm-section-head"><span className="adm-eyebrow">现在做到第 {stepIndex + 1} / {recipe.steps?.length} 步</span><button className="adm-text-button" onClick={() => setCooking(false)}>退出聚焦</button></div><h2>{step.title || `第 ${stepIndex + 1} 步`}</h2>
-      {!reading && !stepCorrection && !verifications[`steps:${stepIndex}`] && detail.pending_item_ids?.includes(`steps:${stepIndex}`) && <p className="adm-notice">原稿中的这一步仍待核对。</p>}
-      <FrameNotes className="adm-notice" scaled={multiplier !== 1} notes={reading ? [] :
-        detail.frame_notes?.filter(note => note.items.includes(`steps:${stepIndex}`))}/>
-      {!reading && <TranscriptNotes notes={detail.transcript_notes} item={`steps:${stepIndex}`} source={recipe.source_url}
-        className="adm-notice" scaled={multiplier !== 1}/>}
-      {stepCorrection ? <CorrectedStep step={step} correction={stepCorrection} multiplier={multiplier}/> : <>
-        <p>{step.action}</p>{(step.heat || step.duration) && <p className="adm-muted">{[step.heat, step.duration].filter(Boolean).join(" · ")}</p>}{step.tips && <p className="adm-step-tip">{step.tips}</p>}</>}
-      <StepImages recipe={recipe} images={images.filter(item => item.index === stepIndex)} index={stepIndex}/><div className="adm-actions"><button className="adm-btn" disabled={stepIndex === 0} onClick={() => setStepIndex(value => value - 1)}>← 上一步</button><button className="adm-btn primary" disabled={stepIndex === recipe.steps!.length - 1} onClick={() => setStepIndex(value => value + 1)}>下一步 →</button></div></section>}
-    <div className="adm-detail-layout"><div className="adm-detail-main"><RecipeContents key={reading ? "reading" : "original"} recipe={recipe} info={original ? detail.original_dish_info : detail.dish_info} images={images} multiplier={multiplier} frameNotes={detail.frame_notes} transcriptNotes={detail.transcript_notes} pendingIds={detail.pending_item_ids} review={detail.review}/></div><aside className="adm-detail-aside"><section className="adm-panel"><h2>这次做多少</h2><label className="adm-field">用量倍率<select value={multiplier} onChange={event => setMultiplier(Number(event.target.value))}>{[0.5, 1, 1.5, 2, 3, 4].map(value => <option key={value} value={value}>{value} 倍{value === 1 ? " · 原菜谱" : ""}</option>)}</select></label><p className="adm-muted">勾选已准备好的食材，再从第一步慢慢开始。</p></section><section className="adm-panel"><h2>完善这道菜</h2><div className="adm-detail-tools"><button onClick={() => navigate(`/review?id=${encodeURIComponent(id)}`)}>核对菜谱与来源 <span>→</span></button><button onClick={() => navigate(`/review?id=${encodeURIComponent(id)}&tab=cover`)}>确认或手工选择封面 <span>→</span></button><button onClick={() => task("frames")}>AI 挑选成品特写 <span>↗</span></button><button onClick={() => navigate(`/tasks?create=frames&mode=generate&recipe_ids=${encodeURIComponent(id)}`)}>AI 生成示意封面 <span>↗</span></button><button onClick={() => task("dish-info")}>AI 补充菜品介绍 <span>↗</span></button><button onClick={() => task("review")}>AI 审核这道菜 <span>↗</span></button><button onClick={() => navigate(`/recipes/${encodeURIComponent(id)}/tools`)}>AI 优化、二次分析与步骤图片 <span>→</span></button></div>{detail.frame_candidate?.status === "ok" && <p className="adm-notice">已有 AI 候选特写，可到封面审核查看与裁剪。</p>}</section><div className="adm-recipe-aside-note">每一道好菜，<br/>都是值得保留的日常。</div></aside></div>
+    </div>
+    {message && <div className="adm-notice" role="status">{message}</div>}
+    <section className="adm-detail-hero">
+      <div className="adm-detail-hero-copy">
+        <span className="adm-eyebrow">{[recipe.category, recipe.cuisine && recipe.cuisine !== "未分类" && recipe.cuisine].filter(Boolean).join(" · ")}</span>
+        <h1>{recipe.title}</h1>
+        <p className="adm-muted">{recipe.creator_name || recipe.uploader || "我的厨房收藏"}{sourceUrl && <>　<a className="adm-text-button" href={sourceUrl} target="_blank" rel="noreferrer">查看原视频 ↗</a></>}</p>
+        <div className="adm-actions">
+          {recipe.total_time && <span className="adm-badge">◷ {recipe.total_time}</span>}
+          {recipe.servings && <span className="adm-badge">{recipe.servings}</span>}
+          {recipe.difficulty && <span className="adm-badge">{recipe.difficulty}</span>}
+          {hidden && <span className="adm-badge warning">已隐藏</span>}
+          {view === preferred && !conflicts && assessment && <span className={"adm-badge " + (reference ? "warning" : "success")}>
+            {final ? "底稿" : ""}{reference ? "仅供参考" : "可照做"}</span>}
+          {conflicts ? <span className="adm-badge warning">底稿有更新</span> : null}
+          {final && <span className="adm-badge">我的修改 · 第 {final.kitchen_edition} 版</span>}
+        </div>
+        {!hidden && <OwnerPreference large id={id} title={recipe.title} initial={detail.preference}/>}
+        <div className="adm-tags">{recipe.tags?.map(tag => <span key={tag}>#{tag}</span>)}</div>
+      </div>
+      {detail.cover_url && <img className="adm-detail-cover" src={detail.cover_url} alt={recipe.title + "成品图"}/>}
+    </section>
+    {view !== preferred && <div className="adm-notice">正在对照{view === "original" ? "原始生成稿" : "AI 整理稿"}。修改和烹饪以{detail.final_recipe ? "家用版" : "整理稿"}为准。{" "}
+      <button className="adm-text-button" onClick={() => { setVersion(undefined); setMultiplier(1); }}>返回最终版 →</button>
+    </div>}
+    {warning && view === preferred && <div className="adm-notice">{warning} <button className="adm-text-button" onClick={review}>核对来源 →</button></div>}
+    <div className="adm-detail-layout">
+      <div className="adm-detail-main">
+        <RecipeContents key={view} recipe={recipe} info={original ? detail.original_dish_info : detail.dish_info}
+          images={images} multiplier={multiplier} frameNotes={final ? [] : detail.frame_notes} transcriptNotes={final ? [] : detail.transcript_notes}
+          pendingIds={final ? [] : detail.pending_item_ids} review={final ? undefined : detail.review}/>
+      </div>
+      <aside className="adm-detail-aside">
+        <section className="adm-panel"><h2>这次做多少</h2>
+          <label className="adm-field">用量倍率<select value={multiplier} onChange={event => setMultiplier(Number(event.target.value))}>
+            {[0.5,1,1.5,2,3,4].map(value => <option key={value} value={value}>{value} 倍{value === 1 && " · 原菜谱"}</option>)}
+          </select></label>
+        </section>
+        <PracticePanel key={practice?.at} detail={detail} seed={practice?.seed} saved={() => saved("心得已保存")} edit={setEditing}/>
+        <details className="adm-panel adm-evidence-fold">
+          <summary>版本对照与来源记录{correctedCount > 0 && " · AI 已纠正 " + correctedCount + " 项"}{verifiedCount > 0 && " · AI 已核实 " + verifiedCount + " 项"}{detail.review?.needs_confirmation && " · 仍有待核实内容"}</summary>
+          {(detail.reading_recipe || detail.final_recipe) && <div className="adm-actions" aria-label="切换菜谱版本">
+            {versions.map(([key, name]) => (key === "original" || (key === "final" ? detail.final_recipe : detail.reading_recipe)) &&
+              <button key={key} className="adm-btn small" aria-pressed={view === key} onClick={() => { setVersion(key); setMultiplier(1); }}>{name}</button>)}
+          </div>}
+          <CookingAssessment assessment={assessment} reading={reading}/>
+          <div className="adm-actions">
+            <button className="adm-text-button" onClick={review}>核对原稿、纠正内容和依据 →</button>
+            <button className="adm-text-button" onClick={() => navigate("/recipes/" + path + "/edit")}>编辑原稿</button>
+            {sourceUrl && <button className="adm-text-button" onClick={() => navigate("/settings?link_only=" + encodeURIComponent(sourceUrl))}>将此视频标记为仅保留链接</button>}
+          </div>
+          {detail.quality && <details><summary>原稿质量 {detail.quality.score} 分 · {detail.quality.summary}</summary>
+            <ul>{detail.quality.issues.map((issue,i) => <li key={i}>{issue.message}</li>)}</ul></details>}
+        </details>
+        <details className="adm-panel adm-evidence-fold"><summary>更多整理工具</summary>
+          <div className="adm-detail-tools">
+            <button onClick={() => navigate("/tasks?create=review&mode=final&recipe_ids=" + path)}>AI 整理做法并检查 <span>↗</span></button>
+            <button onClick={() => navigate("/review?id=" + path + "&tab=cover")}>确认或手工选择封面 <span>→</span></button>
+            <button onClick={() => task("frames")}>AI 挑选成品特写 <span>↗</span></button>
+            <button onClick={() => navigate("/tasks?create=frames&mode=generate&recipe_ids=" + path)}>AI 生成示意封面 <span>↗</span></button>
+            <button onClick={() => task("dish-info")}>AI 补充菜品介绍 <span>↗</span></button>
+            <button onClick={() => navigate("/recipes/" + path + "/tools")}>AI 优化、二次分析与步骤图片 <span>→</span></button>
+          </div>
+          {detail.frame_candidate?.status === "ok" && <p className="adm-notice">已有 AI 候选特写，可到封面审核查看与裁剪。</p>}
+        </details>
+      </aside>
+    </div>
+    {editing !== undefined && <FinalEditor id={id} seed={editing} close={() => setEditing(undefined)}
+      saved={() => { setEditing(undefined); saved("最终版已保存，已同步到菜单。"); }}/>}
+    {cooking && !!recipe.steps?.length && <CookMode recipe={cookingDocument(id, recipe)} initial={progress} multiplier={multiplier}
+      timers={preset => showTimers.current(preset)} warning={warning}
+      image={index => <StepImages recipe={recipe} images={images} index={index}/>}
+      remember={next => {
+        setProgress(next);
+        try { if (next) sessionStorage.setItem(progressKey, JSON.stringify(next)); else sessionStorage.removeItem(progressKey); }
+        catch { /* In-memory progress still works. */ }
+      }} log={detail.practices?.[0]?.notes} close={() => setCooking(false)}
+      finish={seed => { setCooking(false); setPractice({ seed, at: Date.now() }); }}/>}
   </div>;
 }

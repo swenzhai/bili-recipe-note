@@ -111,22 +111,24 @@ export function TranscriptNotes({ notes, source, className, scaled = false, item
   </section>;
 }
 
-export function ReadingNotes({ points, book, scaled, className }: {
+export function ReadingNotes({ points, book, scaled, className, collapsed }: {
+  collapsed?: boolean;
   points?: string[]; book?: boolean; scaled?: boolean; className?: string;
 }) {
   if (!points?.length) return null;
-  return <details open className={className}>
+  return <details open={!collapsed} className={className}>
     <summary>整理稿说明（{points.length}） · 对照{book ? "原书" : "原片"}</summary>
     {scaled && <small>这里的用量仍按原配方列出，未随份量调整。</small>}
     <ul>{points.map((point, index) => <li key={index}><EvidenceText text={point}/></li>)}</ul>
   </details>;
 }
 
-export function RecipeContent({ recipe, renderImage }: { recipe: Recipe; renderImage?: (digest: string, alt: string) => ReactNode }) {
+export function RecipeContent({ recipe, renderImage, compact, editAmount }: {
+  compact?: boolean; editAmount?: (field: string) => void; recipe: Recipe; renderImage?: (digest: string, alt: string) => ReactNode }) {
   const issues = originalIssues(recipe, recipe.pending_item_ids);
-  const info = Boolean(recipe.reading_suggestion) === Boolean(recipe.dish_info?.based_on_reading || recipe.dish_info?.checked_for_reading) ? recipe.dish_info : undefined;
+  const info = !recipe.kitchen_edition && Boolean(recipe.reading_suggestion) === Boolean(recipe.dish_info?.based_on_reading || recipe.dish_info?.checked_for_reading) ? recipe.dish_info : undefined;
   const names = (recipe.ingredients || []).map(item => item.name).filter(Boolean);
-  const summary = info?.summary || (!recipe.reading_suggestion && recipe.summary) || (names.length ? `主要用料：${names.join("、")}。` : "这道菜暂时没有单独的介绍，可查看下方做法。");
+  const summary = info?.summary || (!recipe.kitchen_edition && !recipe.reading_suggestion && recipe.summary) || (names.length ? `主要用料：${names.join("、")}。` : "这道菜暂时没有单独的介绍，可查看下方做法。");
   const method = info?.method || (recipe.steps || []).map(step => step.title || step.action).filter(Boolean).slice(0, 4).join(" → ");
   const source = safeSourceUrl(recipe.source_url);
   const images = (recipe.steps || []).map((step, index) => {
@@ -161,14 +163,17 @@ export function RecipeContent({ recipe, renderImage }: { recipe: Recipe; renderI
     {!recipe.reading_suggestion && <TranscriptNotes notes={recipe.transcript_notes} source={source} className="dishTips"/>}
     {issues.all && <p className="dishTips">原稿的用料和步骤均待核对，请以{recipe.source_url?.startsWith("pdf:") ? "原书" : "原视频"}为准。</p>}
     {recipe.reading_suggestion && <section className="dishTips">
-      <strong>AI 整理稿</strong>
-      <ReadingNotes key={recipe.id} points={recipe.uncertain_points} book={recipe.source_url?.startsWith("pdf:")}/>
+      <strong>{recipe.kitchen_edition ? "底稿说明" : "AI 整理稿"}</strong>
+      <ReadingNotes collapsed={compact} key={recipe.id} points={recipe.uncertain_points} book={recipe.source_url?.startsWith("pdf:")}/>
     </section>}
+    <details className="dishAbout" open={!compact}>
+      <summary>简介和做法概览</summary>
     <section className="dishIntroduction" aria-labelledby="dish-introduction-heading">
       <h2 id="dish-introduction-heading">菜品简介</h2><p>{summary}</p>
       {method && <><h3>做法概览</h3><p>{method}</p></>}
       {(info?.summary || info?.method) && <small className="informationSource">{info.checked_for_reading ? "AI 已对照当前整理稿核对这份介绍。" : info.source_note || "AI 根据本菜谱整理，详细用料与步骤见下方。"}</small>}
     </section>
+    </details>
     <section className="dishIngredients" aria-labelledby="dish-ingredients-heading">
       <h2 id="dish-ingredients-heading">用料</h2>
       <div className="ingredientGroups">{([['主要食材', 'ingredients'], ['调料', 'seasonings']] as const).map(([label, key]) => recipe[key]?.length ? <div key={key}><h3>{label}</h3><ul>{recipe[key].map((item, index) => {
@@ -177,7 +182,8 @@ export function RecipeContent({ recipe, renderImage }: { recipe: Recipe; renderI
           {issues.items.has(`${key}:${index}`) && <small className="needsCheck">待核对</small>}
           {(item.stage || item.note) && <small className="ingredientNote">{[item.stage, item.note].filter(Boolean).join(" · ")}</small>}
         </span>
-          {amount && <b title={item.amount !== amount ? item.amount : undefined}>{amount}</b>}</li>;
+          {editAmount ? <button className="amountEdit" aria-label={"修改" + item.name + "用量"} onClick={() => editAmount(key + index)}>
+            {amount || "记用量"} <small>↗</small></button> : amount && <b title={item.amount !== amount ? item.amount : undefined}>{amount}</b>}</li>;
       })}</ul></div> : null)}</div>
       {!recipe.ingredients?.length && !recipe.seasonings?.length && <p className="hint">这道菜暂时没有用料清单。</p>}
       {Boolean(recipe.tools?.length) && <p className="dishTools">工具：{recipe.tools!.join("、")}</p>}

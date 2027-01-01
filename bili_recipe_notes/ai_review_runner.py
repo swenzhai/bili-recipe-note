@@ -18,6 +18,7 @@ from pathlib import Path
 from typing import Any, Callable
 
 from .ai_review import _now, review_recipe
+from .ai_finalize import finalize, needs_finalization
 from .ai_cover_review import load_cover_review, save_cover_review
 from .ai_cooking_review import load_cooking_review, save_cooking_review
 from .ai_corrections import corrections_applied, save_corrections
@@ -321,6 +322,8 @@ def start_ai_review_batch(
     retry_failed: bool = False,
     folders: list[str | Path] | None = None,
     reading: bool = False,
+    kitchen_finalize: bool = False,
+    check_images: bool = False,
     reading_revisions: dict[str | Path, dict] | None = None,
     prepared_reviews: dict[str | Path, dict] | None = None,
     cover_reviews: dict[str | Path, dict] | None = None,
@@ -333,6 +336,11 @@ def start_ai_review_batch(
     **llm_options: Any,
 ) -> dict:
     root = _root(out_dir)
+    if type(kitchen_finalize) is not bool or type(check_images) is not bool or (check_images and not kitchen_finalize):
+        raise ValueError("画面核对仅用于 AI 整理做法")
+    if kitchen_finalize and (reading or any(v is not None for v in (
+            correction_reviews, cooking_reviews, prepared_reviews, cover_reviews, reading_revisions))):
+        raise ValueError("AI 整理做法须独立执行")
     if correction_reviews is not None:
         if (reading or folders is not None or prepared_reviews is not None or reading_revisions is not None
                 or cover_reviews is not None or cooking_reviews is not None or retry_failed or not correction_reviews):
@@ -361,8 +369,8 @@ def start_ai_review_batch(
             raise ValueError('仅明确指定的整理建议可使用画面核对修订')
         reading_revisions = {_folder(root, path): revision for path, revision in reading_revisions.items()}
         folders = list(reading_revisions)
-    if type(reading) is not bool or type(workers) is not int or not 1 <= workers <= (8 if reading else 1):
-        raise ValueError('仅整理建议支持 1 到 8 个并发任务')
+    if type(reading) is not bool or type(workers) is not int or not 1 <= workers <= (8 if reading else 3 if kitchen_finalize else 1):
+        raise ValueError('仅整理建议支持 1 到 8 个并发任务，整理做法支持 1 到 3 个')
     if reading and folders is None:
         raise ValueError('请指定需要整理的菜谱')
     if provider not in SUPPORTED_LLM_PROVIDERS - {"none"}:
@@ -395,13 +403,15 @@ def start_ai_review_batch(
             latest: dict[str, str] = {}
             for batch in batches:
                 if (batch.get('cover_review') or batch.get('cooking_review') or batch.get('correction_review')
-                        or batch.get('reading', False) != reading):
+                        or batch.get('reading', False) != reading or batch.get('kitchen_finalize', False) != kitchen_finalize):
                     continue
                 for item in batch["items"]:
                     latest.setdefault(item["folder"], item["status"])
             candidates = [path for path in candidates if latest.get(path.relative_to(root).as_posix()) == "failed"]
             only_pending = False
-        if only_pending and correction_reviews:
+        if kitchen_finalize:
+            candidates = [path for path in candidates if needs_finalization(path, revisit=not only_pending)]
+        elif only_pending and correction_reviews:
             candidates = [path for path in candidates if not corrections_applied(path, correction_reviews[path])]
         elif only_pending:
             existing = (load_cooking_review if cooking_reviews else load_cover_review if cover_reviews
@@ -420,6 +430,8 @@ def start_ai_review_batch(
             "pid": None, "process_start_id": None, "current_folder": None,
             "items": [{"folder": path.relative_to(root).as_posix(), "status": "pending", "error": None} for path in candidates],
         }
+        if kitchen_finalize:
+            state.update(kitchen_finalize=True, check_images=check_images)
         if reading_revisions:
             for item, path in zip(state['items'], candidates):
                 item['reading_revision'] = reading_revisions[path]
@@ -581,8 +593,12 @@ def run_ai_review_batch(out_dir: str | Path, batch_id: str, run_token: str) -> d
         try:
             item = state['items'][pending]
             folder = _folder(root, name, allow_raw='prepared_review' in item and not reading)
-            if state["only_pending"] and (corrections_applied(folder, item['correction_review'])
-                                           if state.get('correction_review') else existing(folder) is not None):
+            if state.get("kitchen_finalize"):
+                skip = not needs_finalization(folder, revisit=not state["only_pending"])
+            else:
+                skip = state["only_pending"] and (corrections_applied(folder, item['correction_review'])
+                                                   if state.get('correction_review') else existing(folder) is not None)
+            if skip:
                 result = {"status": "skipped", "error": None, "error_kind": None}
             else:
                 for retry_index in range(state.get("max_attempts", 3)):
@@ -593,7 +609,11 @@ def run_ai_review_batch(out_dir: str | Path, batch_id: str, run_token: str) -> d
                                          "run_token": run_token})
                     _update(root, batch_id, attempt_start)
                     try:
-                        if state.get('correction_review'):
+                        details = {}
+                        if state.get("kitchen_finalize"):
+                            review, details = finalize(folder, provider=state["provider"],
+                                                       check_images=state["check_images"], **state["llm_options"])
+                        elif state.get('correction_review'):
                             review = save_corrections(folder, item['correction_review'], provider=state['provider'])
                         elif state.get('cooking_review'):
                             review = save_cooking_review(folder, item['cooking_review'], provider=state['provider'])
@@ -622,7 +642,7 @@ def run_ai_review_batch(out_dir: str | Path, batch_id: str, run_token: str) -> d
                     else:
                         result = {"status": "completed", "error": None, "error_kind": None,
                                   "classification": review["classification"], "review_status": review["status"],
-                                  "visibility": review["visibility"]}
+                                  "visibility": review["visibility"], **details}
                         if state.get('cover_review'):
                             result['cover_verdict'] = review['cover_review']['verdict']
                         if state.get('cooking_review'):

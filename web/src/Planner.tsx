@@ -5,6 +5,7 @@ import type { Meal, Recipe } from './sync';
 import './planning.css';
 
 type Props = {
+  preference: (id: string) => import('./kitchen').Meta;
   recipes: Recipe[]; request: typeof fetch; server: string; token: string; canOrder: boolean;
   open: (id: string) => void; order: (id: string) => void; dirty: boolean; setDirty: (dirty: boolean) => void;
 };
@@ -15,7 +16,7 @@ function dateLabel(start: string, offset: number) {
   return date.toLocaleDateString('zh-CN', { weekday: 'short', month: 'numeric', day: 'numeric' });
 }
 
-export default function Planner({ recipes, request, server, token, canOrder, open, order, dirty, setDirty }: Props) {
+export default function Planner({ preference, recipes, request, server, token, canOrder, open, order, dirty, setDirty }: Props) {
   const [plan, setPlan] = useState<Household>();
   const [history, setHistory] = useState<Meal[]>([]);
   const [message, setMessage] = useState('');
@@ -65,8 +66,13 @@ export default function Planner({ recipes, request, server, token, canOrder, ope
     return () => { clearTimeout(timer); controller.abort(); };
   }, [avoid, server, token, latestRevision, recipes.length]);
   const ranked = useMemo(() => plan ? suggest(recipes, plan, history, recipeOrderCategories,
-    checked?.avoid === avoid ? checked.revisions : undefined) : [], [recipes, plan, history, avoid, checked]);
-  const byId = useMemo(() => new Map(ranked.map(item => [item.recipe.id, item])), [ranked]);
+    checked?.avoid === avoid ? checked.revisions : undefined, preference) : [], [recipes, plan, history, avoid, checked, preference]);
+  // Keep explicitly chosen dishes visible even when their rating changes. The same avoid checks still apply.
+  const byId = useMemo(() => {
+    const chosen = new Set(plan?.days.flat());
+    return new Map((plan ? suggest(recipes.filter(item => chosen.has(item.id)), plan, history, recipeOrderCategories,
+      checked?.avoid === avoid ? checked.revisions : undefined, preference, true) : []).map(item => [item.recipe.id, item]));
+  }, [recipes, plan, history, avoid, checked, preference]);
   if (!plan) return <section><p>{message || '正在载入家庭计划…'}</p>{!busy && <button onClick={() => void sync(false)}>重新载入</button>}</section>;
   const change = (patch: Partial<Household>) => { setPlan({ ...plan, ...patch }); setDirty(true); setMessage(''); };
   const editMember = (index: number, patch: Partial<Member>) => change({ members: plan.members.map((member, key) => key === index ? { ...member, ...patch } : member) });
@@ -86,7 +92,7 @@ export default function Planner({ recipes, request, server, token, canOrder, ope
         {plan.members.map((member, index) => <div key={index} className="memberFields">
           <label><input type="checkbox" checked={member.attending} onChange={event => editMember(index, { attending: event.target.checked })}/> 参加用餐</label>
           {([['name', '称呼'], ['likes', '喜欢'], ['dislikes', '不喜欢'], ['avoid', '过敏或忌口']] as const).map(([key, label]) => <label key={key}>{label}<input maxLength={key === 'name' ? 40 : 300} value={member[key]} onChange={event => editMember(index, { [key]: event.target.value })}/></label>)}
-          <button onClick={() => change({ members: plan.members.filter((item, key) => key !== index) })}>移除成员</button>
+          <button onClick={() => change({ members: plan.members.filter((_, key) => key !== index) })}>移除成员</button>
         </div>)}
         <button disabled={plan.members.length >= 24} onClick={() => change({ members: [...plan.members, { name: '', attending: true, likes: '', dislikes: '', avoid: '' }] })}>添加成员</button>
       </details>
@@ -111,7 +117,7 @@ export default function Planner({ recipes, request, server, token, canOrder, ope
       <div className="weekStrip">{plan.days.map((ids, index) => <button key={index} aria-pressed={index === day} onClick={() => setDay(index)}>{dateLabel(plan.start, index)}<br/>{ids.length} 道</button>)}</div>
       {selected.map((id, index) => <div className="planRow" key={index}>
         <button className="planTitle" disabled={!byId.has(id)} onClick={() => open(id)}>{byId.get(id)?.recipe.title || '已下架、未同步或与忌口冲突'}</button>
-        <button onClick={() => updateDay(selected.filter((value, key) => index !== key))}>移除</button></div>)}
+        <button onClick={() => updateDay(selected.filter((_, key) => index !== key))}>移除</button></div>)}
       {!selected.length && <p>从推荐中选择想吃的菜，加入这一天。</p>}
     </section>
     <section><h2>一周采购清单</h2><small>每道按原配方一份累计，已备材料仍需核对余量。</small>

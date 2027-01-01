@@ -28,11 +28,11 @@ class AdminRoute(APIRoute):
 
 
 def create_admin_router(store, indexer):
-    from . import admin_curation, admin_library, admin_menu, admin_recipe_tools, admin_review, admin_settings, admin_tasks
+    from . import admin_curation, admin_library, admin_menu, admin_recipe_tools, admin_review, admin_settings, admin_tasks, kitchen
 
     context = AdminContext(store, indexer)
     router = APIRouter(prefix="/api/admin/v1", dependencies=[Depends(require_admin_request)])
-    for module in (admin_library, admin_review, admin_tasks, admin_settings, admin_curation, admin_recipe_tools, admin_menu):
+    for module in (admin_library, kitchen, admin_review, admin_tasks, admin_settings, admin_curation, admin_recipe_tools, admin_menu):
         routes = module.create_router(context)
         for route in routes.routes:
             if isinstance(route, APIRoute):

@@ -42,7 +42,8 @@ export function createMenuIndex(normalize: (text: string) => string) {
   return (recipe: Recipe) => {
     const cached = entries.get(recipe);
     if (cached) return cached;
-    const entry = { categories: recipeOrderCategories(recipe), search: normalize(recipeSearchText(recipe)) };
+    const entryCategories = recipeOrderCategories(recipe);
+    const entry = { categories: entryCategories, search: normalize([recipeSearchText(recipe), ...entryCategories].join(" ")) };
     entries.set(recipe, entry);
     return entry;
   };

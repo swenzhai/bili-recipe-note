@@ -720,3 +720,94 @@ def test_creator_worker_entrypoint_dispatch(monkeypatch):
     assert cli.main() == 0
     assert ui_launcher.main() == 0
     assert seen == [["/synthetic", "creator-1234567890abcdef", "token"]] * 2
+
+
+def test_paged_history_rechecks_actual_files_and_retains_failed_jobs(setup):
+    first = create_batch_state(["BV13p411d7oQ"], {"out": str(setup.root)}, project_root=setup.project)
+    item = first.items[0]
+    item.status = item.stages["recipe"].status = "failed"
+    item.finished_at = "2026-01-01T01:00:00Z"
+    save_batch_state(first, setup.project)
+    later, folder = completed_generation(setup)
+    later.items[0].finished_at = "2026-01-02T01:00:00Z"
+    save_batch_state(later, setup.project)
+    target = "/api/admin/v1/tasks"
+    page = setup.client.get(target + "?limit=1").json()
+    assert page["all"] == page["total"] == 2 and len(page["items"]) == 1
+    assert setup.client.get(target + "?limit=1&offset=1").json()["items"][0]["id"] != page["items"][0]["id"]
+    assert not setup.client.get(target + "?scope=attention").json()["items"]
+    (retained,) = setup.client.get(target + "?scope=superseded").json()["items"]
+    assert retained["failed"] == retained["resolved_later"] == 1
+    assert retained["id"] == first.batch_id and retained["status"] == "completed_with_errors"
+    detail = setup.client.get(target + "/generation/" + first.batch_id).json()
+    assert detail["items"][0]["resolved_by"] == later.batch_id
+    # A different part, missing evidence or an older success cannot dismiss this failure.
+    later.items[0].url += "?p=2"
+    save_batch_state(later, setup.project)
+    assert setup.client.get(target + "?scope=attention").json()["items"]
+    later.items[0].url = item.url
+    later.items[0].finished_at = "2025-01-01T01:00:00Z"
+    save_batch_state(later, setup.project)
+    assert setup.client.get(target + "?scope=attention").json()["items"]
+    later.items[0].finished_at = "2026-01-03T01:00:00Z"
+    save_batch_state(later, setup.project)
+    (folder / "recipe.json").write_bytes(b"bad")
+    assert setup.client.get(target + "?scope=attention").json()["items"][0]["id"] == first.batch_id
+
+
+def test_completed_review_summary_cache_invalidates_on_replace_or_removal(setup, monkeypatch):
+    from bili_recipe_notes import task_history
+
+    entry = tasks.reviews.start_ai_review_batch(setup.root, provider='local', create_only=True)
+    for item in entry["items"]:
+        item["status"] = "completed"
+    entry["status"] = "completed"
+    tasks.reviews._write(setup.root, entry)
+    monkeypatch.setattr(task_history, "fingerprint_is_stable", lambda _: True)
+    read = tasks.reviews._current_state
+    calls = []
+
+    def track(*args):
+        calls.append(args)
+        return read(*args)
+
+    monkeypatch.setattr(tasks.reviews, "_current_state", track)
+    endpoint = "/api/admin/v1/tasks"
+    for _ in range(2):
+        assert len(setup.client.get(endpoint).json()["items"]) == 1
+        assert not setup.client.get(endpoint + "?active_only=true").json()["items"]
+    assert len(calls) == 1
+    entry["items"][0]["status"] = "failed"
+    entry["status"] = "completed_with_errors"
+    tasks.reviews._write(setup.root, entry)
+    assert setup.client.get(endpoint + "?scope=attention").json()["items"][0]["failed"] == 1
+    assert len(calls) == 2
+    tasks.reviews._state_path(setup.root, entry["batch_id"]).unlink()
+    assert not setup.client.get(endpoint).json()["items"]
+
+
+def test_creator_previews_are_scoped_and_direct_input_runs_only_unfinished_sources(setup, monkeypatch):
+    from bili_recipe_notes import admin_full_refresh
+
+    completed_generation(setup)
+    creator = setup.project / "data/creators/10-chef"
+    atomic_write_json(creator / "creator.json", {"uid": "10", "uploader": "测试作者"})
+    (creator / "video_links.txt").write_text("BV13p411d7oQ\nBV1newnewnew\nBV1nonrecipe\n", encoding="utf8")
+    setup.ctx.store.set_video_classifications(["https://www.bilibili.com/video/BV1nonrecipe"], "non_recipe")
+    response = setup.client.get("/api/admin/v1/creators?compact=true&pending=true")
+    assert response.is_success, response.text
+    info = response.json()
+    assert info["missing"] == info["items"][0]["missing"] == 1
+    assert "urls" not in info["items"][0] and "additions" not in info["items"][0]
+    result = setup.client.get("/api/admin/v1/creators?pending=true").json()
+    assert result["items"][0]["additions"] == ["https://www.bilibili.com/video/BV1newnewnew"]
+    assert setup.client.post("/api/admin/v1/tasks/full-refresh", json={"urls": []}).status_code == 422
+    calls = []
+    def record(root, out, *, input_urls):
+        calls.append(admin_full_refresh.missing_urls(input_urls, out, setup.ctx.store))
+        return dict(id="full-test", kind="full-refresh", status="queued")
+    monkeypatch.setattr(admin_full_refresh, "start_task", record)
+    response = setup.client.post("/api/admin/v1/tasks/full-refresh", json={
+        "urls": ["BV13p411d7oQ", "BV1otherxxxx", "BV1otherxxxx", "BV1nonrecipe"]})
+    assert response.is_success
+    assert calls == [["https://www.bilibili.com/video/BV1otherxxxx"]]

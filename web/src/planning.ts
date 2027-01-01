@@ -20,7 +20,7 @@ function supplies(recipe: Recipe) {
   return [...(recipe.ingredients || []), ...(recipe.seasonings || [])].filter(item => item.name?.trim());
 }
 
-export function suggest(recipes: Recipe[], plan: Household, history: Meal[], categories: (recipe: Recipe) => readonly string[], checked = new Map<string, number>()) {
+export function suggest(recipes: Recipe[], plan: Household, history: Meal[], categories: (recipe: Recipe) => readonly string[], checked = new Map<string, number>(), preference?: (id: string) => { rating: number; wanted: boolean; verdict: string | null; excluded?: boolean }, allowManual = false) {
   const members = plan.members.filter(member => member.attending);
   const avoid = words(plan.avoid, ...members.map(member => member.avoid));
   const likes = words(plan.tastes, ...members.map(member => member.likes));
@@ -28,7 +28,8 @@ export function suggest(recipes: Recipe[], plan: Household, history: Meal[], cat
   const pantry = new Set(words(plan.pantry));
   const recent = new Set(history.slice(0, 5).flatMap(meal => meal.selections.map(selection => selection.recipe_id)));
   return recipes.flatMap(recipe => {
-    if (recipe.published === false) return [];
+    const mine = preference?.(recipe.id);
+    if (recipe.published === false || (!allowManual && (mine?.rating === 1 || mine?.excluded || mine?.verdict === "reference" || recipe.kitchen_conflicts?.length))) return [];
     const names = [...new Set(supplies(recipe).map(item => item.name!.trim()))];
     const text = standardName([recipe.title, recipe.summary, recipe.cuisine, ...(recipe.tags || []), ...names,
       ...(recipe.steps || []).map(step => step.action)].join(' '));
@@ -40,7 +41,8 @@ export function suggest(recipes: Recipe[], plan: Household, history: Meal[], cat
     const disliked = dislikes.some(word => text.includes(word));
     const servings = Number(String(recipe.servings || '').match(/^(\d+)\s*人(?:份)?$/)?.[1]);
     const eaten = recent.has(recipe.id);
-    const score = stock * 6 + liked.length * 3 + Number(recipe.recommended || false)
+    const personal = mine ? ([0, -100, -9, 1, 4, 6][mine.rating] || 0) + Number(mine.wanted) * 2 + Number(mine.verdict === "ready") * 2 : 0;
+    const score = personal + stock * 6 + liked.length * 3 + Number(recipe.recommended || false)
       + (servings === plan.people ? 2 : 0) - Number(eaten) * 6 - Number(disliked) * 10;
     const tags = categories(recipe);
     const role = tags.includes('主食') ? '主食' : tags.some(tag => ['肉类', '海鲜'].includes(tag)) ? '荤菜'
@@ -70,23 +72,42 @@ export function planWeek(ranked: ReturnType<typeof suggest>, people: number) {
 }
 
 export function shoppingList(days: string[][], recipes: Recipe[], pantry: string) {
-  const stock = new Set(words(pantry));
   const byId = new Map(recipes.map(recipe => [recipe.id, recipe]));
-  const groups = new Map<string, Map<string, number>>();
-  for (const id of days.flat()) {
+  const dishes = days.flat().flatMap(id => {
     const recipe = byId.get(id);
-    if (!recipe) continue;
-    for (const item of supplies(recipe)) {
-      const name = standardName(item.name!);
-      const amount = item.amount?.trim() || '未注明';
-      const match = amount.match(/^(\d+(?:\.\d+)?)\s*([a-zA-Z\u4e00-\u9fff]+)$/);
-      const key = match ? `+${match[2]}` : `~${amount}`;
-      const group = groups.get(name) || new Map<string, number>();
-      group.set(key, (group.get(key) || 0) + (match ? Number(match[1]) : 1));
-      groups.set(name, group);
+    return recipe ? [{ recipe, multiple: 1 }] : [];
+  });
+  return mealSupplies(dishes, pantry).map(({ name, stocked, amount, incomplete }) =>
+    ({ name, stocked, amount: amount + (incomplete ? "（另有用量未注明）" : "") }));
+}
+
+export function mealSupplies(dishes: { recipe: Recipe; multiple: number }[], pantry: string) {
+  const stock = new Set(words(pantry));
+  const byName = new Map<string, { spice: boolean; amounts: Map<string, number>; sources: Set<string> }>();
+  for (const { recipe, multiple } of dishes) {
+    if (!(multiple > 0) || !Number.isFinite(multiple)) continue;
+    for (const section of ["ingredients", "seasonings"] as const) {
+      for (const item of recipe[section] || []) {
+        if (!item.name?.trim()) continue;
+        const name = standardName(item.name);
+        const entry = byName.get(name) || { spice: true, amounts: new Map<string, number>(), sources: new Set<string>() };
+        if (section === "ingredients") entry.spice = false;
+        const amount = item.amount?.trim() || "";
+        const match = /^(\d+(?:\.\d+)?)\s*(克|千克|公斤|斤|两|毫升|升|个|颗|片|根|枚|瓣|只|条|杯|茶勺|小勺|大勺|勺|g|ml|l|kg)$/i.exec(amount);
+        const key = match ? "+" + match[2] : "~" + amount;
+        entry.amounts.set(key, (entry.amounts.get(key) || 0) + (match ? Number(match[1]) : 1) * multiple);
+        entry.sources.add([recipe.title, item.stage].filter(Boolean).join(" · "));
+        byName.set(name, entry);
+      }
     }
   }
-  return [...groups].map(([name, group]) => ({ name, stocked: stock.has(name.toLowerCase()),
-    amount: [...group].map(([key, count]) => key.startsWith('+') ? `${Number(count.toFixed(6))}${key.slice(1)}`
-      : key.slice(1) + (count > 1 ? ` × ${count}` : '')).join('、') }));
+  return [...byName].map(([name, entry]) => {
+    const amounts = [...entry.amounts].map(([key, value]) => {
+      if (key === "~") return "";
+      return key[0] === "+" ? Number(value.toFixed(5)) + key.slice(1)
+        : key.slice(1) + (value === 1 ? "" : " × " + Number(value.toFixed(5)));
+    });
+    return { name, stocked: stock.has(name), spice: entry.spice, sources: [...entry.sources],
+      amount: amounts.filter(Boolean).join("、"), incomplete: amounts.length > 1 && amounts.includes("") };
+  });
 }

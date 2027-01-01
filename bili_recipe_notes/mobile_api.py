@@ -24,6 +24,7 @@ from .mobile_sync import (
 )
 from .branding import branding_payload, configured_logo_path
 from .config import load_config
+from . import kitchen
 from .indexing_service import RecipeIndexSupervisor
 from .household import Household, load_household, save_household
 from .access_control import AccessControl, create_access_router
@@ -155,6 +156,17 @@ def create_app(
             return store.authenticate(authorization.removeprefix("Bearer ").strip())
         except AuthenticationError as exc:
             raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail=str(exc)) from exc
+
+    def profile(request: Request, device: dict[str, Any] = Depends(authenticated_device)):
+        return kitchen.OWNER if access.status(request)["admin_authenticated"] else "device:" + device["id"]
+
+    @app.get("/api/v1/kitchen")
+    def kitchen_state(since: str = "", actor: str = Depends(profile)):
+        return JSONResponse(kitchen.library_state(store, actor, since))
+
+    @app.put("/api/v1/kitchen/{recipe_id}")
+    def set_preference(recipe_id: str, body: kitchen.Preference, actor: str = Depends(profile)):
+        return kitchen.write_preference(store, actor, recipe_id, body)
 
     @app.get("/api/v1/health")
     def health(request: Request) -> dict[str, Any]:

@@ -5,18 +5,27 @@ import base64
 import io
 import re
 import tempfile
+import uuid
 from datetime import datetime
 from pathlib import Path
 from urllib.parse import urlsplit
 
 from fastapi import APIRouter, Body, HTTPException, Request
 from fastapi.responses import FileResponse
+from pydantic import BaseModel, ConfigDict, Field
 
 from .admin_settings import enqueue_settings_operation, register_settings_download, register_settings_operation
 from .branding import configured_logo_path
 from .menu_image import MenuImageOptions, generate_menu_images, menu_image_zip
 from .mobile_sync import ValidationError
 from .sync_snapshot import PAGE_SIZE
+
+
+class PracticeEntry(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+    cooked_on: str = Field(max_length=10)
+    notes: str = Field(min_length=1, max_length=5000)
+    rating: int | None = Field(default=None, ge=1, le=5)
 
 
 def _service(function, *args, **kwargs):
@@ -160,6 +169,13 @@ def create_router(ctx) -> APIRouter:
         credential = ctx.store.issue_pairing_credential(url)
         content = credential.qr_payload()
         return {"payload": content, "expires_at": credential.expires_at, "qr": _qr(content), "base_url": url}
+
+    @router.post("/recipes/{recipe_id}/practice")
+    def add_practice(recipe_id: str, payload: PracticeEntry):
+        ctx.folder(recipe_id)
+        return _service(ctx.store.admin_save_practice_log, {
+            **payload.model_dump(), "id": str(uuid.uuid4()), "recipe_id": recipe_id, "outcome": "success",
+        })
 
     @router.get("/menu/practice")
     def practice(query: str = "", recipe_id: str = "", offset: int = 0, limit: int = 50):

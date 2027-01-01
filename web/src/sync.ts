@@ -18,6 +18,8 @@ export type Recipe = {
   id: string;
   menu_revision?: number;
   viewed_at?: number;
+  kitchen_edition?: number;
+  kitchen_conflicts?: string[];
   summary_only?: boolean;
   cover_source_kind?: string;
   cover_source_label?: string;
@@ -54,7 +56,7 @@ export type Recipe = {
   cover_image_status?: string;
   ingredients?: MenuIngredient[];
   prep_items?: string[];
-  steps?: { title?: string; action?: string; heat?: string; duration?: string; tips?: string; image_sha256?: string; screenshot_page?: number }[];
+  steps?: { title?: string; action?: string; heat?: string; duration?: string; tips?: string; start_time?: number; image_sha256?: string; screenshot_page?: number }[];
   assets?: { sha256: string; kind?: string; step_index?: number }[];
 };
 export type Selection = { order_id: string; device_id: string; device_name: string; recipe_id: string; quantity: number; note: string };
@@ -191,11 +193,11 @@ export function retainDetails(recipes: Recipe[], pinned: string[], meal: Meal | 
   const evict = new Set(ordinary.sort((first, second) => (second.viewed_at || 0) - (first.viewed_at || 0)).slice(limit));
   return recipes.map(item => {
     if (!evict.has(item)) return item;
-    const { id, menu_revision, title, category, total_time, tags, creator_name, uploader, cuisine, summary, ingredients,
+    const { id, menu_revision, kitchen_edition, kitchen_conflicts, title, category, total_time, tags, creator_name, uploader, cuisine, summary, ingredients,
       seasonings, cover_image_sha256, cover_image_status, cover_source_kind, cover_source_label, source_url, difficulty,
       servings, recommended, published, dish_info } = item;
     const compact = (items: Recipe['ingredients']) => items?.map(({ name, amount }) => ({ name, amount }));
-    return { id, menu_revision, title, category, total_time, tags, creator_name, uploader, cuisine, summary,
+    return { id, menu_revision, kitchen_edition, kitchen_conflicts, title, category, total_time, tags, creator_name, uploader, cuisine, summary,
       ingredients: compact(ingredients), seasonings: compact(seasonings), cover_image_sha256, cover_image_status,
       cover_source_kind, cover_source_label, source_url, difficulty, servings, recommended, published,
       dish_info: dish_info?.summary ? { summary: dish_info.summary } : undefined, summary_only: true };

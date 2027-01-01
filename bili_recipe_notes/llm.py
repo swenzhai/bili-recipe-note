@@ -488,6 +488,8 @@ def _complete_prompt_with_codex_cli(
     model: str | None = None,
     profile: str | None = None,
     timeout: int = 300,
+    *,
+    frames: tuple[tuple[str, bytes], ...] = (),
 ) -> str | None:
     clear_last_llm_error()
     try:
@@ -513,6 +515,13 @@ def _complete_prompt_with_codex_cli(
                 cmd.extend(["--model", model])
             if profile:
                 cmd.extend(["--profile", profile])
+            # Only the already validated in-memory copies enter the ephemeral CLI workspace.
+            for index, (extension, content) in enumerate(frames):
+                if extension not in ("jpeg", "png", "webp"):
+                    raise ValueError("不支持的步骤图格式")
+                image = work_dir / f"frame-{index}.{extension}"
+                image.write_bytes(content)
+                cmd.extend(["--image", str(image)])
             cmd.append("-")
 
             result = subprocess.run(

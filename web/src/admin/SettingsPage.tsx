@@ -52,7 +52,7 @@ export function fileBase64(file: File, maximum: number): Promise<string> {
 export default function SettingsPage({ navigate }: PageProps) {
   const [settings, setSettings] = useState<Settings>();
   const [config, setConfig] = useState<Config>({});
-  const [tab, setTab] = useState(() => new URLSearchParams(window.location.search).has('link_only') ? 'storage' : 'access');
+  const [tab, setTab] = useState(() => new URLSearchParams(window.location.search).has('link_only') || new URLSearchParams(window.location.search).get('tab') === 'storage' ? 'storage' : 'access');
   const [devices, setDevices] = useState<Device[]>([]);
   const [checks, setChecks] = useState<Check[]>([]);
   const [operations, setOperations] = useState<Operation[]>([]);

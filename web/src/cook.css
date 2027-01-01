@@ -1,0 +1,51 @@
+.cookDialog,.finalDialog {
+  --cook-green:#214c3d; --cook-paper:#fffcf6; --cook-muted:#69665e; --cook-line:#e4e2d9;
+  color:#1d3028; border:none; width:100%; max-width:760px; height:100dvh; max-height:100dvh; padding:0;
+  background:var(--cook-paper); margin:auto; font-family:-apple-system,BlinkMacSystemFont,"PingFang SC",sans-serif;
+  overscroll-behavior:contain; overflow:hidden;
+}
+.cookDialog::backdrop,.finalDialog::backdrop{background:#12251ed1;backdrop-filter:blur(4px)}
+.cookStage,.finalStage{display:flex;flex-direction:column;height:100%;overflow:hidden}
+.cookDialog button,.finalDialog button{display:inline-flex;gap:6px;align-items:center;justify-content:center;font:inherit;font-weight:600;font-size:14px;min-height:42px;border:0;background:none;border-radius:12px;padding:6px 10px;color:var(--cook-green);cursor:pointer}
+.cookDialog button:disabled,.finalDialog button:disabled{opacity:.45;cursor:default}
+.cookDialog button:focus-visible,.finalDialog button:focus-visible{outline:2px solid #9d4c2c}
+.cookTop,.finalTop{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:calc(env(safe-area-inset-top) + 8px) 14px 8px}
+.cookTop .cookTitle{font-size:17px;overflow:hidden;display:block;white-space:nowrap;text-overflow:ellipsis}
+.cookTop>button:not(.cookTitle){flex:none;background:#eef1e9}
+.cookStage progress{display:block;flex:none;height:5px;width:100%;background:#efede4;border:none;accent-color:#b9542d}
+.cookStage progress::-webkit-progress-bar{background:#efede4}
+.cookStage progress::-webkit-progress-value{background:#b9542d}
+.cookContent,.finalContent{flex:1;min-height:0;overflow:auto;overscroll-behavior:contain;padding:18px clamp(16px,5vw,40px) 36px;overflow-wrap:anywhere}
+.cookTabs,.cookBottom,.cookScale,.finalBottom{display:flex;align-items:center;gap:8px}
+.cookTabs{margin-bottom:18px}
+.cookTabs button{font-size:14px;border-radius:30px;background:#f4f0e6;padding:6px 13px}
+.cookTabs button[aria-pressed=true]{background:#e1ebe0;color:#245544}
+.cookTabs .wakeToggle{font-size:12px;background:none;margin-left:auto;padding:0;color:var(--cook-muted)}
+.cookStep h2{font-size:clamp(26px,6vw,37px);font-family:"Songti SC","Noto Serif SC",serif;line-height:1.28;margin:0 0 12px}
+.cookAction{font-size:clamp(22px,5vw,30px);line-height:1.67;margin:8px 0 17px;color:#13211c}
+.cookCaption,.cookTip,.cookNotes,.cookNotice{font-size:15px;line-height:1.7;margin:12px 0;color:var(--cook-muted)}
+.cookTip,.cookNotice,.cookMatches{background:#f5efdf;padding:12px 16px;border-radius:14px;color:#604a2c;white-space:pre-wrap}
+.cookMatches{background:#eaf0e7;color:#214c3d;margin-bottom:16px}
+.cookMatches p{margin:6px 0 0;font-size:18px;font-weight:600;line-height:1.5}
+.cookTimes{display:flex;gap:8px;flex-wrap:wrap;margin-bottom:16px}
+.cookTimes button{font-size:17px;color:#fff6ea;background:#a84827;padding:10px 20px;min-height:48px}
+.cookImage{display:grid;gap:8px;color:var(--cook-green);text-decoration:none;margin-top:18px}
+.cookImage img,.modal .cookImage img{width:100%;max-height:40vh;display:block;object-fit:contain;border-radius:14px;background:#f0ede4}
+.cookImage small{font-size:14px}
+.cookNotes summary{cursor:pointer}
+.cookOptions,.cookSupplies>div{display:grid;gap:4px;background:#f5f1e6;border-radius:14px;padding:15px;margin-bottom:14px}
+.cookOptions button{justify-content:space-between;text-align:left;font-size:16px;border-bottom:1px solid var(--cook-line);border-radius:0}
+.cookScale{margin-bottom:14px}
+.cookScale button{background:#e3eae0;min-width:44px;font-size:20px}
+.cookScale b{margin-right:auto}
+.cookSupplies label{display:flex;align-items:center;gap:8px;min-height:42px;font-size:16px;line-height:1.45;cursor:pointer}
+.cookSupplies label strong{text-align:right;margin-left:auto;font-weight:550;max-width:48%}
+.cookSupplies label small{display:block;font-size:12px;color:#645c52}
+.cookSupplies label.isChecked{color:#778077;text-decoration:line-through}
+.cookSupplies input[type=checkbox]{height:22px;width:22px;accent-color:#215840;flex:none;margin:0}
+.cookContent textarea{width:100%;font-size:18px;border:1px solid #aac3ae;border-radius:12px;padding:13px}
+.cookBottom,.finalBottom{border-top:1px solid var(--cook-line);padding:12px 16px calc(env(safe-area-inset-bottom) + 12px);background:#fffdf7}
+.cookBottom button,.finalBottom button{flex:1;min-height:52px;background:#eaf0e7;font-size:16px;padding:8px}
+.cookBottom .cookNext,.finalBottom .cookNext{flex:1.38;color:white;background:var(--cook-green);font-size:18px}
+@media(min-width:780px){.cookDialog,.finalDialog{height:94dvh;border-radius:24px}}
+@media(max-width:350px){.cookBottom button,.cookBottom .cookNext{font-size:14px}.cookTabs button{padding:4px 8px;font-size:13px}}

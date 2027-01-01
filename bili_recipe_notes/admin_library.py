@@ -192,6 +192,9 @@ def _summary(row: dict, root: Path) -> dict:
         except (HTTPException, OSError):
             pass
     return {key: row[key] for key in ("id", "title", "category", "creator_name", "published", "recommended", "hidden", "updated_at")} | {
+        "preference": row.get("preference"),
+        "kitchen_edition": row.get("kitchen_edition"),
+        "kitchen_conflicts": row.get("kitchen_conflicts"),
         "cover_status": recipe.get("cover_image_status") or "unreviewed",
         "cover_verdict": row.get('cover_verdict'),
         "cooking_review": row.get('cooking_review') if not row['hidden'] else None,
@@ -240,6 +243,10 @@ def create_router(ctx: AdminContext) -> APIRouter:
                     "indexing": ctx.indexer.snapshot()}
         rows = ctx.store.list_management_cards()
         recent = sorted((row for row in rows if not row["hidden"]), key=lambda row: row["updated_at"], reverse=True)[:6]
+        from .kitchen import owner_preferences
+        preferences = owner_preferences(ctx.store)
+        for row in recent:
+            row["preference"] = preferences.get(row["id"], dict(rating=row.get("taste_rating") or 0, wanted=False, version=0))
         have_review_states = all(row["review_state"] for row in rows)
         return {"counts": {
             "total": len(rows), "published": sum(row["published"] and not row["hidden"] for row in rows),
@@ -259,11 +266,14 @@ def create_router(ctx: AdminContext) -> APIRouter:
                                        'invalid', 'classification', 'missing', 'original', 'questions', 'reading',
                                        'cook_ready', 'cook_reference'] = "",
                 cover_status: Literal['', 'pending', 'reviewed', 'flagged', 'confirmed', 'unconfirmed'] = "",
-                quality: Literal['', 'high', 'medium', 'low'] = ''):
+                quality: Literal['', 'high', 'medium', 'low'] = '',
+                rating: Literal['', '0', '1', '2', '3', '4', '4+', '5'] = '', wanted: bool = False,
+                sort: Literal['title', 'rating', 'updated'] = 'title',
+                changes: Literal['', 'conflict', 'edited'] = ''):
         if len(q) > 512 or len(q.split()) > 32:
             raise HTTPException(422, '请将搜索内容限制在 512 字、32 项以内')
         indexed = catalog.browse(ctx.store, q, category, visibility, published, page, page_size,
-                                 review_status, cover_status, quality)
+                                 review_status, cover_status, quality, rating, sort, wanted, changes)
         if indexed is not None:
             rows, total, categories = indexed
             return {"items": [_summary(row, ctx.store.out_dir) for row in rows], "total": total, "page": page,
@@ -289,6 +299,7 @@ def create_router(ctx: AdminContext) -> APIRouter:
                     if 'cooking_review' not in row and not row['hidden']:
                         row['cooking_review'] = load_cooking_review(inside(Path(row['output_folder']), ctx.store.out_dir))
                 rows = [row for row in rows if not row['hidden']
+                        and not row.get('kitchen_conflicts')
                         and (row.get('cooking_review') or {}).get('verdict') == catalog.COOKING_STATUS[review_status]]
             elif review_status in catalog.REVIEW_FOCUS:
                 for row in rows:
@@ -311,7 +322,23 @@ def create_router(ctx: AdminContext) -> APIRouter:
             lower, upper = {'low': (0, 64), 'medium': (65, 84), 'high': (85, 100)}[quality]
             rows = [dict(row, quality_score=score) for row in rows
                     if lower <= (score := browsing_quality(inside(Path(row['output_folder']), ctx.store.out_dir)).score) <= upper]
+        from .kitchen import owner_preferences
+        preferences = owner_preferences(ctx.store)
+        for row in rows:
+            row["preference"] = preferences.get(row["id"], dict(rating=row.get("taste_rating") or 0, wanted=False, version=0))
+        if changes:
+            field = "kitchen_conflicts" if changes == "conflict" else "kitchen_edition"
+            rows = [row for row in rows if row.get(field)]
+        if wanted:
+            rows = [row for row in rows if row["preference"]["wanted"]]
+        if rating:
+            rows = [row for row in rows if (row["preference"]["rating"] >= 4 if rating == "4+"
+                                             else row["preference"]["rating"] == int(rating))]
         rows.sort(key=lambda row: (row["title"], row["id"]))
+        if sort == "rating":
+            rows.sort(key=lambda row: row["preference"]["rating"], reverse=True)
+        if sort == "updated":
+            rows.sort(key=lambda row: row["updated_at"], reverse=True)
         start = (page - 1) * page_size
         return {"items": [_summary(row, ctx.store.out_dir) for row in rows[start:start + page_size]], "total": len(rows),
                 "page": page, "page_size": page_size, "categories": categories, "indexing": ctx.indexer.snapshot()}
@@ -348,6 +375,8 @@ def create_router(ctx: AdminContext) -> APIRouter:
         state['cover_review'] = load_cover_review(folder, state)
         supplements = step_media.display_image_groups(folder, reading or recipe, state)
         result = {"id": recipe_id, "recipe": recipe, "revision": version, "review": state,
+                "practices": [{key: p[key] for key in ("id", "cooked_on", "notes", "rating")}
+                              for p in ctx.store.list_practice_logs(recipe_id=recipe_id)[:3]],
                 'reading_recipe': reading,
                 'cooking_review': None if policy.get('hidden') else load_cooking_review(folder, state),
                 'pending_item_ids': pending_item_ids(state),
@@ -372,6 +401,8 @@ def create_router(ctx: AdminContext) -> APIRouter:
                 "frame_candidate": candidate, "dish_info": load_dish_info(folder, for_display=True),
                 "original_dish_info": load_dish_info(folder, original=True) if reading else None,
                 "archive_status": recipe_archive_status(folder)}
+        from .kitchen import admin_view
+        result.update(admin_view(ctx.store, recipe_id, recipe))
         ctx.check_revision(folder, version)
         return result
 

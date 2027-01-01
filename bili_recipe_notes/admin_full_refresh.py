@@ -17,7 +17,7 @@ from .storage import atomic_write_json, file_lock, read_json
 from .automation import Automation, read_state
 
 _PROCESSES: dict[str, subprocess.Popen] = {}
-STAGES = {'generation': '菜谱生成', 'review': 'AI 审核', 'frames': '成品选帧', 'illustrations': '补充示意图',
+STAGES = {'generation': '菜谱生成', 'review': 'AI 整理做法并检查', 'frames': '成品选帧', 'illustrations': '补充示意图',
           'dish-info': '菜品介绍', 'indexing': '更新数据库'}
 
 
@@ -70,7 +70,7 @@ def list_tasks(project_root: str | Path) -> list[dict]:
 
 
 def _new_video_urls(project_root: Path, out_dir: str | Path, store) -> list[str]:
-    from .link_only import canonical_video_urls, records
+    from .link_only import canonical_video_urls
     links_root = creators_dir(project_root)
     urls = []
     if links_root.is_dir():
@@ -79,6 +79,14 @@ def _new_video_urls(project_root: Path, out_dir: str | Path, store) -> list[str]
                 continue
             urls.extend(path.read_text(encoding="utf-8-sig").splitlines())
     canonical = canonical_video_urls(urls) if urls else []
+    return missing_urls(canonical, out_dir, store)
+
+
+def missing_urls(canonical, out_dir, store):
+    """Preview and execution share one check of all selected sources, including multi-dish videos."""
+    from .link_only import records, reason_for
+    if not canonical:
+        return []
     excluded = records(Path(out_dir))
     classifications = {
         item["source_key"]: item.get("classification")
@@ -95,18 +103,20 @@ def _new_video_urls(project_root: Path, out_dir: str | Path, store) -> list[str]
             existing[normalize_source_url(item.source_url)] = True
     return [
         url for url in canonical
-        if url not in excluded and normalize_source_url(url) not in existing
+        if not reason_for(excluded, url) and normalize_source_url(url) not in existing
         and classifications.get(normalize_source_url(url)) not in {"non_recipe", "technique"}
     ]
 
 
-def start_task(project_root: str | Path, out_dir: str | Path, *, selected_urls=None, resume_id=None, use_current=False) -> dict:
+def start_task(project_root: str | Path, out_dir: str | Path, *, selected_urls=None, resume_id=None, use_current=False, input_urls=None) -> dict:
     root = _root(project_root)
     task_root = state_dir(root) / "full-refresh"
     task_root.mkdir(parents=True, exist_ok=True)
     with file_lock(task_root / "control", timeout=15):
         active = next((item for item in list_tasks(root) if item.get("active")), None)
         if active:
+            if input_urls is not None and not set(input_urls).issubset(active.get("urls", [])):
+                raise ValueError("另一批视频正在处理，请等它结束后再提交这批链接")
             return {**active, "already_running": True}
         from .mobile_sync import MobileSyncStore
         store = MobileSyncStore(root, out_dir=out_dir)
@@ -115,7 +125,13 @@ def start_task(project_root: str | Path, out_dir: str | Path, *, selected_urls=N
             'interrupted', 'failed', 'completed_with_errors', 'paused',
         }):
             raise ValueError('仅可继续当前菜谱库的暂停、失败或中断任务')
-        urls = previous['urls'] if previous else _new_video_urls(root, out_dir, store)
+        if previous:
+            urls = previous['urls']
+        elif input_urls is not None:
+            from .video_sources import canonical_video_urls
+            urls = missing_urls(canonical_video_urls(input_urls), out_dir, store)
+        else:
+            urls = _new_video_urls(root, out_dir, store)
         if selected_urls is not None:
             selected = set(selected_urls)
             urls = [url for url in urls if url in selected]
@@ -204,7 +220,7 @@ class ChildPaused(RuntimeError):
     pass
 
 
-def _run_ai_queue(queue, list_states, resume, out_dir, *, retry, options, waiting):
+def _run_ai_queue(queue, list_states, resume, out_dir, *, retry, options, waiting, lookup=None):
     identity = queue['batch_id']
     while True:
         status = queue['status']
@@ -215,14 +231,17 @@ def _run_ai_queue(queue, list_states, resume, out_dir, *, retry, options, waitin
             raise ChildPaused(f'子任务 {identity} 暂停，{reason}')
         if status in {'failed', 'interrupted'} and not retry:
             raise RuntimeError(queue.get('error') or f'子任务 {identity} 已中断')
-        states = list_states(out_dir)
-        queue = next((item for item in states if item['batch_id'] == identity), None)
+        states = [] if lookup else list_states(out_dir)
+        queue = lookup(out_dir, identity) if lookup else next((item for item in states if item['batch_id'] == identity), None)
         if queue is None:
             raise RuntimeError(f'未找到子任务 {identity}')
         if queue['status'] != status:
             retry = False
             continue
         if status in {'pending', 'paused', 'interrupted', 'failed', 'completed_with_errors'}:
+            if lookup:
+                from .ai_review_runner import iter_ai_review_batches
+                states = iter_ai_review_batches(out_dir, active_only=True)
             active = next((item for item in states if item.get('active')), None)
             if active:
                 waiting(f"等待同类子任务 {active['batch_id']} 释放资源")
@@ -291,17 +310,22 @@ def run_task(project_root: str | Path, task_id: str) -> dict:
             except (ValueError, OSError, TypeError):
                 fingerprint = None
             scope[folder.relative_to(out_dir).as_posix()] = fingerprint
-        previous = next((row for row in listing(out_dir) if row['batch_id'] == children.get(key)), None) if key in children else None
+        lookup = tasks.reviews.get_ai_review_batch if kind == "review" else None
+        previous = None
+        if key in children:
+            previous = lookup(out_dir, children[key]) if lookup else next(
+                (row for row in listing(out_dir) if row['batch_id'] == children[key]), None)
         if previous and (state.get('scopes', {}).get(key) != scope or None in scope.values()):
             if previous.get('active'):
                 raise ChildPaused('菜谱范围已改变，请等待原子任务完成后继续')
             previous = None
-        queue = previous or create(out_dir, limit=None, folders=folders, create_only=True, **options)
+        finalize = {"kitchen_finalize": True, "check_images": True, "workers": 2} if key == "review" else {}
+        queue = previous or create(out_dir, limit=None, folders=folders, create_only=True, **options, **finalize)
         children[key] = queue['batch_id']
         state.setdefault('scopes', {})[key] = scope
         _update(root, task_id, children=children, scopes=state['scopes'])
         queue = _run_ai_queue(queue, listing, resume, out_dir, retry=bool(resuming and previous),
-                              options=options if current else {}, waiting=waiting)
+                              options=options if current else {}, waiting=waiting, lookup=lookup)
         steps[index].update(status=queue['status'], processed=len(queue['items']), failed=queue.get('failed', 0))
         for result in queue['items']:
             if result['status'] == 'failed' and out_dir / result['folder'] in targets:
@@ -346,7 +370,7 @@ def run_task(project_root: str | Path, task_id: str) -> dict:
                         item["status"] = "running"
         steps[0]["status"] = generation["status"]
         _update(root, task_id, items=items)
-        run_queue('review', list(targets), tasks._llm_options(config))
+        audit = run_queue('review', list(targets), tasks._llm_options(config))
         eligible = []
         scores = []
         visibility = store.recipe_visibility_states(list(targets))
@@ -373,6 +397,10 @@ def run_task(project_root: str | Path, task_id: str) -> dict:
         steps[5]["status"] = "completed_with_errors" if errors else "completed"
         failed = any(item["status"] == "failed" for item in items) or bool(errors)
         report = {'新增来源': len(items), '检查菜谱': len(scores), '平均质量分': round(sum(scores) / len(scores), 1) if scores else 0,
+                  '可照做': sum(row.get("cooking_verdict") == "ready" for row in audit["items"]),
+                  '仅供参考': sum(row.get("cooking_verdict") == "reference" for row in audit["items"]),
+                  '新增纠正项': sum(len(row.get("corrected_items", [])) for row in audit["items"]),
+                  '仍需核实': sum(bool(row.get("needs_confirmation")) for row in audit["items"]),
                   '索引更新': indexed['changed'], '索引移除': indexed['deleted'], '索引异常': len(errors),
                   '无匹配原帧': frames.get('not_found', 0), '生成示意图': generated.get('needs_review', 0)}
         _update(root, task_id, status="completed_with_errors" if failed else "completed", active=False,

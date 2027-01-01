@@ -61,6 +61,7 @@ def _recipe_card(recipe_id: str, payload: dict, review: dict | None) -> dict:
         "ingredients": str(payload.get("ingredients", [])),
         "cover_version": cover, "cover_image_path": payload.get("cover_image_path") if not payload.get("cover_image_sha256") else None,
         "review_state": summary,
+        **{k: payload[k] for k in ("taste_rating", "kitchen_edition", "kitchen_conflicts") if payload.get(k)},
         **(catalog.review_attention(review, payload if payload.get('reading_suggestion') else None) if review else {}),
         **({'cover_verdict': checked['verdict']} if checked else {}),
         **({'cooking_review': cooking} if cooking else {}),
@@ -471,6 +472,8 @@ class RecipeIndex:
                         protected_ids.discard(recipe_id)
                         chosen.pop(recipe_id, None)
             now = utc_now()
+            from .kitchen import project_menu
+            project_menu(connection, chosen, latest)
             for recipe_id, candidate in chosen.items():
                 if recipe_id in protected_ids:
                     continue

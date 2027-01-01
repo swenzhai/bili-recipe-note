@@ -177,13 +177,19 @@ def update_card(connection, identity, folder, hidden, document, payload, score, 
         _index_text(connection, identity, text)
 
 
+_PREFERENCE_JOIN = "LEFT JOIN kitchen_preferences AS pref ON pref.recipe_id=card.id AND pref.profile='owner'"
+_RATING = "COALESCE(pref.rating,json_extract(card.card_json,'$.taste_rating'),0)"
+
+
 def _rows(connection, where, params, order, limit, offset=0):
     rows = connection.execute(f'''SELECT card.id,card.output_folder,card.hidden,card.card_json,card.published,
-        card.updated AS updated_at,COALESCE(recipe.recommended,0) AS recommended,card.score
-        FROM admin_recipe_cards AS card LEFT JOIN recipes AS recipe ON recipe.id=card.id
+        card.updated AS updated_at,COALESCE(recipe.recommended,0) AS recommended,card.score,
+        {_RATING} AS rating,COALESCE(pref.wanted,0) AS wanted,COALESCE(pref.version,0) AS pref_version
+        FROM admin_recipe_cards AS card LEFT JOIN recipes AS recipe ON recipe.id=card.id {_PREFERENCE_JOIN}
         WHERE {where} ORDER BY {order} LIMIT ? OFFSET ?''', (*params, limit, offset))
     return [{**json.loads(row['card_json']), 'id': row['id'], 'output_folder': row['output_folder'],
              'published': bool(row['published']), 'hidden': bool(row['hidden']), 'recommended': bool(row['recommended']),
+             'preference': {'rating': row['rating'], 'wanted': bool(row['wanted']), 'version': row['pref_version']},
              'updated_at': row['updated_at'], 'quality_score': row['score']} for row in rows]
 
 
@@ -205,14 +211,24 @@ def overview(store):
         return dict(counts), _rows(connection, 'card.hidden=0', [], 'card.updated DESC,card.id', 6)
 
 
-def browse(store, query, category, visibility, published, page, page_size, review_status, cover_status, quality):
+def browse(store, query, category, visibility, published, page, page_size, review_status, cover_status, quality,
+           rating="", sort="title", wanted=False, changes=""):
     with store._connect() as connection:
         if not _ready(connection):
             return None
         clauses = ['1']
         params = []
+        if changes:
+            field = "kitchen_conflicts" if changes == "conflict" else "kitchen_edition"
+            clauses.append(f"json_extract(card.card_json,'$.{field}') IS NOT NULL")
+        if wanted:
+            clauses.append("pref.wanted=1")
+        if rating:
+            clauses.append(_RATING + (">=?" if rating == "4+" else "=?"))
+            params.append(4 if rating == "4+" else int(rating))
         if review_status in COOKING_STATUS:
             clauses.append('card.cooking_verdict=? AND card.hidden=0')
+            clauses.append("json_extract(card.card_json,'$.kitchen_conflicts') IS NULL")
             params.append(COOKING_STATUS[review_status])
         if review_status == 'corrected':
             clauses.append('card.ai_corrected_count>0')
@@ -271,8 +287,10 @@ def browse(store, query, category, visibility, published, page, page_size, revie
             clauses.append(('live_score(card.output_folder,card.score)' if overrides else 'card.score') + ' BETWEEN ? AND ?')
             params.extend([lower, upper])
         where = ' AND '.join(clauses)
-        total = connection.execute(f'SELECT count(*) FROM admin_recipe_cards AS card WHERE {where}', params).fetchone()[0]
-        rows = _rows(connection, where, params, 'card.title,card.id', page_size, (page-1)*page_size)
+        join = _PREFERENCE_JOIN if rating or wanted else ""
+        total = connection.execute(f'SELECT count(*) FROM admin_recipe_cards AS card {join} WHERE {where}', params).fetchone()[0]
+        order = {"rating": _RATING + " DESC,", "updated": "card.updated DESC,"}.get(sort, "")
+        rows = _rows(connection, where, params, order + 'card.title,card.id', page_size, (page-1)*page_size)
         if quality:
             for row in rows:
                 row['quality_score'] = overrides.get(row['output_folder'], row['quality_score'])

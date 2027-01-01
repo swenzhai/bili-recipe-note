@@ -1,8 +1,10 @@
 import { useEffect, useRef, useState } from 'react';
 import { remaining, restoreTimers, toggleTimer, type Timer } from './timers';
 
+export type ShowTimers = (preset?: { seconds: number; label: string }) => void;
+
 export default function KitchenTimers({ deviceId, newId, register }: {
-  deviceId: string; newId: () => string; register: { current: () => void };
+  deviceId: string; newId: () => string; register: { current: ShowTimers };
 }) {
   const key = `kitchen-timers:${deviceId}`;
   const [timers, setTimers] = useState<Timer[]>(() => {
@@ -17,9 +19,12 @@ export default function KitchenTimers({ deviceId, newId, register }: {
   const audio = useRef<AudioContext | null>(null);
   const announced = useRef(new Set<string>());
   useEffect(() => {
-    register.current = () => panel.current?.showModal();
-    return () => { void audio.current?.close(); };
-  }, [register]);
+    register.current = preset => {
+      if (preset && preset.seconds > 0 && preset.seconds <= 86400) start(preset.label.slice(0, 40), preset.seconds * 1000);
+      if (!panel.current?.open) panel.current?.showModal();
+    };
+  });
+  useEffect(() => () => { void audio.current?.close(); audio.current = null; }, []);
   useEffect(() => {
     const receive = (event: StorageEvent) => { if (event.key === key) setTimers(restoreTimers(event.newValue)); };
     window.addEventListener('storage', receive);
@@ -56,9 +61,18 @@ export default function KitchenTimers({ deviceId, newId, register }: {
       beep.stop(context.currentTime + 0.6);
     }
   }, [now, timers]);
+  function start(name: string, milliseconds: number) {
+    update([...timers, { id: newId(), label: name, deadline: Date.now() + milliseconds }]);
+    if (window.AudioContext) {
+      try { audio.current ??= new AudioContext(); void audio.current.resume().catch(() => {}); } catch { /* Visual alarm still works. */ }
+    }
+  }
   const duration = (Number(minutes) * 60 + Number(seconds)) * 1000;
   return <>
-    <button onClick={() => panel.current?.showModal()}>计时{timers.length ? ` ${timers.length}` : ''}</button>
+    <button className="kitchenTimerButton" aria-label="烹饪计时器" title="烹饪计时器" onClick={() => panel.current?.showModal()}>
+      <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" aria-hidden="true"><circle cx="12" cy="14" r="8.5"/><path d="M12 10v4l3 2M10 2h4M19 6l1-1"/></svg>
+      {timers.length > 0 && <small>{timers.length}</small>}
+    </button>
     <dialog className="timerPanel" ref={panel} aria-label="烹饪计时器">
       <div className="planRow"><h2>烹饪计时器</h2><button onClick={() => panel.current?.close()}>收起</button></div>
       {timers.map(timer => {
@@ -72,9 +86,8 @@ export default function KitchenTimers({ deviceId, newId, register }: {
       <form onSubmit={event => {
         event.preventDefault();
         if (!duration || !label.trim()) return;
-        update([...timers, { id: newId(), label: label.trim(), deadline: Date.now() + duration }]);
+        start(label.trim(), duration);
         setLabel(''); setMinutes(''); setSeconds('');
-        if (window.AudioContext) { audio.current ??= new AudioContext(); void audio.current.resume().catch(() => {}); }
       }}>
         <input required aria-label="计时名称" maxLength={40} placeholder="炖煮、腌制、蒸制…" value={label} onChange={event => setLabel(event.target.value)}/>
         <div className="planFields"><label>分<input type="number" min="0" max="1440" value={minutes} onChange={event => setMinutes(event.target.value)}/></label>

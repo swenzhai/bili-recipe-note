@@ -1,0 +1,28 @@
+.finalDialog .finalTop{border-bottom:1px solid var(--cook-line);position:static;background:var(--cook-paper)}
+.finalTop strong{font-size:17px}
+.finalTop small,.finalDialog small{font-size:12px;color:#746d60}
+.finalContent{padding-top:10px}
+.finalContent fieldset{margin:0;padding:0;border:0;min-width:0}
+.finalContent label{display:grid;gap:6px;color:#345449;margin:12px 0;font-size:14px;font-weight:550}
+.finalContent h3{margin:22px 0 12px;font-size:18px;color:#1b382b}
+.finalDialog .finalContent input,.finalDialog .finalContent textarea{box-sizing:border-box;min-width:0;width:100%;border-radius:9px;border:1px solid #dddace;background:#fff;color:#1c2b23;font:400 16px/1.55 inherit;font-family:inherit;font-size:16px;line-height:1.55;padding:9px 10px}
+.finalDialog input:focus,.finalDialog textarea:focus{outline:2px solid #568466;outline-offset:-1px}
+.finalColumns,.materialInputs{display:grid;grid-template-columns:1fr 1fr;gap:8px}
+.materialInputs{grid-template-columns:minmax(0,1.4fr) minmax(0,1fr) 32px}
+.finalContent details{margin:6px 0 14px;font-size:13px;color:var(--cook-muted);line-height:1.65}
+.finalContent summary{cursor:pointer;font-size:14px}
+.finalContent .finalMaterial summary{font-size:12px}
+.finalContent .practiceProposal,.finalSource,.finalHint,.finalNotice{border-radius:12px;margin:10px 0;background:#edf1e8;padding:12px;font-size:14px;color:#395245;line-height:1.6}
+.finalContent .practiceProposal textarea{margin-top:8px}
+.finalDialog .finalNotice{margin:6px 16px;background:#f9e6cf;color:#794522;max-height:32dvh;overflow:auto}
+.finalDialog pre{white-space:pre-wrap;font-size:13px;overflow-wrap:anywhere}
+.finalDialog .finalStep{padding:12px 0;border-top:1px solid var(--cook-line)}
+.finalDialog .finalContent button,.finalDialog .finalNotice button{background:#e7eee5;color:var(--cook-green)}
+.finalDialog .materialInputs button{padding:4px;color:#99522d;background:#f7f0e9}
+.finalDialog .historyChoice{width:100%;margin-top:8px}
+.finalDialog .finalHint{background:transparent;padding:0}
+.finalBottom .saveLocal { flex:1.22; font-size:15px; white-space:nowrap; }
+@media(max-width:380px){
+  .finalBottom {gap:6px;padding-inline:9px}
+  .finalBottom button,.finalBottom .cookNext,.finalBottom .saveLocal{font-size:14px;padding-inline:4px;white-space:nowrap}
+}

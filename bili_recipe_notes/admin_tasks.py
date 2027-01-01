@@ -16,7 +16,7 @@ from . import ai_review_runner as reviews
 from . import batch_runner as generation
 from . import dish_info_runner as introductions
 from . import frame_selection_runner as frames
-from . import local_video
+from . import local_video, task_history
 from .batch_queue import create_batch_state, list_batch_states, load_batch_state, save_batch_state, selectable_items
 from .data_paths import creators_dir, resolve_stored_path, state_dir
 from .file_cache import file_fingerprint, file_sha256, fingerprint_is_stable
@@ -50,6 +50,11 @@ class TaskAction(BaseModel):
     options: dict = Field(default_factory=dict)
     target_stage: Literal["raw", "recipe"] | None = None
     run_limit: int | None = Field(default=None, ge=0, le=10000, strict=True)
+
+
+class FullRefresh(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    urls: list[str] | None = Field(default=None, min_length=1, max_length=10000)
 
 
 class RefreshCreator(BaseModel):
@@ -133,6 +138,10 @@ def summarize(kind: str, state: dict, *, detail: bool = False, log: str = "") ->
     resumable = any(item.get("status") in {"pending", "running"}
                     and not (scoped_retry and item.get("folder") in state.get("run_targets", [])) for item in items)
     title = 'AI 整理口播稿' if state.get('reading') else KINDS[kind]
+    if kind == "review" and state.get("kitchen_finalize"):
+        title = "AI 整理做法并检查"
+        options = {**options, "kitchen_finalize": True, "check_images": state.get("check_images", False),
+                   "workers": state.get("workers", 1)}
     if kind == 'review' and state.get('cover_review'):
         title = 'AI 核对现有封面'
     if kind == 'review' and state.get('cooking_review'):
@@ -155,6 +164,13 @@ def summarize(kind: str, state: dict, *, detail: bool = False, log: str = "") ->
               "can_retry_not_found": kind == "frames" and not active and (not_found > 0 or (scoped_retry and bool(state.get("run_targets")))),
               "error": state.get("error"), "pause_reason": state.get("pause_reason"),
               "already_running": bool(state.get("already_running"))}
+    if kind == "review" and state.get("kitchen_finalize"):
+        result["kitchen"] = {
+            "ready": sum(item.get("cooking_verdict") == "ready" for item in items),
+            "reference": sum(item.get("cooking_verdict") == "reference" for item in items),
+            "corrected": sum(len(item.get("corrected_items", [])) for item in items),
+            "pending": sum(bool(item.get("needs_confirmation")) for item in items),
+        }
     if detail:
         result.update(items=items, log=log, options=_public_options(options))
         if kind == "dish-info":
@@ -172,14 +188,14 @@ def _saved_generation_options(ctx, state):
     return options
 
 
-def _generation_state(ctx, state, *, detail=False) -> dict:
+def _generation_state(ctx, state, *, detail=False, outcomes=None) -> dict:
     from .output_layout import load_dish_plan, source_output_folder
     runtime = generation.get_background_batch_status(state.batch_id, ctx.store.project_root)
     options = _saved_generation_options(ctx, state)
     stage = options.get("target_stage", "recipe")
     items = []
     for item in state.items:
-        value = asdict(item)
+        value = asdict(item) if detail else {"url": item.url}
         outcome = None
         if item.output_folder and item.status == "failed" and (item.error or "").startswith(("identify_dishes:", "extract_recipe_llm:")):
             from .review_policy import reviewed_source_outcome
@@ -215,7 +231,8 @@ def _generation_state(ctx, state, *, detail=False) -> dict:
         status = "completed"
     if not runtime and items and all(i["status"] in {"completed", "failed", "skipped"} for i in items):
         status = "completed_with_errors" if any(i["status"] == "failed" for i in items) else "completed"
-    data = {**(asdict(runtime) if runtime else {}), **asdict(state), "options": options, "status": status,
+    data = {**(asdict(runtime) if runtime else {}), "batch_id": state.batch_id,
+            "created_at": state.created_at, "updated_at": state.updated_at, "options": options, "status": status,
             "active": bool(runtime and runtime.status == "running"), "items": items,
             "current": next((i["url"] for i in items if i["status"] == "running"), None)}
     result = summarize("generation", data, detail=detail,
@@ -227,14 +244,16 @@ def _generation_state(ctx, state, *, detail=False) -> dict:
     if runtime and runtime.status == "paused":
         result["can_retry"] = False
         result["can_resume"] = os.name != "nt"
+    task_history.annotate_generation(ctx, result, state, options, items, outcomes)
     result["target_stage"] = stage
     result["can_generate_recipe"] = stage == "raw" and not result["can_pause"] and status != "paused"
     return result
 
 
 def _generation_batches(ctx):
+    root = Path(ctx.config().out_dir).resolve()
     return [state for state in list_batch_states(ctx.store.project_root)
-            if resolve_stored_path(state.options.get("out") or ctx.config().out_dir, ctx.store.project_root) == Path(ctx.config().out_dir).resolve()]
+            if resolve_stored_path(state.options.get("out") or root, ctx.store.project_root) == root]
 
 
 def _ai_states(kind, out_dir):
@@ -296,17 +315,25 @@ def _frame_summaries(ctx) -> list[dict]:
     return summaries
 
 
-def list_tasks(ctx) -> list[dict]:
+def list_tasks(ctx, active_only=False) -> list[dict]:
     from .admin_creator_worker import list_creator_tasks
     from .admin_settings import list_settings_operations
-    result = [_generation_state(ctx, state) for state in _generation_batches(ctx)]
+    batches = _generation_batches(ctx)
+    if active_only:
+        batches = [batch for batch in batches if (status := generation.get_background_batch_status(
+            batch.batch_id, ctx.store.project_root)) and status.status in task_history.ACTIVE]
+    outcomes = task_history.generation_results(batches) if not active_only else None
+    result = [_generation_state(ctx, state, outcomes=outcomes) for state in batches]
     result.extend(_frame_summaries(ctx))
-    for kind in ("review", "dish-info"):
-        result.extend(summarize(kind, state) for state in _ai_states(kind, ctx.config().out_dir))
+    result.extend(task_history.review_summaries(ctx, summarize, active_only))
+    result.extend(summarize("dish-info", state) for state in _ai_states("dish-info", ctx.root)
+                  if not active_only or state.get("active"))
     from .admin_full_refresh import list_tasks as list_full_refresh_tasks
     result.extend(_full_refresh_summary(state) for state in list_full_refresh_tasks(ctx.store.project_root))
     result.extend(summarize("creators", state) for state in list_creator_tasks(ctx.store.project_root))
     result.extend(_settings_summary(state) for state in list_settings_operations(ctx))
+    if active_only:
+        result = [item for item in result if item["status"] in task_history.ACTIVE]
     _, removed = _removed_history(ctx)
     visible = [item for item in result if removed.get(f"{item['kind']}/{item['id']}") != _history_version(item)]
     return sorted(visible, key=lambda item: item.get("updated_at") or "", reverse=True)
@@ -342,9 +369,10 @@ def _find(ctx, kind: str, task_id: str) -> dict:
         from .admin_settings import get_settings_operation
         return _settings_summary(get_settings_operation(ctx, task_id), detail=True)
     if kind == "generation":
-        state = next((s for s in _generation_batches(ctx) if s.batch_id == task_id), None)
+        batches = _generation_batches(ctx)
+        state = next((s for s in batches if s.batch_id == task_id), None)
         if state:
-            return _generation_state(ctx, state, detail=True)
+            return _generation_state(ctx, state, detail=True, outcomes=task_history.generation_results(batches))
     else:
         root = Path(ctx.config().out_dir)
         if kind == "creators":
@@ -373,7 +401,10 @@ def _find(ctx, kind: str, task_id: str) -> dict:
                         item['source_review'] = dict(_source_review(folder), index=index)
                     except (OSError, TypeError, ValueError):
                         continue
-            return summarize(kind, state, detail=True, log=_tail(log_path))
+            summary = summarize(kind, state, detail=True, log=_tail(log_path))
+            if kind == "review":
+                task_history.annotate_review(root, summary, state)
+            return summary
     raise HTTPException(404, "任务不存在或不属于当前菜谱库")
 
 
@@ -574,9 +605,14 @@ def _start(ctx, body: StartTask):
     if body.kind == "frames":
         state = frames.start_frame_selection_batch(config.out_dir, **common, cookies=config.cookies, **options)
     else:
-        extra = {"web_search"} if body.kind == "dish-info" else {"max_attempts", "consecutive_failure_limit", "retry_base_seconds", "reading"}
+        extra = {"web_search"} if body.kind == "dish-info" else {"max_attempts", "consecutive_failure_limit", "retry_base_seconds", "reading",
+                                                                                 "kitchen_finalize", "check_images", "workers"}
         if set(options) - LLM_KEYS - extra:
             raise ValueError("未知模型参数")
+        if options.get("kitchen_finalize") and folders is None:
+            # The index narrows a whole-library request. Every selected folder is revalidated by the runner.
+            common["folders"] = [Path(row["output_folder"]) for row in ctx.rows()
+                                 if not row["hidden"] and (not body.only_pending or not row.get("cooking_review"))]
         if options.get('reading') and folders is None:
             common['folders'] = reading_candidates(ctx.store)
         merged = {**_llm_options(config), **options}
@@ -669,8 +705,14 @@ def create_router(ctx) -> APIRouter:
         return {"url": url}
 
     @router.get("/tasks")
-    def tasks():
-        return {"items": _call(list_tasks, ctx)}
+    def tasks(active_only: bool = False, scope: str = "all", kind: str = "all", offset: int = 0, limit: int = 0):
+        rows = _call(list_tasks, ctx, True) if active_only or scope == "active" else _call(list_tasks, ctx)
+        selected = [row for row in rows if (kind == "all" or row["kind"] == kind) and task_history.matches(row, scope)]
+        if limit <= 0:
+            return {"items": selected}
+        start = max(offset, 0)
+        return {"items": selected[start:start + min(limit, 200)], "total": len(selected), "all": len(rows),
+                "active": sum(row["status"] in task_history.ACTIVE for row in rows)}
 
     @router.post("/tasks/consolidate")
     def consolidate():
@@ -679,9 +721,10 @@ def create_router(ctx) -> APIRouter:
             return _call(consolidate_batches, ctx.store.project_root, ctx.config().out_dir)
 
     @router.post("/tasks/full-refresh")
-    def start_full_refresh():
+    def start_full_refresh(body: FullRefresh | None = None):
         from .admin_full_refresh import start_task
-        return _call(start_task, ctx.store.project_root, ctx.config().out_dir)
+        options = {"input_urls": _call(canonical_video_urls, body.urls)} if body and body.urls else {}
+        return _call(start_task, ctx.store.project_root, ctx.config().out_dir, **options)
 
     @router.get("/tasks/{kind}/{task_id}")
     def task(kind: str, task_id: str):
@@ -721,7 +764,7 @@ def create_router(ctx) -> APIRouter:
         return _call(_action, ctx, kind, task_id, action, body)
 
     @router.get("/creators")
-    def creators():
+    def creators(pending: bool = False, compact: bool = False):
         root = creators_dir(ctx.store.project_root)
         result = []
         for path in sorted(root.glob("*/video_links.txt")):
@@ -741,7 +784,19 @@ def create_router(ctx) -> APIRouter:
                                "source_url": manifest.get("source_url")})
             except (OSError, ValueError):
                 continue
-        return {"items": result}
+        if pending:
+            from .admin_full_refresh import missing_urls
+            urls = list(dict.fromkeys(url for item in result for url in item["urls"]))
+            missing = set(_call(missing_urls, urls, ctx.root, ctx.store))
+            for item in result:
+                additions = [url for url in item["urls"] if url in missing]
+                item["missing"] = len(additions)
+                if not compact:
+                    item["additions"] = additions
+        if compact:
+            for item in result:
+                item.pop("urls", None)
+        return {"items": result, **({"missing": len(missing)} if pending else {})}
 
     @router.post("/creators/refresh")
     def refresh_creator(body: RefreshCreator):

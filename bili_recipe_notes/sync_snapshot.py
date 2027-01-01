@@ -8,7 +8,7 @@ PAGE_SIZE = 40
 SECTIONS = ('recipe', 'practice_log', 'meal_plan')
 SUMMARY_FIELDS = ('id', 'title', 'category', 'total_time', 'tags', 'creator_name', 'uploader', 'cuisine', 'summary',
                   'ingredients', 'seasonings', 'cover_image_sha256', 'cover_image_status', 'cover_source_kind',
-                  'cover_source_label', 'source_url', 'difficulty', 'servings')
+                  'cover_source_label', 'source_url', 'difficulty', 'servings', 'kitchen_edition', 'kitchen_conflicts')
 
 
 def menu_entry(row: sqlite3.Row, *, details: bool) -> dict:

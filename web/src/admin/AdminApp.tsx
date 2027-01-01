@@ -4,6 +4,7 @@ import LibraryPage from "./LibraryPage";
 import RecipePage from "./RecipePage";
 import { accessRequest, notifyAccessChanged } from "../access";
 import "./admin.css";
+import "./workspace.css";
 
 const TasksPage = lazy(() => import("./TasksPage"));
 const ImportPage = lazy(() => import("./AcquisitionPage"));
@@ -19,10 +20,10 @@ const MenuAdminPage = lazy(() => import("./MenuAdminPage"));
 const navigation = [
   { path: "/", title: "首页", icon: "home", subtitle: "厨房工作台" },
   { path: "/library", title: "菜谱库", icon: "book", subtitle: "收藏每一道好味道" },
-  { path: "/review", title: "审核工作台", icon: "check", subtitle: "认真对待每一份菜谱" },
-  { path: "/import", title: "采集与生成", icon: "plus", subtitle: "从灵感到一道新菜" },
+  { path: "/review", title: "审核与证据", icon: "check", subtitle: "核对疑问和来源" },
+  { path: "/import", title: "内容管理", icon: "plus", subtitle: "从灵感到一道新菜" },
   { path: "/tasks", title: "任务中心", icon: "activity", subtitle: "所有进展，一目了然" },
-  { path: "/settings", title: "设置与数据", icon: "settings", subtitle: "让厨房按你的方式运行" },
+  { path: "/settings", title: "设置", icon: "settings", subtitle: "让厨房按你的方式运行" },
 ];
 
 function Icon({ name }: { name: string }) {
@@ -31,6 +32,8 @@ function Icon({ name }: { name: string }) {
     book: <><path d="M12 5c-3-2-6-2-10-1v16c4-1 7-1 10 1 3-2 6-2 10-1V4c-4-1-7-1-10 1Z"/><path d="M12 5v16"/></>,
     check: <><rect x="4" y="3" width="16" height="18" rx="3"/><path d="m8 12 3 3 5-6"/></>,
     plus: <><rect x="3" y="3" width="18" height="18" rx="5"/><path d="M12 8v8M8 12h8"/></>,
+    meal: <><path d="M2 17h20M4 17a8 8 0 0 1 16 0M5 20h14M12 8V5m-1 0h2"/></>,
+    journal: <><rect x="4" y="3" width="16" height="18" rx="3"/><path d="M9 8h6M9 12h6M9 16h3"/></>,
     activity: <><path d="M3 12h4l3-8 4 16 3-8h4"/></>,
     settings: <><path d="M5 4v16M12 4v16M19 4v16"/><path d="M2 8h6M9 16h6M16 9h6"/></>,
     leaf: <><path d="M20 3C9 2 3 7 4 14s14 10 16-11Z"/><path d="M4 21 16 9"/></>,
@@ -119,10 +122,15 @@ export default function AdminApp() {
     <aside className={`adm-sidebar ${menuOpen ? "is-open" : ""}`} inert={narrow && !menuOpen}>
       <a className="adm-brand" href="/admin/" onClick={event => { event.preventDefault(); navigate("/"); }}><span className="adm-brand-symbol"><Icon name="leaf"/></span><span><strong>Chef Zhai</strong><small>我的家庭厨房</small></span></a>
       <div className="adm-nav-label">厨房管理</div>
-      <nav aria-label="管理导航">{navigation.map(item => <a key={item.path} className={`adm-nav-item ${active.path === item.path && !secondaryTitle ? "active" : ""}`} aria-current={active.path === item.path && !secondaryTitle ? "page" : undefined} href={`/admin${item.path}`} onClick={event => { if (!event.ctrlKey && !event.metaKey) { event.preventDefault(); navigate(item.path); } }}><Icon name={item.icon}/><span>{item.title}</span>{active.path === item.path && !secondaryTitle && <i/>}</a>)}</nav>
-      <div className="adm-sidebar-bottom">{[{ path: "/curation", title: "菜谱版本整理", icon: "check" }, { path: "/drafts", title: "草稿与归档", icon: "book" }, { path: "/knowledge", title: "厨房知识库", icon: "leaf" }].map(item => <a key={item.path} className={`adm-nav-item ${pathname === item.path ? "active" : ""}`} href={`/admin${item.path}`} onClick={event => { if (!event.ctrlKey && !event.metaKey) { event.preventDefault(); navigate(item.path); } }}><Icon name={item.icon}/>{item.title}</a>)}<div className="adm-sidebar-note"><span className="adm-status-dot"/><span>好好吃饭，慢慢积累<small>你的菜谱与厨房灵感</small></span></div></div>
+      <nav aria-label="管理导航">{[navigation[0], navigation[1],
+        {path: "/?owner=1&view=meal", title: "家庭点餐", icon: "meal"},
+        {path: "/?owner=1&view=mine", title: "我的实践", icon: "journal"},
+        navigation[3], navigation[5]].map(item => item.path.startsWith("/?") ?
+          <a key={item.path} className="adm-nav-item" href={item.path}><Icon name={item.icon}/><span>{item.title}</span></a> :
+          <a key={item.path} className={`adm-nav-item ${active.path === item.path && !secondaryTitle ? "active" : ""}`} aria-current={active.path === item.path && !secondaryTitle ? "page" : undefined} href={`/admin${item.path}`} onClick={event => { if (!event.ctrlKey && !event.metaKey) { event.preventDefault(); navigate(item.path); } }}><Icon name={item.icon}/><span>{item.title}</span>{active.path === item.path && !secondaryTitle && <i/>}</a>)}</nav>
+      <div className="adm-sidebar-bottom"><div className="adm-nav-label">高级管理</div>{[navigation[4], navigation[2], { path: "/curation", title: "菜谱版本整理", icon: "check" }, { path: "/drafts", title: "草稿与归档", icon: "book" }, { path: "/knowledge", title: "厨房知识库", icon: "leaf" }].map(item => <a key={item.path} className={`adm-nav-item ${pathname === item.path ? "active" : ""}`} href={`/admin${item.path}`} onClick={event => { if (!event.ctrlKey && !event.metaKey) { event.preventDefault(); navigate(item.path); } }}><Icon name={item.icon}/>{item.title}</a>)}<div className="adm-sidebar-note"><span className="adm-status-dot"/><span>好好吃饭，慢慢积累<small>你的菜谱与厨房灵感</small></span></div></div>
     </aside>
-    <div className="adm-workspace" inert={narrow && menuOpen}><header className="adm-topbar"><div className="adm-topbar-start"><button className="adm-mobile-menu" aria-label="打开管理导航" aria-expanded={menuOpen} onClick={() => setMenuOpen(!menuOpen)}>☰</button><span className="adm-breadcrumb">我的厨房<span>/</span><b>{secondaryTitle || active.title}</b></span></div><div className="adm-actions"><a className="adm-order-link" href="/">开始点餐 <span aria-hidden="true">↗</span></a><button className="adm-btn small" disabled={loggingOut} onClick={() => void logout()}>{loggingOut ? "正在退出…" : "退出登录"}</button></div></header>
+    <div className="adm-workspace" inert={narrow && menuOpen}><header className="adm-topbar"><div className="adm-topbar-start"><button className="adm-mobile-menu" aria-label="打开管理导航" aria-expanded={menuOpen} onClick={() => setMenuOpen(!menuOpen)}>☰</button><span className="adm-breadcrumb">我的厨房<span>/</span><b>{secondaryTitle || active.title}</b></span></div><div className="adm-actions"><a className="adm-order-link" href="/?owner=1">手机厨房 <span aria-hidden="true">↗</span></a><button className="adm-btn small" disabled={loggingOut} onClick={() => void logout()}>{loggingOut ? "正在退出…" : "退出登录"}</button></div></header>
       {logoutError && <p className="adm-error" role="alert">{logoutError}</p>}
       <main className="adm-content" id="admin-content" ref={contentRef} tabIndex={-1}><PageBoundary key={pathname}><Suspense fallback={<div className="adm-loading" role="status"><span className="adm-spinner"/>正在打开厨房…</div>}>{page}</Suspense></PageBoundary></main>
       <footer className="adm-footer">CHEF ZHAI <span>把喜欢的味道，留在自己的厨房。</span></footer>

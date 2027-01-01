@@ -1,0 +1,204 @@
+/* The mobile client and its dialog portal share a palette. Admin styles load separately. */
+html:has(.kitchenShell),body:has(.kitchenShell),#root:has(.kitchenShell){background:#f7f6f0}
+.shell.kitchenShell{
+  --paper:#f7f6f0;--card:#fffefa;--deep:#214d3e;--ink:#202e28;--muted:#666e64;--red:#a34328;
+  --line:#dedfd5;--tint:#e6eee5;--nav-h:calc(70px + env(safe-area-inset-bottom));
+  color:var(--ink);max-width:980px;min-height:100dvh;padding:calc(12px + env(safe-area-inset-top)) 18px calc(var(--nav-h) + 64px);
+  accent-color:var(--deep);overflow-wrap:anywhere
+}
+.kitchenShell:not(.tab-menu){max-width:720px}
+.kitchenShell :where(button,input,select,textarea,a){touch-action:manipulation}
+.kitchenShell :where(button,select,input,textarea):focus-visible{outline:2px solid #aa5029;outline-offset:2px}
+.kitchenShell button svg{flex:none}
+.kitchenShell button:disabled{cursor:default;opacity:.5}
+.kitchenShell .content,.kitchenShell .content>*{min-width:0}
+.kitchenShell .content{grid-template-columns:minmax(0,1fr)}
+.kitchenShell h1,.kitchenShell h2{font-family:Georgia,"Songti SC","Noto Serif SC",serif;letter-spacing:.01em}
+.kitchenHeader,.kitchenHeader .kitchenTopActions,.kickerRow,.homeShortcuts,.journalRow,.menuActions,.kitchenShell nav button,
+.kitchenShell .lightButton,.kitchenShell .detailToolbar>div{display:flex;align-items:center;gap:8px}
+.kitchenHeader{justify-content:space-between;min-height:48px;margin-bottom:15px}
+.kitchenHeader h1{margin:0;font-size:27px;color:#19382b}
+.kitchenHeader .brandLockup small{font-size:12px;color:var(--muted)}
+.kitchenHeader .brandLockup .eyebrow{font-size:17px;font-family:Georgia,serif;letter-spacing:.03em;color:var(--deep)}
+.kitchenHeader .brandLogo,.kitchenHeader .brandLogoFallback{height:42px;width:42px;border-radius:13px}
+.kitchenTopActions>button,.kitchenShell .lightButton,.kitchenShell .loadMore{
+  border:1px solid var(--line);border-radius:14px;background:var(--card);color:var(--deep);
+  min-height:42px;padding:10px 15px;justify-content:center;font-size:14px;font-weight:600
+}
+.kitchenTopActions>button{display:grid;place-items:center;padding:0;width:42px;border-radius:50%}
+.kitchenShell .empty button{margin:auto}
+.kitchenShell nav{height:var(--nav-h);z-index:6;gap:0;background:#fffefaeb;backdrop-filter:blur(18px);
+  padding:5px 5px calc(env(safe-area-inset-bottom) + 5px);box-shadow:0 -5px 25px #24362a06}
+.kitchenShell nav>button{position:relative;flex:1;flex-direction:column;gap:4px;justify-content:center;
+  max-width:150px;color:var(--muted);font-size:12px;line-height:1.25;padding:4px;border-radius:14px}
+.kitchenShell nav>button.active{color:var(--deep);font-weight:750}
+.kitchenShell nav>button.active:before{content:"";background:#e4eee3;border-radius:14px;width:48px;height:28px;position:absolute;top:6px;z-index:-1}
+.kitchenShell nav>button small{position:absolute;top:0;left:calc(50% + 8px);background:var(--red);border:2px solid var(--card);padding:2px 5px;border-radius:14px;color:white;font-size:11px}
+.kitchenTimerButton{position:relative}
+.kitchenTimerButton small{position:absolute;top:-3px;right:-4px;background:#923f2c;border-radius:20px;color:white;font-size:12px;padding:2px 5px}
+@media(max-width:355px){.kitchenHeader .kitchenTopActions{gap:4px}.kitchenHeader .kitchenTopActions>button{width:38px;min-height:38px}}
+.kitchenShell .notice{z-index:8;bottom:calc(var(--nav-h) + 25px);border-radius:16px;text-align:center;width:max-content}
+.kitchenHome,.mine{display:grid;gap:24px;grid-template-columns:minmax(0,1fr)}
+.kickerRow{justify-content:space-between;margin-bottom:12px}
+.kitchenHome h2,.mine h2,.shopping h2{margin:0;font-size:21px;line-height:1.3}
+.kitchenHome>.resumeBox h2{font-size:18px}
+.kitchenHome .todayPick{display:grid;grid-template-columns:48% 52%;background:#1d4838;color:white;border-radius:24px;overflow:hidden;min-height:198px}
+.kitchenHome section:has(.todayPick) .kickerRow h2{font-size:28px}
+.kickerRow button,.journalRow,.morePicks button,.todayPick button,.mineLinks button,.ratingBoard button{
+  border:0;color:inherit;background:none;display:flex;gap:6px;align-items:center;text-align:left;padding:0
+}
+.kickerRow button{color:var(--deep);font-weight:600;font-size:13px;min-height:35px;flex:none}
+.pickPhoto{position:relative;display:block!important;order:2;min-height:100%;overflow:hidden}
+.pickPhoto .dishThumbnail{position:absolute;inset:0;width:100%;height:100%;aspect-ratio:auto;border:0}
+.pickPhoto>small,.menuPhoto>small{position:absolute;bottom:7px;left:7px;font-size:10px;line-height:1.6;color:white;
+  background:#182a1db8;padding:1px 5px;border-radius:7px}
+.todayPick>div{padding:22px 13px 20px 20px;display:flex;align-items:flex-start;flex-direction:column;gap:9px;min-width:0}
+.todayPick>div small{color:#f4cd91;font-size:12px;line-height:1.5;letter-spacing:.04em}
+.todayPick .pickTitle{display:-webkit-box;-webkit-line-clamp:3;-webkit-box-orient:vertical;overflow:hidden;
+  font-family:Georgia,"Songti SC",serif;font-size:clamp(22px,5.4vw,32px);font-weight:700;line-height:1.25}
+.todayPick p{margin:0 0 7px;font-size:12px;color:#d6e0d4;line-height:1.5}
+.todayPick .pickStart{font-size:14px;font-weight:700;border-radius:24px;color:#1c483b;background:#fff9e9;margin-top:auto;padding:11px 14px;min-height:42px}
+.homeShortcuts{display:grid;grid-template-columns:repeat(3,1fr)}
+.homeShortcuts button{min-height:52px;display:inline-flex;gap:5px;align-items:center;justify-content:center;border:1px solid #dfe3d9;
+  background:var(--card);color:var(--deep);border-radius:15px;font-size:14px;font-weight:600;padding:4px}
+.homeShortcuts button small{font-size:12px;color:var(--muted)}
+.morePicks{display:grid;grid-auto-flow:column;grid-auto-columns:42%;overflow-x:auto;scroll-snap-type:x proximity;scrollbar-width:none;gap:12px}
+.morePicks button{flex-direction:column;align-items:flex-start;scroll-snap-align:start;min-width:0;padding-bottom:4px}
+.morePicks .dishThumbnail{width:100%;border-radius:15px;aspect-ratio:1.35}
+.morePicks b,.journalRow b{font-size:16px;line-height:1.4}
+.morePicks b{margin-top:3px;max-width:100%;overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
+.morePicks small,.journalRow small{display:block;color:var(--muted);font-size:12px;line-height:1.4}
+.journalRow{width:100%;position:relative;padding:10px 0;gap:13px;border-bottom:1px solid var(--line)}
+.journalRow .dishThumbnail{flex:none;border-radius:12px;width:64px;aspect-ratio:1.16}
+.journalRow>span{flex:1;min-width:0}
+.journalRow small{margin-top:5px;max-width:100%;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.journalRow svg{color:#788277}
+.resumeBox{border-radius:18px;padding:14px 16px 4px;background:var(--tint)}
+.resumeBox .journalRow:last-child{border:0}
+.kitchenShell .dishThumbnail.placeholder{background:radial-gradient(ellipse at 70% 10%,#fff7e2,transparent 70%),linear-gradient(125deg,#d5dfc9,#bdcfb7);color:#3e674a}
+.kitchenShell .dishThumbnail.placeholder span{font-size:13px;font-weight:600}
+.searchBar,.libraryOptions,.quickFilters{display:flex;align-items:center;gap:8px;min-width:0}
+.libraryHead{display:grid;grid-template-columns:minmax(0,1fr);gap:12px}
+.searchBar{background:var(--card);border:1px solid var(--line);border-radius:16px;padding:0 13px;color:var(--muted)}
+.searchBar input{width:100%;min-width:0;height:46px;font-size:16px;background:none;border:0;color:var(--ink)}
+.searchBar input::placeholder{font-size:14px}
+.libraryOptions select{max-width:47%;padding:7px 9px;min-height:38px;font-size:14px;border:1px solid var(--line);border-radius:10px;
+  background:var(--card);color:var(--deep)}
+.libraryOptions span{margin-left:auto;font-size:12px;color:var(--muted)}
+.quickFilters{overflow-x:auto;scrollbar-width:none;overscroll-behavior-inline:contain;padding-bottom:4px}
+.quickFilters button{display:flex;align-items:center;gap:5px;background:#ebece4;white-space:nowrap;flex:none;border-radius:18px;
+  padding:9px 14px;color:#425549;min-height:38px;font-size:14px;border:none}
+.quickFilters button[aria-pressed=true]{background:var(--deep);color:#fff}
+.menuGrid{display:grid;grid-template-columns:minmax(0,1fr);gap:10px}
+.menuCard{display:grid;grid-template-columns:clamp(80px,24vw,108px) minmax(0,1fr) 40px;gap:12px;
+  padding:12px;border:1px solid #e5e4dc;border-radius:19px;background:var(--card);align-items:center;min-width:0}
+.menuText,.menuPhoto,.menuActions button{background:none;color:var(--ink);padding:0;border:none;text-align:left;display:block}
+.menuPhoto{position:relative;align-self:stretch;min-height:100px}
+.menuPhoto .dishThumbnail{position:absolute;inset:0;height:100%;width:100%;border-radius:13px}
+.menuIntro{min-width:0}
+.menuText{width:100%;display:grid;gap:5px;line-height:1.36}
+.menuText b{font-size:17px}
+.menuText>span{font-size:12px;color:var(--muted)}
+.menuText .menuFlags{display:flex;align-items:center;gap:6px;flex-wrap:wrap}
+.menuFlags small{font-size:11px}
+.statusLabel{display:inline-flex;align-items:center;width:fit-content;border-radius:6px;
+  padding:3px 7px;font-size:11px;line-height:1.35;white-space:normal}
+.statusLabel.ready{color:#215a3e;background:#e0eee0}
+.statusLabel.reference{color:#894c1b;background:#f9ecd4}
+.statusLabel.neutral{color:#625f58;background:#efeee8}
+.statusLabel.edited{color:#364e77;background:#e6edf7}
+.menuActions{justify-content:space-between;flex-direction:column;height:100%;gap:6px}
+.menuActions button{display:grid;place-items:center;width:40px;height:40px;border-radius:14px;color:#6a796d}
+.menuActions button[aria-pressed=true]{color:var(--red);background:#fbede2}
+.menuActions .addDish{background:var(--tint);color:var(--deep)}
+.menuActions small{font-size:11px}
+.menuIntro .tasteStars{margin:2px 0 -6px -5px}
+.menuIntro .tasteStars button{width:20%;max-width:37px;min-width:0;height:36px}
+.myProfile,.mineLinks,.ratingBoard{padding:20px;background:var(--card);border-radius:20px;border:1px solid var(--line)}
+.myProfile{background:var(--deep);color:white;display:flex;align-items:center;gap:16px}
+.myProfile small,.ratingBoard>small{display:block;line-height:1.6;margin-top:5px;font-size:13px}
+.myProfile small{color:#e3e7df}
+.mineLinks{padding:0 18px}
+.mineLinks>button,.mineLinks>a,.ratingBoard button{display:flex;justify-content:space-between;align-items:center;gap:12px;
+  font-size:15px;min-height:50px;border-bottom:1px solid var(--line);width:100%;color:var(--deep);text-decoration:none}
+.mineLinks>:last-child{border:none}
+.ratingBoard button{border:0;min-height:38px}
+.ratingBoard button span{color:#ae5b17;min-width:80px}
+.ratingBoard button>i{background:#efebe3;border-radius:6px;flex:1;overflow:hidden;height:8px}
+.ratingBoard button>i>i{display:block;height:100%;background:#94b49b}
+.ratingBoard b{font-size:13px;min-width:30px;text-align:right}
+.ratingBoard>small{color:var(--muted)}
+
+.kitchenShell .phasePanel,.kitchenShell .mealDish,.kitchenShell .shopping,.kitchenShell .phaseFooter{border-radius:18px}
+.kitchenShell .mealDish,.kitchenShell .shopping{background:var(--card);padding:14px}
+.kitchenShell .mealDish .dishThumbnail{border-radius:12px}
+.kitchenShell .mealDish h2{font-size:19px}
+.kitchenShell .mealDish button:not(.mealRecipeLink),.kitchenShell .mealActions button,.kitchenShell .phaseFooter button{border-radius:10px;min-height:38px}
+.kitchenShell .mealActions button:disabled{cursor:default}
+.kitchenShell .mealActions button,.kitchenShell .controls button{font-size:13px}
+.kitchenShell .person input{max-width:100%;min-height:38px;border-radius:10px}
+.kitchenShell .person button{min-width:36px}
+.kitchenShell .person small{width:100%}
+.kitchenShell .shopping h3{font-size:16px;margin:20px 0 8px}
+.kitchenShell .shopping label{align-items:center;gap:12px;min-height:50px}
+.kitchenShell .shopping label b{text-align:right;max-width:46%;font-size:14px}
+.kitchenShell .shopping label input{min-width:20px;height:20px;accent-color:var(--deep)}
+.kitchenShell .shopping small{display:block;line-height:1.5;color:var(--muted);font-size:12px;font-weight:400}
+.kitchenShell .shopping label.isChecked{color:var(--muted);text-decoration:line-through}
+.kitchenShell .phaseFooter,.kitchenShell .guestFooter{bottom:var(--nav-h)}
+.kitchenShell .recipeDialog>.recipeDetail{min-height:100%;background:var(--card);display:flex;flex-direction:column}
+.kitchenShell .recipeDialog{overscroll-behavior:contain}
+.recipeDialog .detailToolbar{background:#fffefafa;padding:8px 12px}
+.recipeDialog .detailToolbar button,.recipeDialog .amountEdit,.recipeDialog .lastPractice{display:inline-flex;align-items:center;gap:5px;padding:8px;color:var(--deep);background:none;font-size:14px;border-radius:10px;min-height:38px}
+.recipeDialog .detailToolbar>div{gap:4px}
+.recipeDialog .detailBody{flex:1}
+.recipeDialog .detailBody h1{font-size:29px;margin:10px 0}
+.detailByline{display:flex;gap:9px;align-items:center;color:var(--muted);flex-wrap:wrap}
+.recipeDialog .dishMeta{margin:4px 0 5px}
+.recipeDialog .dishMeta span{border-radius:8px;font-size:12px}
+.recipeDialog .lastPractice{width:100%;flex-direction:column;align-items:start;background:#f6efdd;color:#6a4b27;line-height:1.55;text-align:left;padding:12px 15px;margin:10px 0}
+.recipeDialog .amountEdit{background:#f2f4ed;padding:6px 10px;min-height:36px;font-weight:600;text-align:right;max-width:49%;justify-content:flex-end}
+.recipeDialog .amountEdit small{color:#657861}
+.recipeDialog .dishTips{font-size:13px;padding:12px 14px;border-radius:13px;margin:12px 0}
+.recipeDialog .dishTips:has(>strong:only-child){display:none}
+.recipeDialog .dishTips>strong:has(+details){display:none}
+.recipeDialog .dishTips summary,.dishAbout summary{cursor:pointer}
+.dishAbout{padding:10px 4px;font-size:14px;color:var(--muted)}
+.recipeDialog .dishIngredients,.recipeDialog .detailBody section{margin-top:16px}
+.recipeDialog .dishIngredients h2{font-size:21px;margin-bottom:10px}
+.recipeDialog .detailOrder{background:#fffefaf5;gap:8px;padding:10px 14px calc(10px + env(safe-area-inset-bottom));backdrop-filter:blur(14px)}
+.recipeDialog .detailOrder button{background:var(--deep);font-size:16px;font-weight:650;border-radius:14px;flex:1;min-height:49px;padding:10px}
+.recipeDialog .detailOrder .addMeal{background:var(--tint);color:var(--deep);font-size:14px}
+.recipeDialog .detailOrder .wantDish{background:none;color:var(--muted);font-size:12px;flex:.45;display:grid;justify-items:center;gap:2px}
+.recipeDialog .detailOrder .wantDish[aria-pressed=true]{color:var(--red)}
+.recipeDialog .practiceDetails{scroll-margin-top:63px}
+.practiceDetails .practiceRow{display:grid;grid-template-columns:1.4fr 1fr;gap:12px}
+.practiceDetails label,.practiceDetails input,.practiceDetails select,.practiceDetails textarea{min-width:0;width:100%;max-width:100%}
+.recipeDialog .practiceDetails input,.recipeDialog .practiceDetails select,.recipeDialog .practiceDetails textarea{border-radius:10px;font-size:16px;min-height:44px}
+.recipeDialog .practiceDetails button{min-height:42px;border-radius:12px}
+.recipeDialog .practiceDetails small{font-size:12px;color:var(--muted)}
+.recipeDialog .cookNotice a{display:block}
+@media(min-width:600px){.morePicks{grid-auto-columns:30%}.todayPick>div{padding:30px}.kitchenHome .todayPick{min-height:224px}}
+@media(min-width:760px){.menuGrid{grid-template-columns:repeat(2,minmax(0,1fr))}.libraryHead{grid-template-columns:minmax(260px,1fr) auto}.quickFilters{grid-column:1/-1}}
+@media(max-width:390px){.shell.kitchenShell{padding-inline:13px}.menuCard{padding:10px;gap:9px;grid-template-columns:24% minmax(0,1fr) 40px}
+.homeShortcuts button{font-size:13px}.homeShortcuts button small{font-size:11px}}
+@media(max-width:350px){.homeShortcuts button svg{display:none}.menuCard{grid-template-columns:22% minmax(0,1fr) 40px}.libraryOptions select{font-size:12px;padding:7px 5px}
+.recipeDialog .detailOrder button{font-size:14px}.kitchenHome .todayPick{grid-template-columns:52% 48%}.todayPick>div{padding:15px 11px}}
+
+.practiceShortcuts,.pickControls{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+.recipeDialog .practiceShortcuts>button,.practiceShortcuts a,.shopping .practiceShortcuts button,.pickControls select{text-decoration:none;display:inline-flex;align-items:center;font-size:13px;color:#25513f;background:#f0f2ea;min-height:38px;border:0;border-radius:12px;padding:8px 12px}
+.practiceShortcuts{margin:4px 0 16px}
+.kickerRow .pickControls{justify-content:end}
+.kickerRow .pickControls select{background:#fffefa;border:1px solid var(--line);min-width:0;width:auto;max-width:105px;padding:6px 8px}
+.kitchenShell nav .navTimer{display:grid;place-items:center;flex:0 0 55px}
+.kitchenShell nav .kitchenTimerButton{display:grid;place-items:center;border-radius:50%;background:#214d3e;color:white;
+  width:48px;height:48px;padding:0;box-shadow:0 3px 9px #163b2c26;border:2px solid #fffefa}
+.kitchenShell nav .kitchenTimerButton svg{width:24px;height:24px}
+.kitchenShell nav .timerPanel button{font-size:14px;min-height:40px;color:white;background:#214d3e;justify-content:center;padding:8px 13px}
+@media(max-width:360px){.kitchenHome section:has(.todayPick) .kickerRow h2{font-size:22px}.kickerRow .pickControls{gap:4px}.kickerRow .pickControls select{max-width:90px}}
+.filterSelect{position:sticky;left:0;background:#fff;color:#264e3b;font-size:13px;line-height:1.4;min-height:38px;min-width:67px;max-width:100px;
+ padding:4px 7px;border-radius:12px;border:1px solid var(--line);box-shadow:6px 0 6px var(--paper,#faf9f4)}
+.timeScope{display:block;margin:7px 0 13px;font-size:12px;color:var(--muted)}
+.installKitchen{background:#fff;border-radius:16px;padding:15px 16px;font-size:14px;line-height:1.6}
+.installKitchen summary{font-weight:600;cursor:pointer}
+.installKitchen p{color:#4c5e52;margin-bottom:0}

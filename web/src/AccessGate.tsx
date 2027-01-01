@@ -1,8 +1,10 @@
-import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
+import { createContext, useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import { accessRequest, accessView, readAccessStatus, type AccessStatus, type AccessView } from "./access";
 import "./access.css";
 
-export function AccessScreen({ view, error, retry, onLogin }: { view: Exclude<AccessView, "allowed">; error: string; retry: () => void; onLogin: () => Promise<void> }) {
+export const OwnerContext = createContext(false);
+
+export function AccessScreen({ view, error, retry, onLogin, ownerEntry = false }: { view: Exclude<AccessView, "allowed">; error: string; retry: () => void; onLogin: () => Promise<void>; ownerEntry?: boolean }) {
   const [password, setPassword] = useState("");
   const [confirmation, setConfirmation] = useState("");
   const [setupToken, setSetupToken] = useState("");
@@ -35,6 +37,7 @@ export function AccessScreen({ view, error, retry, onLogin }: { view: Exclude<Ac
       <button type="submit" disabled={busy}>{busy ? "正在验证…" : setup ? "设置密码并登录" : view === "ordering-login" ? "进入点餐" : "登录"}</button>
     </form>}
     {["unavailable", "closed", "not-ready"].includes(view) && <button className="access-retry" onClick={retry}>重新检查</button>}
+    {ownerEntry && <p className="access-footer"><a href="/?owner=1">管理员登录并进入手机厨房</a></p>}
     <p className="access-footer">{view === "admin-login" || setup ? <a href="/">前往点餐页面</a> : <a href="/admin/">管理员登录</a>}</p>
   </section></main>;
 }
@@ -79,6 +82,8 @@ export default function AccessGate({ mode, children }: { mode: "admin" | "orderi
       document.removeEventListener("visibilitychange", visible);
     };
   }, [check, mode]);
-  const view = accessView(mode, status, !!error);
-  return view === "allowed" ? children : <AccessScreen key={view} view={view} error={error} retry={() => void check()} onLogin={check} />;
+  const ordering = mode === "ordering" && !!status?.ordering_enabled && !!status?.admin_configured;
+  const wantsOwner = ordering && !status.admin_authenticated && new URLSearchParams(location.search).get("owner") === "1";
+  const view = accessView(wantsOwner ? "admin" : mode, status, !!error);
+  return view === "allowed" ? <OwnerContext.Provider value={Boolean(status?.admin_authenticated)}>{children}</OwnerContext.Provider> : <AccessScreen key={view} view={view} ownerEntry={ordering && !wantsOwner} error={error} retry={() => void check()} onLogin={check} />;
 }

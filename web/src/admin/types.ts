@@ -54,6 +54,9 @@ export type ReviewState = {
 };
 
 export type RecipeSummary = {
+  preference?: import("../kitchen").Preference;
+  kitchen_edition?: number;
+  kitchen_conflicts?: string[];
   cooking_review?: CookingReview | null;
   quality_score?: number;
   id: string;
@@ -73,6 +76,9 @@ export type RecipeSummary = {
 };
 
 export type TaskSummary = {
+  superseded?: boolean;
+  resolved_later?: number;
+  kitchen?: { ready: number; reference: number; corrected: number; pending: number };
   id: string;
   kind: string;
   title: string;
@@ -143,6 +149,9 @@ export type RecipeDocument = {
   [key: string]: unknown;
 };
 export type RecipeDetail = {
+  practices?: { id: string; cooked_on: string; notes: string; rating?: number | null }[];
+  preference?: import("../kitchen").Preference;
+  final_recipe?: RecipeDocument & { kitchen_edition: number; kitchen_conflicts?: string[] };
   cooking_review?: CookingReview | null;
   quality?: { score: number; summary: string; issues: { message: string; suggestion: string }[] };
   sync_warning?: string | null;

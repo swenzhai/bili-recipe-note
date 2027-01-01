@@ -14,7 +14,12 @@ async function compiledModule(name) {
   compiled = compiled.replace(/^import\s+["'][^"']+\.css["'];?\s*$/gm, '');
   const dependencies = [...compiled.matchAll(/from\s+["']([^"']+)["']/g)];
   for (const [, path] of dependencies) {
-    const resolved = path.startsWith(".") ? await compiledModule(`${path.replace(/^\.\//, "")}${path === "./api" ? ".ts" : ".tsx"}`) : import.meta.resolve(path);
+    const relative = new URL(path, new URL(`../src/admin/${name}`, import.meta.url));
+    const local = new URL("../src/admin/", import.meta.url);
+    const importPath = relative.href.startsWith(local.href)
+      ? relative.href.slice(local.href.length)
+      : "../" + relative.href.slice(new URL("../src/", import.meta.url).href.length);
+    const resolved = path.startsWith(".") ? await compiledModule(importPath + (/\/(?:api|kitchen|timers)$/.test(path) ? ".ts" : ".tsx")) : import.meta.resolve(path);
     compiled = compiled.replaceAll(`"${path}"`, JSON.stringify(resolved)).replaceAll(`'${path}'`, JSON.stringify(resolved));
   }
   const url = `data:text/javascript;base64,${Buffer.from(compiled).toString("base64")}`;
@@ -142,6 +147,7 @@ const { default: AcquisitionPage } = await import(await compiledModule("Acquisit
 test("acquisition accepts video links, share text and local MP4", () => {
   const html = renderToStaticMarkup(React.createElement(AcquisitionPage, { navigate() {} }));
   assert.match(html, /抖音分享文案/);
+  assert.match(html, /<option value="agent" selected="">自动整理、核对并更新菜单/);
   assert.match(html, /b23.tv/);
   assert.match(html, /v.douyin.com/);
   assert.match(html, /accept=".mp4,video\/mp4"/);
@@ -703,4 +709,30 @@ test('an incorrect duration stays in the original step, away from cooking instru
   const html = renderToStaticMarkup(React.createElement(RecipeContents, { recipe, review }));
   assert.match(html, /AI 已纠正.*烙至两面金黄.*<details[^>]*><summary>查看原稿步骤<\/summary><p>烙熟 · 大火 · 15分钟<\/p><\/details>/);
   assert.doesNotMatch(html, /class="adm-badge">大火/);
+});
+
+test("kitchen cards distinguish personal ratings, meal wishes, and base review warnings", () => {
+  const recipe = { title: "蒸蛋", id: "demo", preference: { rating: 5, wanted: true, version: 1 },
+    kitchen_edition: 1, cooking_review: { verdict: "ready" } };
+  const card = item => renderToStaticMarkup(React.createElement(RecipeCard, { recipe: item, navigate() {} }));
+  const html = card(recipe);
+  assert.match(html, /aria-label="蒸蛋 5 星" aria-pressed="true"/);
+  assert.match(html, /aria-label="蒸蛋 想做" aria-pressed="true"/);
+  assert.match(html, /家用版.*底稿可照做/);
+  const stale = card({ ...recipe, kitchen_conflicts: ["steps"] });
+  assert.match(stale, /底稿已更新/);
+  assert.doesNotMatch(stale, /可照做/);
+  assert.doesNotMatch(card({ ...recipe, hidden: true }), /蒸蛋 想做|蒸蛋 5 星|可照做/);
+});
+
+test("library links retain independent kitchen criteria and unresolved tasks exclude later successes", () => {
+  const query = libraryQuery("?rating=4%2B&sort=rating&wanted=true&changes=conflict&review_status=cook_ready");
+  assert.deepEqual([...query].slice(0, 5), [
+    ["rating","4+"], ["wanted","true"], ["review_status","cook_ready"], ["sort","rating"], ["changes","conflict"],
+  ]);
+  const task = { failed: 1, pending: 1, status: "paused", superseded: true };
+  assert.equal(matchesTaskFilter(task, "attention"), false);
+  assert.equal(matchesTaskFilter(task, "pending"), false);
+  assert.equal(matchesTaskFilter(task, "superseded"), true);
+  assert.equal(matchesTaskFilter({ ...task, superseded: false }, "attention"), true);
 });

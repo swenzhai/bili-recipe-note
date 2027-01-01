@@ -1,9 +1,14 @@
 {
   "name": "Chef Zhai 家庭厨房",
   "short_name": "Chef Zhai",
-  "description": "Chef Zhai 家庭厨房多人点餐与主厨烹饪客户端",
+  "description": "按喜爱程度选菜，整理本餐采购清单，照着步骤做菜，记录自己的做法和心得。",
   "start_url": "/",
   "display": "standalone",
+  "shortcuts": [
+    { "name": "找菜谱", "url": "/?view=menu" },
+    { "name": "本餐与采购", "url": "/?view=meal" },
+    { "name": "我的厨房", "url": "/?view=mine" }
+  ],
   "background_color": "#f5efe3",
   "theme_color": "#f5efe3",
   "icons": [

@@ -1,0 +1,27 @@
+.kQuestions {
+  color:#283e32; border:1px solid #e3e6da; border-radius:18px; background:#fff;
+  line-height:1.65; font-size:14px; overflow-wrap:anywhere; min-width:0;
+}
+.kQuestions > summary { padding:15px 17px; font-weight:700; font-size:16px; cursor:pointer }
+.kQuestions > summary span { display:inline-block; font-size:13px; font-weight:500; color:#537261; margin-left:12px }
+.kQuestionsBody { padding:0 16px 16px }
+.kQuestions article { padding-top:8px; max-width:810px; margin-inline:auto; }
+.kQuestions article header { display:flex; justify-content:space-between; align-items:center; gap:12px; background:none; height:auto; position:static; padding:0; border:0; box-shadow:none; }
+.kQuestions article header strong { font-size:17px }
+.kQuestions button, .kQuestions a { background:transparent; color:#26654c; border:0; font:inherit; padding:5px; min-height:38px; display:inline-flex; align-items:center; justify-content:center; text-decoration:none; white-space:nowrap; cursor:pointer; }
+.kQuestions button:disabled { opacity:.55 }
+.kQuestions .kQuestionTabs,.kQuestionLinks,.kQuestionActions { display:flex; flex-wrap:wrap; align-items:center; gap:6px; }
+.kQuestions .kQuestionTabs { justify-content:start; padding-bottom:8px; gap:3px; border-bottom:1px solid #ebebe6 }
+.kQuestions .kQuestionTabs button { padding:4px 9px; border-radius:9px; font-size:13px; }
+.kQuestions [aria-pressed=true], .kQuestions .kQuestionActions button { background:#edf5ec }
+.kQuestions p,.kQuestions blockquote { margin:10px 0; color:#47554d; font-size:14px }
+.kQuestions blockquote { border-left:3px solid #e4a64d; padding-left:12px; }
+.kQuestions .kQuestionFinal { background:#f4f7ec; color:#294831; padding:10px; border-radius:10px }
+.kQuestions article details summary { color:#706b60; cursor:pointer; padding:5px 0 }
+.kQuestions .kQuestionActions { margin-block:6px }
+.kQuestions .kQuestionActions button { flex:1; padding:8px; border-radius:12px; min-height:44px; font-weight:600; }
+.kQuestions .kQuestionActions button:first-child { background:#235c46; color:white }
+.kQuestions small { color:#686f6a; font-size:12px; }
+.kQuestions [role=alert] { color:#9d432e }
+.kitchenShell .kQuestions { margin:12px 0 }
+@media(max-width:420px){.kQuestions .kQuestionTabs button { padding-inline:5px; font-size:12px }.kQuestionsBody{padding-inline:12px}.kQuestions .kQuestionActions button{font-size:13px}}

@@ -1,0 +1,18 @@
+.tasteStars,.ownerPreference,.tasteWant,.tasteStars>span{display:flex;align-items:center;min-width:0}
+.ownerPreference{gap:4px;flex-wrap:wrap;justify-content:space-between}
+.ownerPreference small{color:#9b3f2d}
+.tasteStars{flex-wrap:nowrap;gap:1px}
+.tasteStars>button,.ownerPreference .tasteWant,.tasteStars>span button,.recipeDialog .tasteStars button{
+  box-sizing:border-box;display:inline-flex;align-items:center;justify-content:center;
+  background:none;color:#9c9588;border:0;padding:0;width:30px;height:34px;flex-shrink:0;border-radius:8px;
+}
+.tasteStars>button.lit,.recipeDialog .tasteStars button.lit{color:#be7015}
+.tasteStars.isLarge{flex-wrap:wrap}
+.tasteStars.isLarge>button{height:44px;width:40px}
+.tasteStars>span{font-size:12px;color:#655e52;gap:6px;padding-left:6px}
+.tasteStars>span button,.recipeDialog .tasteStars>span button{color:#786048;font-size:12px;text-decoration:underline}
+.ownerPreference .tasteWant{gap:5px;min-width:32px;width:auto;color:#67776d;font-size:13px}
+.ownerPreference .tasteWant[aria-pressed=true]{color:#a0412d}
+.tasteStars>button:focus-visible,.tasteWant:focus-visible{outline:2px solid #a0412d}
+@media(hover:hover){.tasteStars>button:hover,.tasteWant:hover{background:#edece4;color:#a45a10}}
+@media(max-width:358px){.tasteStars>button{width:26px}.tasteStars.isLarge>button{width:35px}}

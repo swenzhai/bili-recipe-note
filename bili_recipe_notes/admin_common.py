@@ -62,6 +62,7 @@ class AdminContext:
     store: Any
     indexer: Any
     frame_history: tuple[tuple, list[dict]] | None = None
+    review_history: dict | None = None
 
     @property
     def root(self) -> Path:

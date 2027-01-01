@@ -366,8 +366,9 @@ class MobileSyncStore(RecipeIndex, MealOperations, PracticeOperations):
                 connection.execute("UPDATE meal_dish_states SET cook_completed=completed")
             if "served" not in dish_state_columns:
                 connection.execute("ALTER TABLE meal_dish_states ADD COLUMN served INTEGER NOT NULL DEFAULT 0")
-            from .catalog import initialize
-            initialize(connection)
+            from . import catalog, kitchen
+            catalog.initialize(connection)
+            kitchen.initialize(connection)
             connection.execute("INSERT OR IGNORE INTO meta(key, value) VALUES ('revision', '0')")
             connection.execute("INSERT OR IGNORE INTO meta(key, value) VALUES ('server_id', ?)", (str(uuid.uuid4()),))
             connection.execute("INSERT OR IGNORE INTO meta(key, value) VALUES ('self_join_enabled', '1')")
@@ -662,6 +663,8 @@ class MobileSyncStore(RecipeIndex, MealOperations, PracticeOperations):
         review = review_state["ai_review"]
         reading = reading_document(folder, recipe, review_state)
         payload = {**(reading or recipe), "id": recipe_id, "schema_version": SCHEMA_VERSION}
+        for key in ("kitchen_edition", "kitchen_conflicts"):
+            payload.pop(key, None)
         # Readings have their own layout. Never apply the original indexes to them.
         payload.pop("pending_item_ids", None)
         if not reading and (pending := pending_item_ids(review_state)):

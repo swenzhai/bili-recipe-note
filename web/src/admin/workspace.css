@@ -1,0 +1,111 @@
+/* Daily cooking and recipe preferences. Keep these independent of the audit workspace. */
+.adm-home .adm-page-head{align-items:center}
+.adm-home .adm-page-head p{margin:6px 0 0;font-size:13px}
+.adm-home a.adm-btn{text-decoration:none}
+.adm-favorite-stats{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:15px}
+.adm-favorite-stats button{
+  display:grid;gap:8px;border-radius:16px;border:1px solid var(--adm-line);padding:19px 22px;color:#254936;
+  background:#fff;text-align:left;font-size:15px;transition:box-shadow .2s,transform .2s
+}
+.adm-favorite-stats button:first-child{background:#234b39;color:#fff}
+.adm-favorite-stats button:first-child small{color:#cfdfd4}
+.adm-favorite-stats button>span{display:flex;justify-content:space-between;align-items:center;font-weight:600}
+.adm-favorite-stats button>span span{font-weight:400;opacity:.7}
+.adm-favorite-stats strong{font-family:Georgia,serif;font-weight:500;font-size:34px;font-variant-numeric:tabular-nums}
+.adm-favorite-stats small,.adm-note-row small{font-size:12px;color:#65705f}
+.adm-favorite-stats button:hover{box-shadow:0 6px 22px #27412815;transform:translateY(-2px)}
+.adm-home .adm-panel summary{cursor:pointer;font-weight:600}
+.adm-home .adm-stat-grid{margin:20px 0}
+.adm-home .adm-panel p{line-height:1.7}
+.adm-note-row{
+  display:grid;grid-template-columns:minmax(0,1fr) auto;color:#22412e;gap:5px;background:none;
+  text-align:left;border:0;padding:12px 0;min-width:0;width:100%;font-size:14px
+}
+.adm-note-row+.adm-note-row{border-top:1px solid #eef0ea}
+.adm-note-row span{font-size:13px;color:#60665e;grid-column:1/-1;white-space:nowrap;text-overflow:ellipsis;overflow:hidden}
+.adm-note-row:hover strong{text-decoration:underline}
+.adm-recipe-labels{display:flex;gap:6px;flex-wrap:wrap;margin-bottom:6px}
+.adm-recipe-card-body .adm-recipe-card-meta{margin-top:6px;padding-top:6px}
+.adm-recipe-card-body .ownerPreference{margin-top:4px}
+.adm-recipe-card-body .tasteStars{flex:1;max-width:190px}
+.adm-recipe-card-body .tasteStars>button{flex:1;min-width:22px;width:auto;height:38px}
+.adm-recipe-card-body .ownerPreference .tasteWant{min-width:30px}
+.adm-filters button[aria-pressed=true]{background:#244c39;color:white}
+.adm-filters{gap:12px 18px}
+.adm-filters label{display:grid;gap:6px;font-size:12px}
+.adm-filters label select{font-size:13px;min-height:38px}
+.adm-filters .adm-btn{align-self:end;min-height:38px}
+.adm-filters .adm-text-button{align-self:end;min-height:36px}
+.adm-detail-topline .kitchenTimerButton{display:grid;place-items:center;color:#244939;background:white;
+  border:1px solid #dce3d9;width:40px;height:40px;border-radius:12px;position:relative}
+.adm-detail-topline .kitchenTimerButton small{position:absolute;top:-6px;right:-6px;background:#a1452c;color:white;padding:1px 5px;border-radius:15px}
+.adm-recipe-detail .timerPanel{--deep:#224639;--ink:#24382f;--line:#daddd6;--red:#994323;--muted:#636960}
+.adm-recipe-detail .timerPanel button{min-height:40px;padding:8px 14px}
+.adm-detail-hero .ownerPreference{margin:12px 0;max-width:390px}
+.adm-detail-hero .tasteStars.isLarge>button{width:36px}
+.adm-recipe-detail .adm-actions .adm-btn[aria-pressed=true]{background:#254b39;color:white}
+.adm-evidence-fold>summary{font-size:14px;color:#526859;font-weight:600;cursor:pointer}
+.adm-evidence-fold[open]>:not(summary){margin-top:15px}
+.adm-panel.adm-evidence-fold{padding:16px 22px}
+.adm-practice-entry{display:grid;gap:12px}
+.adm-practice-entry textarea{resize:vertical;min-height:100px}
+.adm-practice-entry .adm-field{min-width:0}
+.adm-practice-entry p{margin:3px 0;white-space:pre-line;overflow-wrap:anywhere}
+.adm-practice-entry .adm-actions{flex-wrap:wrap}
+.adm-practice-entry form{display:grid;gap:12px}
+.adm-practice-entry article{border-top:1px solid #e2e7de;padding-top:10px}
+@media(min-width:1100px){.adm-latest{grid-template-columns:repeat(4,minmax(0,1fr))}}
+@media(max-width:1099px){.adm-latest{grid-template-columns:repeat(2,minmax(0,1fr))}.adm-favorite-stats button{padding:15px}}
+@media(max-width:900px){.adm-favorite-stats{grid-template-columns:repeat(2,minmax(0,1fr));gap:10px}}
+@media(max-width:760px){
+  .adm-library-tools .adm-filters{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));align-items:end;gap:10px}
+  .adm-library-tools .adm-filters label{min-width:0}
+  .adm-library-tools .adm-filters select{padding:8px;font-size:14px;min-width:0;min-height:42px}
+  .adm-order-link{display:flex}
+  .adm-app .adm-detail-topline{flex-wrap:wrap;gap:10px}
+  .adm-app .adm-recipe-card-body{padding:12px}
+  .adm-home .adm-page-head{flex-wrap:wrap}
+  .adm-home .adm-page-head p{max-width:none}
+}
+@media(max-width:500px){
+  .adm-favorite-stats button{font-size:14px;padding:13px;gap:5px}
+  .adm-favorite-stats strong{font-size:26px}
+  .adm-home .adm-page-head p{font-size:12px}
+  .adm-home .adm-recipe-grid,.adm-app .adm-recipe-grid{grid-template-columns:minmax(0,1fr)}
+  .adm-app .adm-recipe-card{display:grid;grid-template-columns:30% minmax(0,1fr)}
+  .adm-app .adm-recipe-card .adm-recipe-photo{height:100%;aspect-ratio:auto}
+  .adm-app .adm-recipe-card .adm-recipe-photo img{object-fit:cover}
+  .adm-app .adm-photo-status{font-size:10px;left:6px;top:auto;bottom:6px}
+  .adm-app .adm-recipe-card h3{font-size:17px;margin:5px 0}
+  .adm-app .adm-recipe-card .adm-photo-placeholder span{display:none}
+  .adm-app .adm-recipe-card .adm-recipe-card-meta{padding:2px 0;font-size:12px}
+  .adm-app .adm-recipe-card .ownerPreference{margin-top:0}
+  .adm-app .adm-recipe-card .tasteStars>button{height:40px}
+  .adm-app .adm-detail-topline .adm-actions{gap:5px}
+  .adm-app .adm-detail-topline .adm-btn{font-size:13px;min-height:40px;padding:8px 11px}
+}
+@media(max-width:360px){.adm-app .adm-breadcrumb{display:none}.adm-app .adm-recipe-card{grid-template-columns:27% minmax(0,1fr)}}
+.adm-free-space{font-size:28px;font-weight:650;color:#285f47;line-height:1.3;margin:12px 0}
+.adm-free-space small{font-size:14px}
+.adm-watchlist{display:grid;max-height:240px;overflow:auto;gap:7px;margin:12px 0}
+.adm-watchlist>div{display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:center;gap:4px;padding:7px 0;border-bottom:1px solid var(--adm-line);font-size:14px}
+.adm-watchlist strong{overflow-wrap:anywhere}
+.adm-watchlist small{grid-column:1;color:#637168}
+.adm-watchlist span{grid-column:2;grid-row:1 / span 2}
+.adm-history-pages{font-size:14px;margin:9px 0;color:#5c695e}
+
+.adm-page.adm-recipe-detail{gap:18px}
+.adm-recipe-detail .adm-detail-hero{min-height:0;overflow-wrap:anywhere}
+.adm-recipe-detail .adm-detail-hero-copy{min-width:0;padding:clamp(16px,2.1vw,30px)}
+.adm-recipe-detail .adm-detail-hero h1{margin:6px 0 8px;line-height:1.25}
+.adm-recipe-detail .adm-detail-hero p{margin:8px 0 12px;font-size:14px}
+.adm-recipe-detail .adm-detail-cover{max-height:300px}
+.adm-recipe-detail .adm-tags:empty{display:none}
+.adm-recipe-detail .adm-detail-aside{min-width:0;overflow-wrap:anywhere}
+.adm-recipe-detail .adm-detail-aside .adm-evidence-fold[open] .adm-actions{display:flex;flex-wrap:wrap;align-items:flex-start;gap:12px}
+.adm-recipe-detail .adm-detail-aside .adm-evidence-fold .adm-text-button{white-space:normal;text-align:left}
+@media(max-width:500px){
+  .adm-page.adm-recipe-detail{gap:14px}
+  .adm-recipe-detail .adm-detail-cover{max-height:180px}
+  .adm-recipe-detail .adm-detail-hero .ownerPreference{margin:8px 0}
+}
