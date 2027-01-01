@@ -178,6 +178,33 @@ def douyin_guide(manifest: dict, urls: list[str]) -> dict | None:
     return guide
 
 
+def checked_collection_author(info: dict, url: str) -> str | None:
+    """Match a public post to both its checked creator and the archived selection."""
+    from .creator_paths import creator_uid
+
+    uid = creator_uid(info)
+    if info.get("platform") != "douyin" or not uid:
+        return None
+    root = creators_dir()
+    folder = creator_directory(root, info)
+    manifest_path, link_path = folder / "creator.json", folder / "video_links.txt"
+    if (folder.parent != root or folder.is_symlink() or manifest_path.is_symlink() or link_path.is_symlink()
+            or not manifest_path.is_file() or not link_path.is_file()):
+        return None
+    try:
+        manifest = read_json(manifest_path, expected_type=dict)
+        if manifest.get("method") != "checked_collection" or manifest.get("uid") != uid:
+            return None
+        urls = link_path.read_text(encoding="utf-8-sig").splitlines()
+        name = manifest.get("uploader")
+        if (url in urls and douyin_guide(manifest, urls) and isinstance(name, str)
+                and name.strip() and name.isprintable() and len(name) <= 100):
+            return name
+    except (OSError, ValueError):
+        pass
+    return None
+
+
 def archive_checked_uploads(project_root: Path, url: str, checked: CheckedUploads) -> dict:
     platform, uid = checked.identify(url)
     root = creators_dir(project_root)

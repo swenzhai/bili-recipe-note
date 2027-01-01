@@ -35,6 +35,8 @@ def capture_raw_material(
     folder: Path | None = None
     media_dir: Path | None = None
     stage_errors: list[str] = []
+    collection_author = None
+    transcript_rows = None
     job: dict = {
         "source_url": options.url,
         "status": "raw_running",
@@ -52,7 +54,11 @@ def capture_raw_material(
                 prepared_video = local_video.stored_path(source.url)
                 info = local_video.info(prepared_video)
             elif source and prepared_video is not None:
+                from .creator_lists import checked_collection_author
                 info = douyin.download(options.url, prepared_video)
+                collection_author = checked_collection_author(info, source.url)
+                if collection_author:
+                    info = {**info, "uploader": collection_author}
             else:
                 info = fetch_video_info(options.url, cookies=options.cookies)
         except Exception as exc:  # noqa: BLE001
@@ -110,6 +116,9 @@ def capture_raw_material(
             "creator_uid": creator_uid(info),
             "duration": info.get("duration"),
         }
+        if collection_author and prepared_video is not None:
+            from .file_cache import file_sha256
+            metadata["video_sha256"] = file_sha256(prepared_video)
         if not source:
             metadata.update(bvid=bvid, cid=cid, part_id=part_id, part_label=part_label)
         job.update(
@@ -171,6 +180,17 @@ def capture_raw_material(
                     raise PipelineStageError("video_ocr", str(exc)) from exc
                 if not transcript:
                     raise PipelineStageError("video_ocr", "未识别到可用字幕、口播或画面文字，请人工确认")
+            elif collection_author and transcript_source == "whisper":
+                _emit(log, "正在补读合集画面字幕，保留口播原文和画面时间…")
+                try:
+                    captions = video_ocr.read_captions(prepared_video, info["duration"], supplement=True)
+                    rows = video_ocr.combine_captions(transcript, captions)
+                    if any("screen" in row for row in rows):
+                        transcript_rows = rows
+                        transcript_source = "whisper+ocr"
+                except Exception as exc:  # Preserve a usable transcript if optional screen reading fails.
+                    stage_errors.append(f"screen_captions: {exc}")
+                    _emit(log, "画面字幕补读失败，已保留口播转写，请重点核对画面。")
             metadata["transcript_source"] = job["transcript_source"] = transcript_source
         if not transcript:
             raise PipelineStageError("transcribe_audio", "transcription produced no usable text")
@@ -179,7 +199,7 @@ def capture_raw_material(
         transcript_path = folder / "transcript.json"
         _emit(log, "Writing raw source and transcript...")
         atomic_write_json(source_path, metadata)
-        atomic_write_json(transcript_path, [_model_dump(segment) for segment in transcript])
+        atomic_write_json(transcript_path, transcript_rows or [_model_dump(segment) for segment in transcript])
         _set_job_stage(job, "raw", "done")
         recipe_done = _ensure_job_stages(job)["recipe"].get("status") == "done"
         job.update(

@@ -172,6 +172,9 @@ def _discovery_prompt(rows: list[tuple[int, TranscriptSegment]], metadata: dict,
         "索引为全片0基、范围含两端，必须使用提供的index，不得从0重编号。每段字幕最多归一道菜；"
         "一条字幕混有多道菜的事实且无法分开、共有用料无法分配、或不能可靠确定归属时返回needs_review。"
         "检查本段全文，不能漏掉后半段独立制作的菜品。广告/闲聊/仅提及的菜可不分配。\n"
+        + ("【画面识别】是画面文字的自动识别。与口播互相核对菜名、调味和制作，"
+           "同一内容只算一次。注意只用画面字幕交代做法的短菜，不要漏掉。价格、包装和水印不属于配方。\n"
+           if metadata.get("transcript_source") == "whisper+ocr" else "")
         + ("这是长视频的一部分，可输出同一道菜在本块内的连续制作片段，后续会跨块合并；"
            "本块不含菜名时不要杜撰，可用有原文依据的描述性暂名，仅提供现有证据。\n" if chunked else "")
         + "只输出JSON：{\"status\":\"identified\"或\"needs_review\",\"reason\":\"理由\",\"dishes\":["

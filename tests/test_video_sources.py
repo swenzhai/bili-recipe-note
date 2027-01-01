@@ -60,6 +60,77 @@ def test_douyin_timeout_distinguishes_loading_and_player_state(visible, expected
     assert not list(tmp_path.iterdir())
 
 
+@pytest.mark.parametrize(("state", "status", "expected"), [
+    ("challenge", 200, "安全验证"), ("login", 200, "登录才能观看"),
+    ("unavailable", 200, "暂不可见"), ("network", 200, "加载失败"),
+    ("empty", 200, "未显示内容"), ("no_player", 200, "未加载播放器"),
+    ("https://private.example/abc", 200, "未显示主视频"),
+    ("challenge", 429, "HTTP 429"),
+])
+def test_douyin_missing_player_only_logs_known_reasons(state, status, expected):
+    page = SimpleNamespace(evaluate=lambda js: state)
+    reason = douyin._missing_player_reason(page, SimpleNamespace(status=status))
+    assert expected in reason
+    assert "private" not in reason
+
+
+def test_douyin_mac_can_use_isolated_edge_only_when_chromium_is_missing(tmp_path, monkeypatch):
+    api = pytest.importorskip("playwright.sync_api")
+    edge = tmp_path / "Microsoft Edge"
+    edge.touch()
+    monkeypatch.setattr(douyin, "_MAC_EDGE", edge)
+    monkeypatch.setattr(douyin, "sys", SimpleNamespace(platform="darwin", executable=str(tmp_path / "python")))
+    monkeypatch.delenv("BILI_RECIPE_CHROMIUM", raising=False)
+    calls = []
+
+    def launch(*, executable_path):
+        calls.append(executable_path)
+        if executable_path != str(edge):
+            raise api.Error("Executable doesn't exist at example")
+        return "isolated"
+
+    chromium = SimpleNamespace(launch=launch)
+    assert douyin._launch_browser(chromium) == "isolated"
+    assert calls == [None, str(edge)]
+    calls.clear()
+    monkeypatch.setenv("BILI_RECIPE_CHROMIUM", "configured")
+    with pytest.raises(api.Error):
+        douyin._launch_browser(chromium)
+    assert calls == ["configured"]
+    monkeypatch.delenv("BILI_RECIPE_CHROMIUM")
+    monkeypatch.setattr(douyin.sys, "platform", "linux")
+    with pytest.raises(api.Error):
+        douyin._launch_browser(chromium)
+    assert calls == ["configured", None]
+
+
+def test_douyin_guest_landing_reopens_only_the_original_post(tmp_path, monkeypatch):
+    pytest.importorskip("playwright.sync_api")
+    source = video_sources.douyin_source(VIDEO)
+    urls, closed = [], []
+    def page():
+        return SimpleNamespace(
+            url="https://www.douyin.com/jingxuan?modal_id=7000000000000000000",
+            on=lambda *args: None, remove_listener=lambda *args: None,
+            wait_for_load_state=lambda *args, **kwargs: None, wait_for_timeout=lambda ms: None,
+            goto=lambda url, **kw: urls.append(url),
+            wait_for_function=lambda *args, **kw: True,
+            evaluate=lambda js: "hidden",
+            close=lambda: closed.append(True),
+        )
+    context = SimpleNamespace(new_page=page)
+    with pytest.raises(RuntimeError, match="推荐页"):
+        douyin._public_player(context, source, tmp_path / "video.mp4")
+    assert urls == [VIDEO, "about:blank", VIDEO]
+    assert len(closed) == 1 and not list(tmp_path.iterdir())
+    urls.clear()
+    monkeypatch.setattr(douyin, "_missing_player_reason", lambda *args: "作品页要求安全验证")
+    with pytest.raises(RuntimeError, match="安全验证"):
+        douyin._public_player(context, source, tmp_path / "video.mp4")
+    assert urls == [VIDEO]
+    assert len(closed) == 2
+
+
 def test_mixed_sources_and_share_text():
     urls = link_only.canonical_video_urls([
         f"#美食 复制打开抖音 {SHARE} 分享视频", SHARE.rstrip("/"), VIDEO + "?from=share",
@@ -165,9 +236,25 @@ def test_segment_rejects_overlap_gap_and_changed_lengths(tmp_path, start, total)
     assert (tmp_path / 'track-0.mp4').read_bytes() == b'init'
 
 
+def test_douyin_segment_requires_exact_bytes_even_without_content_length(tmp_path):
+    response = media_segment(0, b"init", 8)
+    del response.headers["content-length"]
+    tracks = {}
+    douyin._append_segment(response, tracks, tmp_path)
+    trailing = media_segment(4, b"data", 8)
+    trailing.headers["content-length"] = "3"
+    with pytest.raises(ValueError, match="声明长度"):
+        douyin._append_segment(trailing, tracks, tmp_path)
+    del trailing.headers["content-length"]
+    trailing.body = lambda: b"cut"
+    with pytest.raises(ValueError, match="接收不完整"):
+        douyin._append_segment(trailing, tracks, tmp_path)
+    assert (tmp_path / "track-0.mp4").read_bytes() == b"init"
+
+
 def test_segment_limit_across_tracks_and_truncated_data(tmp_path, monkeypatch):
     tracks = {}
-    monkeypatch.setattr(douyin, 'MAX_VIDEO_BYTES', 10)
+    monkeypatch.setattr(douyin, 'MAX_TRACK_BYTES', 10)
     douyin._append_segment(media_segment(0, b'init', 8), tracks, tmp_path)
     audio = media_segment(0, b'abc', 3, 'audio')
     audio.body = lambda: pytest.fail('oversized track')
@@ -177,6 +264,25 @@ def test_segment_limit_across_tracks_and_truncated_data(tmp_path, monkeypatch):
     truncated.body = lambda: b'cut'
     with pytest.raises(ValueError, match='不完整'):
         douyin._append_segment(truncated, tracks, tmp_path)
+
+
+def test_douyin_long_tracks_bound_each_segment_and_preflight_merge(tmp_path, monkeypatch):
+    monkeypatch.setattr(douyin, "MAX_VIDEO_BYTES", 4)
+    monkeypatch.setattr(douyin, "MAX_TRACK_BYTES", 10)
+    tracks = {}
+    douyin._append_segment(media_segment(0, b"init", 8), tracks, tmp_path)
+    douyin._append_segment(media_segment(4, b"data", 8), tracks, tmp_path)
+    assert (tmp_path / "track-0.mp4").read_bytes() == b"initdata"
+    huge = media_segment(0, b"abcde", 5)
+    huge.body = lambda: pytest.fail("oversize response must not be buffered")
+    with pytest.raises(ValueError, match="分段超过"):
+        douyin._append_segment(huge, {}, tmp_path)
+    monkeypatch.setattr(douyin.shutil, "disk_usage", lambda directory: SimpleNamespace(free=0))
+    audio = media_segment(0, b"ab", 2, "audio")
+    audio.body = lambda: pytest.fail("check space before writing tracks")
+    with pytest.raises(ValueError, match="空间不足"):
+        douyin._append_segment(audio, tracks, tmp_path)
+    assert len(tracks) == 1
 
 
 def test_douyin_batch_reuses_one_video_and_skips_known_urls(tmp_path, monkeypatch):
@@ -258,3 +364,67 @@ def test_short_caption_confirmed_only_when_original_crop_matches():
 
     frame = av.VideoFrame(64, 64, "bgr24")
     assert list(video_ocr._caption_lines(Engine(), frame)) == [("白糖", 0.66, True), ("白塘", 0.66, False)]
+
+
+def test_collection_caption_overlay_keeps_spoken_words_times_and_silent_instructions():
+    speech = [TranscriptSegment(start=1, end=3, text="炒花萝卜"),
+              TranscriptSegment(start=6, end=7, text="出锅")]
+    screen = [TranscriptSegment(start=1.2, end=3.1, text="炒花螺"),
+              TranscriptSegment(start=3.5, end=4.6, text="倒入淀粉水"),
+              TranscriptSegment(start=4.6, end=6.2, text="大火收汁"),
+              TranscriptSegment(start=6.1, end=7, text="出锅"),
+              TranscriptSegment(start=8, end=9, text="100")]
+    rows = video_ocr.combine_captions(speech, screen)
+    assert [(row["start"], row["end"]) for row in rows] == [(1, 3), (3.5, 4.6), (4.6, 6), (6, 7)]
+    assert rows[0]["text"] == "炒花萝卜【画面识别】炒花螺"
+    assert rows[0]["speech"] == speech[0].text == "炒花萝卜"
+    assert rows[0]["screen"][0]["start"] == 1.2
+    assert rows[2]["screen"][0]["end"] == 6.2
+    assert rows[3]["text"] == "出锅"
+    assert [TranscriptSegment.model_validate(row).text for row in rows][1:3] == [
+        "【画面识别】倒入淀粉水", "【画面识别】大火收汁"]
+
+
+@pytest.mark.parametrize("ocr_failure", [False, True])
+def test_checked_collection_uses_speech_and_screen_without_replacing_the_original(
+        monkeypatch, tmp_path, ocr_failure):
+    from bili_recipe_notes import creator_lists
+    monkeypatch.setenv("BILI_RECIPE_DATA_DIR", str(tmp_path / "data"))
+    video_id = VIDEO.rsplit("/", 1)[-1]
+    author = "MS4test"
+    creator_lists.archive_checked_uploads(tmp_path, f"https://www.douyin.com/user/{author}",
+        creator_lists.CheckedUploads(uploader="厨房", total=3, video_ids=[video_id], titles={video_id: "晚餐"},
+            collection={"name": "家常菜", "url": "https://www.douyin.com/collection/123/1",
+                        "episodes": [video_id], "total": 1}))
+
+    def download(url, destination):
+        destination.write_bytes(b"test footage")
+        return dict(id=video_id, platform="douyin", title="晚餐", duration=8, uploader_id=author,
+                    uploader="厨房认证徽章", captions=[])
+
+    def screen(path, duration, *, supplement):
+        assert path.read_bytes() == b"test footage" and duration == 8 and supplement
+        if ocr_failure:
+            raise ValueError("no OCR")
+        return [TranscriptSegment(start=0.1, end=1.2, text="腌鸡肉"),
+                TranscriptSegment(start=3, end=6, text="姜丝铺在表面")]
+
+    monkeypatch.setattr(douyin, "download", download)
+    monkeypatch.setattr(pipeline, "transcribe_audio", lambda *a, **kw: [
+        TranscriptSegment(start=0, end=1.5, text="腌鸡肉")])
+    monkeypatch.setattr(video_ocr, "read_captions", screen)
+    captured = pipeline.capture_raw_material(pipeline.RecipeJobOptions(url=VIDEO))
+    folder = captured.output_folder
+    source = json.loads((folder / "source.json").read_text())
+    import hashlib
+    assert source["video_sha256"] == hashlib.sha256(b"test footage").hexdigest()
+    assert source["uploader"] == "厨房" and source["creator_uid"] == author
+    rows = json.loads((folder / "transcript.json").read_text())
+    assert rows[0]["text"] == "腌鸡肉" and not list((tmp_path / "data/tmp/douyin").iterdir())
+    if ocr_failure:
+        assert source["transcript_source"] == "whisper" and len(rows) == 1
+        assert "screen_captions" in captured.stage_errors[0]
+    else:
+        assert source["transcript_source"] == "whisper+ocr"
+        assert rows[1]["text"] == "【画面识别】姜丝铺在表面"
+        assert pipeline._load_transcript(folder / "transcript.json")[1].start == 3

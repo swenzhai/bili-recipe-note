@@ -49,6 +49,11 @@ def build_recipe_extraction_prompt(transcript: list[TranscriptSegment], metadata
         "- summary_tips/uncertain_points: 字符串数组；\n"
         "- confidence 必须是 0 到 1；无法确认的用量、火候、时长必须写 null 并加入 uncertain_points；\n"
         "- 不得伪造 source_url、video_title 或 uploader。\n\n"
+        + ("逐行核对本菜的全部字幕，保留有依据的备料、调料、腌制、下锅、收汁和装盘操作。"
+           "简短做法按实际步骤写，不能只摘最后一个片段，也不凑步数。"
+           "【画面识别】标记自动读到的画面文字，可能有同音误字、商品包装或价格。"
+           "与口播合看，重复描述只写一次，不能把价格当用量。操作没有口播时可以采用明确的做法字幕。\n"
+           if metadata.get("platform") == "douyin" else "")
         + ("字幕方括号内为本段行号，不是秒数。每项食材和调料必须提供 evidence_index 整数，指向明确提及它的那一行。"
            "每一步必须提供 start_index 和 end_index 两个整数，指向该操作的首行和末行（含），可相同。"
            "不用输出时间戳和 evidence，程序会从所指行提取原文。疑似转写错误在 uncertain_points 标出，不要猜用量。\n"

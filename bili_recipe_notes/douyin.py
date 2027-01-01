@@ -3,6 +3,7 @@ from __future__ import annotations
 import math
 import os
 import re
+import shutil
 import struct
 import subprocess
 import sys
@@ -17,7 +18,9 @@ from .data_paths import data_root
 from .storage import read_json
 from .video_sources import douyin_source, resolve_video_url
 
+# Only an individual browser response is buffered. Complete, verified ranges stream to disk.
 MAX_VIDEO_BYTES = 96 * 1024 * 1024
+MAX_TRACK_BYTES = 512 * 1024 * 1024
 INSTALL_HELP = "请在服务环境安装 Playwright 并运行 python -m playwright install chromium，或配置 BILI_RECIPE_CHROMIUM"
 
 
@@ -111,13 +114,24 @@ def _append_segment(response, tracks, directory):
     if not match:
         raise ValueError('抖音媒体分段缺少有效范围')
     start, end, total = map(int, match.groups())
-    if not start <= end < total or response.headers.get('content-length') != str(end - start + 1):
-        raise ValueError('抖音媒体分段长度异常')
+    if not start <= end < total:
+        raise ValueError('抖音媒体分段超出轨道范围')
+    # HTTP/2 and chunked transfers can omit Content-Length. Content-Range
+    # and the exact byte count below are mandatory for every response.
+    stated = response.headers.get("content-length")
+    if stated is not None and stated != str(end - start + 1):
+        raise ValueError("抖音媒体分段声明长度与字节范围不符")
+    if end - start + 1 > MAX_VIDEO_BYTES:
+        raise ValueError("抖音单个媒体分段超过 96 MiB 限制")
     if response.url not in tracks:
         if len(tracks) >= 2:
             raise ValueError('无法唯一确认当前抖音视频的音视频轨道')
-        if sum(size for _, size, _ in tracks.values()) + total > MAX_VIDEO_BYTES:
-            raise ValueError('抖音单条视频超过 96 MiB 限制')
+        combined = sum(size for _, size, _ in tracks.values()) + total
+        if combined > MAX_TRACK_BYTES:
+            raise ValueError('抖音音视频轨道合计超过 512 MiB 限制')
+        # Allow space for both tracks and the remuxed copy, including container overhead.
+        if shutil.disk_usage(directory).free < combined * 2 + 64 * 1024 * 1024:
+            raise ValueError('临时目录空间不足，无法完整保存并合并抖音音视频轨道')
         tracks[response.url] = (directory / f'track-{len(tracks)}.mp4', total, total)
     path, size, _ = tracks[response.url]
     if total != size or start != (path.stat().st_size if path.exists() else 0):
@@ -175,8 +189,8 @@ def _merge_tracks(paths, media, destination):
     command.extend(['-map', '0:v:0', '-map', '1:a:0', '-c', 'copy', str(destination)])
     if subprocess.run(command, capture_output=True, timeout=60).returncode:
         raise ValueError('抖音音视频轨道合并失败')
-    if destination.stat().st_size > MAX_VIDEO_BYTES:
-        raise ValueError('抖音单条视频超过 96 MiB 限制')
+    if destination.stat().st_size > MAX_TRACK_BYTES:
+        raise ValueError('抖音合并视频超过 512 MiB 限制')
 
 
 # A profile decoration may start playing before the actual post (a silent
@@ -197,6 +211,52 @@ _POST_PLAYER = """() => {
 }"""
 
 
+def _missing_player_reason(page, response) -> str:
+    # Never put page text, session data, redirects or signed media URLs in a task log.
+    status = getattr(response, "status", None)
+    if isinstance(status, int) and 400 <= status <= 599:
+        return f"作品页 HTTP {status}"
+    state = page.evaluate("""() => {
+        const text = document.title + ' ' + (document.body?.innerText || '');
+        if (/安全验证|验证码验证|验证后继续|完成验证|验证中|拖动滑块|请进行验证/.test(text)) return 'challenge';
+        if (/该作品已删除|作品不存在|作者已设为私密|作品暂时无法查看|该作品无法播放/.test(text)) return 'unavailable';
+        if (/登录后(即可|才能|才可)?(观看|播放|查看该作品)|请登录后观看/.test(text)) return 'login';
+        if (/网络错误|网络异常|加载失败|请求失败|页面异常/.test(text)) return 'network';
+        if (!document.body?.innerText.trim()) return 'empty';
+        if (!document.querySelector('video')) return 'no_player';
+        return 'hidden';
+    }""")
+    reasons = {
+        "challenge": "作品页要求安全验证",
+        "unavailable": "此作品暂不可见",
+        "login": "作品页提示需要登录才能观看",
+        "network": "作品页提示网络或加载失败",
+        "empty": "作品页未显示内容",
+        "no_player": "作品页未加载播放器",
+    }
+    return reasons.get(state, "未显示主视频") if isinstance(state, str) else "未显示主视频"
+
+
+class _LandingPage(RuntimeError):
+    """Fresh guest sessions can land on the recommendations page before playback starts."""
+
+
+def _public_player(context, source, destination):
+    page = context.new_page()
+    try:
+        try:
+            return _read_player(page, source, destination)
+        except _LandingPage:
+            # Keep the same anonymous tab as a second ordinary visit. Leave the
+            # recommendation before attaching the next post's media listener.
+            page.wait_for_load_state("domcontentloaded", timeout=15000)
+            page.wait_for_timeout(3000)
+            page.goto("about:blank", wait_until="load", timeout=5000)
+            return _read_player(page, source, destination)
+    finally:
+        page.close()
+
+
 def _read_player(page, source, destination):
     responses = []
 
@@ -207,15 +267,24 @@ def _read_player(page, source, destination):
     page.on("response", on_response)
     from playwright.sync_api import TimeoutError
     try:
-        page.goto(source.url, wait_until="domcontentloaded", timeout=30000)
+        navigation = page.goto(source.url, wait_until="domcontentloaded", timeout=30000)
     except TimeoutError:
         raise RuntimeError("抖音作品页加载超时，请稍后重试") from None
     try:
-        player = page.wait_for_function(_POST_PLAYER, timeout=35000)
+        # Avoid waiting on, or accepting media from, an unrelated recommendation.
+        player = page.wait_for_function("""() => (location.origin === 'https://www.douyin.com'
+            && location.pathname === '/jingxuan') || (""" + _POST_PLAYER + """)()""", timeout=35000)
+        current = urlsplit(page.url)
+        if (current.scheme, current.netloc, current.path) == ("https", "www.douyin.com", "/jingxuan"):
+            reason = _missing_player_reason(page, navigation)
+            if reason in {"未显示主视频", "作品页未加载播放器", "作品页未显示内容"}:
+                page.remove_listener("response", on_response)
+                raise _LandingPage("抖音跳转到推荐页，未播放指定作品")
+            raise RuntimeError(f"抖音未打开指定作品，{reason}")
     except TimeoutError:
         videos = page.evaluate("""() => (""" + _VISIBLE_VIDEOS + """)().map(v => v.paused)""")
         if not videos:
-            reason = "未显示主视频"
+            reason = _missing_player_reason(page, navigation)
         elif all(videos):
             reason = "主视频处于暂停状态"
         else:
@@ -258,6 +327,24 @@ def _read_player(page, source, destination):
     return info
 
 
+_MAC_EDGE = Path("/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge")
+
+
+def _launch_browser(chromium):
+    from playwright.sync_api import Error
+
+    bundled = Path(sys.executable).parent / "chromium"
+    executable = os.environ.get("BILI_RECIPE_CHROMIUM") or (str(bundled) if bundled.is_file() else None)
+    try:
+        return chromium.launch(executable_path=executable)
+    except Error as exc:
+        if (executable or sys.platform != "darwin" or "Executable doesn't exist" not in str(exc)
+                or not _MAC_EDGE.is_file()):
+            raise
+        # launch() creates an isolated, temporary profile. Never attach to a signed-in browser.
+        return chromium.launch(executable_path=str(_MAC_EDGE))
+
+
 def download(url: str, destination: Path) -> dict:
     source = douyin_source(resolve_video_url(url))
     if not source or not source.video_id:
@@ -271,14 +358,15 @@ def download(url: str, destination: Path) -> dict:
     with resource_slot("download"), sync_playwright() as playwright, tempfile.TemporaryDirectory(dir=destination.parent) as staging:
         video = Path(staging) / "video.mp4"
         try:
-            bundled = Path(sys.executable).parent / "chromium"
-            executable = os.environ.get("BILI_RECIPE_CHROMIUM") or (str(bundled) if bundled.is_file() else None)
-            browser = playwright.chromium.launch(executable_path=executable)
+            browser = _launch_browser(playwright.chromium)
         except Error:
             raise RuntimeError(f"无法启动 Chromium。{INSTALL_HELP}") from None
         try:
-            page = browser.new_page(locale="zh-CN", accept_downloads=False)
-            info = _read_player(page, source, video)
+            context = browser.new_context(locale="zh-CN", accept_downloads=False)
+            try:
+                info = _public_player(context, source, video)
+            finally:
+                context.close()
         except TimeoutError:
             raise RuntimeError("抖音播放超时，请确认视频可免登录完整播放，稍后重试") from None
         except Error:

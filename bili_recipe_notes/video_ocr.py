@@ -58,14 +58,40 @@ def _caption_lines(engine, frame):
         yield text, float(score), confirmed
 
 
-def read_captions(video: Path, duration: float) -> list[TranscriptSegment]:
+def combine_captions(spoken: list[TranscriptSegment], captions: list[TranscriptSegment]) -> list[dict]:
+    """Retain speech verbatim and keep OCR timestamps, including actions during silence."""
+    from bisect import bisect_right
+
+    rows = [line.model_dump() for line in spoken]
+    starts = [line.start for line in spoken]
+    if starts != sorted(starts):
+        raise ValueError("口播时间乱序，不能对齐画面字幕")
+    for caption in captions:
+        if not caption.text.strip() or not re.search(r"[\u4e00-\u9fff]", caption.text):
+            continue
+        next_index = bisect_right(starts, caption.start)
+        if next_index and caption.start < spoken[next_index - 1].end:
+            row = rows[next_index - 1]
+            row.setdefault("speech", spoken[next_index - 1].text)
+        else:
+            end = min(caption.end, starts[next_index]) if next_index < len(starts) else caption.end
+            row = {"start": caption.start, "end": end, "text": ""}
+            rows.append(row)
+        row.setdefault("screen", []).append(caption.model_dump())
+        if not row["text"] or re.sub(r"\s", "", caption.text) not in re.sub(r"\s", "", row["text"]):
+            row["text"] += "【画面识别】" + caption.text.strip()
+    return sorted(rows, key=lambda row: row["start"])
+
+
+def read_captions(video: Path, duration: float, *, supplement: bool = False) -> list[TranscriptSegment]:
     import av
     from rapidocr_onnxruntime import RapidOCR
 
     def samples(container, engine):
         stream = container.streams.video[0]
         offset = float((stream.start_time or 0) * stream.time_base)
-        interval = max(0.5, duration / 120)
+        # Short ingredient labels in multi-dish clips often appear for less than one second.
+        interval = max(0.6, duration / 1500) if supplement else max(0.5, duration / 120)
         target = 0.0
         for frame in container.decode(stream):
             if frame.time is None or frame.time - offset < target:
